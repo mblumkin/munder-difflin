@@ -17,7 +17,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 // AEON-3727's ephemeralWorkerTick calls workerUnreadGodRequests; a body the vm lacks throws as '[worker] tick error:'.
-const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerDoneAt', 'reapWorkerPty', 'ephemeralWorkerTick'];
+const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick'];
 const OPTIONAL = ['adoptChecked', 'adoptRestoredWorkers'];
 const rehydratePath = path.resolve(__dirname, '..', 'src/main/workerRehydrate.ts');
 
@@ -51,7 +51,7 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
   };
   const ptys = [];
   const liveWorkers = new Map();   // a restart: nothing in memory
-  const calls = { kill: [], teardown: [], notices: [], inbox: [] };
+  const calls = { kill: [], teardown: [], notices: [], inbox: [], askers: {} };
   const rehydrate = fs.existsSync(rehydratePath) ? require('./load-ts.cjs')(rehydratePath) : {};
   const context = {
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: clock, GC_SWEEP_MS: 60_000,
@@ -75,6 +75,14 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
     // AEON-3837: the cap's WRAP state machine is the real one; the worker has no worktree here, so its check fails.
     ...(({ capTick, capReapDetail }) => ({ capTick, capReapDetail }))(require('./load-ts.cjs')('src/main/workerWrap.ts')), worktreePaths: new Map(),
     wrapCheck: async () => false, autosaveWip: async () => [], sentHandoffInform: () => false,
+    // 0.6.0 merged tick: refusals go through nudgeWorkerNotice; releases tell the temp's asker and card; the spawn
+    // queue is idle here (worker-launch covers it).
+    nudgeWorkerNotice: (pid, notice) => calls.notices.push([pid, notice]), resolveMaxTempsPerAgent: () => 4,
+    onTempFinished() {}, noteCloneSource() {},
+    // Adoption sets from to ORCHESTRATOR_ASKER (index.ts); record it per subject so the reap cases can assert god.
+    informTempAsker: (from, ...a) => { calls.askers[a[0]] = from; calls.notices.push(a); },
+    ORCHESTRATOR_ASKER: 'god', tempQueues: () => [], tempsStartedBy: () => 0, processSpawnRequest: async () => {},
+    sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
   };
   context.hive.send = (m) => calls.inbox.push(m);
   context.hive.appendLog = () => {};
@@ -106,6 +114,7 @@ test('after a restart, a restored worker idle past the timeout is reaped, and on
   assert.deepEqual(h.calls.kill, [idle], 'only the idle worker is killed');
   assert.ok(h.calls.notices.some(([subject]) => subject === `[worker reaped — idle] ${idle}`),
     'a worker idle past the timeout after a restart was never reaped');
+  assert.equal(h.calls.askers[`[worker reaped — idle] ${idle}`], 'god', 'an adopted worker\'s reap notice went to someone other than god');
   assert.ok(!h.calls.notices.some(([subject]) => subject.includes(recent)), 'a worker inside its done grace was reaped');
 });
 
@@ -121,6 +130,7 @@ test('after a restart, the token cap from the spawn request is enforced', async 
   await h.tick();
   assert.ok(h.calls.notices.some(([subject]) => subject === `[worker reaped — token cap] ${capped}`),
     'the per-request token cap was not enforced once the grace ran out');
+  assert.equal(h.calls.askers[`[worker reaped — token cap] ${capped}`], 'god', 'an adopted worker\'s cap notice went to someone other than god');
 });
 
 test('control: only hired, unarchived worker ptys are adopted, with the spawn request\'s own time as spawnedAt', async (t) => {

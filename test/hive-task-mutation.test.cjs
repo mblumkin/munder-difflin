@@ -80,9 +80,11 @@ test('atomic add is idempotent and delete removes only the named card', (t) => {
 test('patch refuses an unknown card without rewriting the ledger', (t) => {
   const hive = floor(t);
   hive.writeTasks([card('existing')]);
+  // 0.6.0's writeTasks stamps updatedAt, so compare with the ledger as the setup wrote it.
+  const before = tasks(hive);
 
   assert.equal(hive.patchTask('missing', { status: 'done' }), false);
-  assert.deepEqual(tasks(hive), [card('existing')]);
+  assert.deepEqual(tasks(hive), before);
 });
 
 test('renderer task actions never send a whole stale ledger back to main', () => {
@@ -110,7 +112,9 @@ test('renderer task actions never send a whole stale ledger back to main', () =>
   assert.match(realtimeActions, /hiveAddTask\s*\(/);
   assert.match(realtimeActions, /hivePatchTask\s*\(/);
   assert.match(realtimeActions, /hiveDeleteTask\s*\(/);
-  assert.match(sources[0], /hivePatchTask\s*\(/);
+  // 0.6.0: Ask Me answers through the narrower atomic hiveAnswerQuestion IPC, called from askMeActions.ts.
+  assert.match(sources[0], /from '\.\/askMeActions'/);
+  assert.match(fs.readFileSync(path.join(root, 'src/renderer/src/components/askMeActions.ts'), 'utf8'), /hiveAnswerQuestion\s*\(/);
   assert.match(sources[1], /hivePatchTask\s*\(/);
   assert.match(sources[2], /hiveDeleteTask\s*\(/);
   assert.match(sources[3], /hiveAddTask\s*\(/);

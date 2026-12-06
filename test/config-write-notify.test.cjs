@@ -33,13 +33,14 @@ test('a config write notifies subscribers with the persisted config', () => {
   const seen = [];
   const off = onConfigWritten((next) => seen.push(next));
 
-  writeConfig({ orchestratorMaySpawn: true });
+  // A real change: an equal save is a no-op that notifies nobody (AEON-3936), and true is the default.
+  writeConfig({ orchestratorMaySpawn: false });
 
   // What subscribers end up holding is the contract; one save can legitimately
   // write more than once, so the number of notifications is not.
   assert.ok(seen.length >= 1);
   assert.deepEqual(seen[seen.length - 1], readConfig());
-  assert.equal(seen[seen.length - 1].orchestratorMaySpawn, true);
+  assert.equal(seen[seen.length - 1].orchestratorMaySpawn, false);
   off();
 });
 
@@ -89,10 +90,11 @@ test('a listener that throws neither fails the write nor starves the next listen
   const offGood = onConfigWritten((next) => reached.push(next));
 
   // The write itself must still return normally and still land on disk.
-  const returned = writeConfig({ autoMode: true });
+  // A real change (true is the default; an equal save notifies nobody, AEON-3936).
+  const returned = writeConfig({ autoMode: false });
 
-  assert.equal(returned.autoMode, true);
-  assert.equal(readConfig().autoMode, true);
+  assert.equal(returned.autoMode, false);
+  assert.equal(readConfig().autoMode, false);
   assert.ok(reached.length >= 1);
   offBad(); offGood();
 });

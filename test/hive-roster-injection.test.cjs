@@ -28,7 +28,7 @@ require.cache[electron] = {
 };
 
 const { HiveManager } = loadTs('src/main/hive.ts');
-const { HookServer } = loadTs('src/main/hooks.ts');
+const { HookServer } = loadTs('src/core/hookServer.ts');
 
 const CONFIG = { notifications: false };
 
@@ -103,7 +103,8 @@ test('each agent line carries its live context-window occupancy (ctx NN%)', asyn
   assert.match(line, /jim-1[^;]*ctx 99%/, 'a near-full agent is flagged to god');
   // pam-1 never fired a Status tick — its line must NOT get ctx.
   assert.match(line, /pam-1[^;]*\(agent, no activity yet\)/, 'no ctx for an agent with no Status data');
-  assert.ok(!line.includes('\n'), 'still a single compact line');
+  // 0.6.0 puts a <response_style> block ahead of the roster on a prompt; the roster itself stays one line.
+  assert.ok(!line.slice(line.indexOf('[LIVE ROSTER')).includes('\n'), 'still a single compact line');
 });
 
 test('renaming changes only the display name and reaches god immediately', async (t) => {

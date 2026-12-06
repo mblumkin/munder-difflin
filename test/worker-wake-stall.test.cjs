@@ -174,7 +174,9 @@ test('a hook-only engine whose hooks show no turn since the mail landed is stall
   // A turn hook BEFORE the mail does not count either.
   const w2 = new WorkerWakeWatchdog();
   w2.noteSpawn('pty-kevin', NOW - 20 * 60_000);
-  w2.noteHook('kevin', 'PostToolUse', undefined, mailAt - 1);
+  // A finished one: 0.6.0 reads a turn with no Stop as still open for WORKER_WAKE_OPEN_TURN_MS.
+  w2.noteHook('kevin', 'PostToolUse', undefined, mailAt - 2);
+  w2.noteHook('kevin', 'Stop', undefined, mailAt - 1);
   assert.equal(w2.explain(f, NOW), null);
 });
 

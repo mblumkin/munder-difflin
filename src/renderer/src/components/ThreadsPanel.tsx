@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { PixelPanel } from './PixelPanel';
 import { PixelButton } from './PixelButton';
 import { useRtl } from '@/i18n/useDirection';
+import { useStore } from '@/store/store';
+import { useWorkspaceImage } from '@/hooks/useWorkspaceImage';
 
 // Derive the message shape from the preload-exposed API so the renderer never
 // reaches across project boundaries for a type (window.cth is globally typed).
@@ -21,6 +23,62 @@ interface Thread {
   conversation: string;
   subject: string;
   messages: HiveMessage[];
+}
+
+/** Image and video paths an agent names in a message body (AEON-3936): each gets a preview control. */
+const MEDIA_PATH = /(?:^|\s)((?:~|\.{1,2})?\/?[^\s'"`<>]+\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|m4v))(?=[\s,;)]|$)/gi;
+function mediaPaths(body: string): string[] {
+  return [...new Set([...body.matchAll(MEDIA_PATH)].map((m) => m[1]))];
+}
+
+const VIDEO = /\.(?:mp4|mov|webm|m4v)$/i;
+
+/** Where a named file lives, as readBinary's (root, rel): absolute as given, relative against `base` (the
+ *  sender's working directory). Null for a path the renderer cannot place (`~`, or no base). */
+export function mediaTarget(path: string, base: string | null | undefined): { root: string; rel: string } | null {
+  const abs = path.startsWith('/') ? path : base && !path.startsWith('~') ? `${base.replace(/\/+$/, '')}/${path.replace(/^\.\//, '')}` : null;
+  if (!abs) return null;
+  const cut = abs.lastIndexOf('/');
+  return { root: abs.slice(0, cut) || '/', rel: abs.slice(cut + 1) };
+}
+
+/** The sender's real file context: its worktree, else its cwd, else (an agent no longer running) its hive folder. */
+function senderBase(from: string, agents: ReadonlyArray<{ id: string; cwd?: string; worktreePath?: string }>): string | null {
+  const a = agents.find((x) => x.id === from);
+  if (a?.worktreePath || a?.cwd) return a.worktreePath || a.cwd || null;
+  const home = window.cth?.harnessHomeSync?.();
+  return home ? `${home}/hive/agents/${from}` : null;
+}
+
+/** Shows the file in the panel. Main never opens an agent-named file (fs:revealPath), so this previews its bytes.
+ *  shortcut: readBinary caps at 10 MB, so a longer video shows its error instead; upgrade with a streamed media protocol. */
+function MediaPreview({ root, rel, video }: { root: string; rel: string; video: boolean }) {
+  const { t } = useTranslation();
+  const st = useWorkspaceImage(root, rel);
+  if (st.status === 'loading') return <span style={{ fontSize: 12, color: 'var(--cth-ink-500)' }}>…</span>;
+  if (st.status === 'error') return <span role="alert" style={{ fontSize: 12, color: 'var(--cth-coral)' }}>{t('threads.mediaError', { path: `${root}/${rel}`, error: st.error })}</span>;
+  return video
+    ? <video src={st.url} controls style={{ maxWidth: '100%', maxHeight: 240 }} />
+    : <img src={st.url} alt={rel} style={{ maxWidth: '100%', maxHeight: 240 }} />;
+}
+
+export function MediaLink({ path, from }: { path: string; from: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const agents = useStore((s) => s.agents);
+  const target = mediaTarget(path, senderBase(from, agents));
+  return (
+    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 4, maxWidth: '100%' }}>
+      <button
+        title={t('threads.previewTitle', { path })}
+        onClick={() => setOpen((o) => !o)}
+        style={{ border: 'none', background: 'var(--cth-cream-100)', boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)', cursor: 'pointer', color: 'var(--cth-sky)', fontFamily: 'var(--cth-font-ui)', fontSize: 12, padding: '0 6px', alignSelf: 'flex-start' }}
+      >{path.split('/').pop()}</button>
+      {open && (target
+        ? <MediaPreview root={target.root} rel={target.rel} video={VIDEO.test(path)} />
+        : <span role="alert" style={{ fontSize: 12, color: 'var(--cth-coral)' }}>{t('threads.mediaError', { path, error: 'no folder to read it from' })}</span>)}
+    </span>
+  );
 }
 
 const ACT_COLOR: Record<string, string> = {
@@ -119,6 +177,9 @@ export function ThreadsPanel({ agentId }: ThreadsPanelProps) {
                   const isExp = expanded[m.id];
                   const long = m.body.length > 120;
                   const shown = isExp || !long ? m.body : m.body.slice(0, 120) + '…';
+                  // The message this one answers, quoted above it (AEON-3936).
+                  const quoted = m.in_reply_to ? thread.messages.find((q) => q.id === m.in_reply_to) : undefined;
+                  const media = mediaPaths(m.body);
                   return (
                     <div key={m.id} style={{ borderLeft: '2px solid var(--cth-ink-100)', paddingLeft: 8 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -132,6 +193,11 @@ export function ThreadsPanel({ agentId }: ThreadsPanelProps) {
                           {new Date(m.created_at).toLocaleString()}
                         </span>
                       </div>
+                      {quoted && (
+                        <blockquote dir={rtl ? 'auto' : undefined} style={{ margin: '2px 0 0', paddingLeft: 6, borderLeft: '2px solid var(--cth-ink-300)', fontFamily: 'var(--cth-font-ui)', fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                          {quoted.body.length > 120 ? quoted.body.slice(0, 120) + '…' : quoted.body}
+                        </blockquote>
+                      )}
                       <div dir={rtl ? 'auto' : undefined} style={{ fontFamily: 'var(--cth-font-ui)', fontSize: 13, lineHeight: '18px', color: 'var(--cth-ink-700)', marginTop: 2, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                         {shown}
                         {long && (
@@ -141,6 +207,13 @@ export function ThreadsPanel({ agentId }: ThreadsPanelProps) {
                           >{isExp ? t('threads.less') : t('threads.more')}</button>
                         )}
                       </div>
+                      {media.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                          {media.map((p) => (
+                            <MediaLink key={p} path={p} from={m.from} />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

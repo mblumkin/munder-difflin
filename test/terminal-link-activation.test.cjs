@@ -44,11 +44,15 @@ test('the URL branch opens only through the guarded opener, and only once', () =
   // A second openExternal call site would be a way around the gate above.
   assert.equal(src.split('openExternal').length - 1, 1,
     'openExternal appears more than once in terminalPool.ts');
+  // 0.6.0 wraps the single openExternal in openTerminalUrl (failure toast); both callers must sit behind the gate.
   const body = providerBody();
-  const call = body.indexOf('openExternal');
+  const call = body.indexOf('openTerminalUrl(');
   const gate = body.lastIndexOf('metaKey', call);
-  assert.ok(gate > 0 && call - gate < 400,
-    'the openExternal call is not behind a modifier gate');
+  assert.ok(call > 0 && gate > 0 && call - gate < 400,
+    'the openTerminalUrl call is not behind a modifier gate');
+  const osc = src.indexOf('void activateTerminalUri(');
+  const oscGate = src.lastIndexOf('metaKey', osc);
+  assert.ok(osc > 0 && oscGate > 0 && osc - oscGate < 200, 'the OSC 8 link handler is not behind a modifier gate');
 });
 
 test('the URL branch never reaches the filesystem verdicts', () => {

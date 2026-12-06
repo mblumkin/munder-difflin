@@ -59,7 +59,8 @@ test('a Claude agent gets a native sandbox that still allows its agent dir and t
   const hiveRoot = path.join(home, 'hive');
   assert.equal(settings.sandbox.enabled, true);
   assert.notEqual(settings.sandbox.failIfUnavailable, true, 'Windows must still spawn');
-  assert.deepEqual(settings.sandbox.filesystem.allowWrite, [agentDir, hiveRoot, palace]);
+  // 0.6.0 (#449) puts the project cwd first: with allowWrite present it is the whole list, and git in the project needs it.
+  assert.deepEqual(settings.sandbox.filesystem.allowWrite, [home, agentDir, hiveRoot, palace]);
   // Both layers, or the agent deadlocks: Edit/Write allowed but `mv … .done/` denied.
   assert.deepEqual(settings.permissions.additionalDirectories, settings.sandbox.filesystem.allowWrite);
   // No bypass of the sandbox anywhere in the injected args.
@@ -77,7 +78,10 @@ test('a Codex worker starts in its agent folder and keeps its project writable',
   const agentDir = path.join(home, 'hive', 'agents', 'pam-1');
   assert.equal(inj.cwd, agentDir);
   assert.ok(fs.statSync(agentDir).isDirectory(), 'the start folder exists before the PTY spawns');
-  const added = inj.args.flatMap((a, i) => (a === '--add-dir' ? [inj.args[i + 1]] : []));
+  // 0.6.0 writes the writable roots into the agent's own CODEX_HOME config instead of --add-dir.
+  const toml = fs.readFileSync(path.join(inj.env.CODEX_HOME, 'config.toml'), 'utf8');
+  const line = toml.split('\n').find((l) => l.startsWith('sandbox_workspace_write.writable_roots')) ?? '';
+  const added = JSON.parse(line.slice(line.indexOf('=') + 1).trim() || '[]');
   assert.ok(added.includes(project), `project is a writable root: ${JSON.stringify(added)}`);
   assert.ok(added.includes(agentDir) && added.includes(path.join(home, 'hive')));
   assert.equal(hive.registry().agents['pam-1'].cwd, project, 'the recorded cwd stays the project');

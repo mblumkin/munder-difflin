@@ -38,7 +38,7 @@ require.cache[electron] = {
 };
 
 const { HiveManager } = loadTs('src/main/hive.ts');
-const { HookServer } = loadTs('src/main/hooks.ts');
+const { HookServer } = loadTs('src/core/hookServer.ts');
 const CONFIG = { notifications: true };
 
 const posixOnly = { skip: process.platform === 'win32' ? 'named pipes have no socket file' : seat.unixSocket() };
@@ -48,7 +48,7 @@ async function floor(t) {
   const hive = new HiveManager(() => home);
   await hive.ensureAgent({ id: 'jim-1', name: 'Jim', provider: 'claude', cwd: home });
   const servers = [];
-  const make = () => { const s = new HookServer(hive, () => null, () => CONFIG, undefined, undefined); servers.push(s); return s; };
+  const make = () => { const s = new HookServer(hive, () => null, () => CONFIG, undefined, undefined); s.setNotifier((title, body) => toasts.push({ title, body })); servers.push(s); return s; };
   t.after(async () => { for (const s of servers) { try { s.stop(); } catch { /* noop */ } } await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   toasts.length = 0;
   return { home, hive, make, sock: hive.sockPath() };
@@ -104,6 +104,7 @@ test('a failed bind is loud and retried, and toasts once the back-off is spent',
   // A hive whose socket path cannot be bound (its directory does not exist).
   const hive = { sockPath: () => path.join(home, 'nope', 'hooks.sock'), appendLog: (e) => logs.push(e) };
   const a = new HookServer(hive, () => null, () => CONFIG, undefined, undefined);
+  a.setNotifier((title, body) => toasts.push({ title, body }));   // 0.6.0: the host supplies the toast
   t.after(() => a.stop());
   const h = await a.ensureListening();
   assert.equal(h.listening, false);
@@ -182,6 +183,7 @@ test('a hive with no root yet is not silent, and binds once the root appears', {
   let root = null;
   const hive = { sockPath: () => (root ? path.join(root, 'hooks.sock') : null), appendLog: (e) => logs.push(e) };
   const a = new HookServer(hive, () => null, () => CONFIG, undefined, undefined);
+  a.setNotifier((title, body) => toasts.push({ title, body }));   // 0.6.0: the host supplies the toast
   t.after(() => a.stop());
   const h = await a.ensureListening();
   assert.equal(h.listening, false);

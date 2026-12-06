@@ -4,7 +4,7 @@
  * AEON-2494: a worker's act:done archived it at once, so god's follow-up a few seconds later bounced with "no one is
  * there to answer" (worker-wcov at 04:24Z, the third time that night). A worker that signals done now stays reachable
  * for WORKER_DONE_GRACE_MS; a god message newer than the done re-engages it, and its next done starts a new window.
- * Drives the live ephemeralWorkerTick, workerDoneAt and workerFollowUpAfter bodies against real message files.
+ * Drives the live ephemeralWorkerTick, workerSignaledDone (fork: workerDoneAt) and workerFollowUpAfter bodies against real message files.
  */
 
 const { test } = require('node:test');
@@ -15,7 +15,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const NAMES = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerDoneAt', 'reapWorkerPty', 'ephemeralWorkerTick'];
+const NAMES = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick'];
 
 function liveBodies() {
   const source = fs.readFileSync(path.resolve(__dirname, '..', 'src/main/index.ts'), 'utf8');
@@ -45,7 +45,7 @@ function harness(t) {
     adoptRestoredWorkers: async () => {},   // AEON-3764 restart adoption: covered by worker-restart-adopt.test.cjs
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: clock, GC_SWEEP_MS: 60_000,
     process, Date: FakeDate, Set, Math, JSON,
-    console: { log() {}, warn() {}, error(e) { throw e; } },
+    console: { log() {}, warn() {}, error(...a) { throw a.find((x) => x instanceof Error) ?? new Error(a.join(' ')); } },
     readConfig: () => ({ maxConcurrentWorkers: 4, workerIdleTimeoutMinutes: 20, orchestratorMaySpawn: false }),
     hive: { root: () => root, registry: () => ({ agents: {} }), settleInbox: () => ({ moved: 0, kept: 0, unanswered: [] }) },
     ptyManager: { idleFor: () => 0, queueWaitState: () => 'other', kill: (pid) => { calls.kill.push(pid); return { ok: true }; } },
@@ -56,6 +56,15 @@ function harness(t) {
     signalDescendants() {}, forceRemainingDescendants() {}, setTimeout: () => ({ unref() {} }),
     teardownPty: (pid) => calls.teardown.push(pid), informGod: (...a) => calls.notices.push(a),
     nudgeWorker: (pid, provider, ids, notice) => calls.nudges.push({ pid, ids, notice }),
+    // 0.6.0 merged tick: the refusal goes through nudgeWorkerNotice, and the release path tells the temp's asker and card.
+    nudgeWorkerNotice: (pid, notice) => calls.nudges.push({ pid, notice }),
+    worktreePaths: new Map(), resolveMaxTempsPerAgent: () => 4,
+    onTempFinished() {}, noteCloneSource() {}, informTempAsker: (...a) => calls.notices.push(a),
+    // The spawn queue and the token-cap wrap are other files' cases (worker-launch, token-cap tests): idle here.
+    ORCHESTRATOR_ASKER: 'god', tempQueues: () => [], tempsStartedBy: () => 0, processSpawnRequest: async () => {},
+    sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
+    capTick: () => false, wrapCheck: async () => false, autosaveWip: async () => [], capReapDetail: () => '',
+    sentHandoffInform: () => false,
     describeUnpushed: () => '', unpushedWorkerBranches: () => [], workerWorktreesRoot: () => root,
   };
   const { ephemeralWorkerTick, WORKER_DONE_GRACE_MS } = vm.runInNewContext(liveBodies(), context);
@@ -125,7 +134,8 @@ test('a god request queued just before the done keeps the worker until it is rea
   assert.equal(h.rec.releasing, false, 'released with god\'s request unread in its inbox');
   assert.deepEqual(h.calls.kill, []);
   assert.equal(h.calls.nudges.length, 1, 'the worker was not told its done was refused');
-  assert.deepEqual([...h.calls.nudges[0].ids], ['late']);
+  // 0.6.0: nudgeWorkerNotice carries no id list; the notice text names the unread request instead.
+  assert.match(h.calls.nudges[0].notice, /\blate\b/);
   assert.match(h.calls.nudges[0].notice, /not accepted.*late "do late".*act:done again/);
   await h.tick();
   assert.equal(h.calls.nudges.length, 1, 'the refusal is typed once per done, not every tick');

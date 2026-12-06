@@ -61,7 +61,8 @@ const typed = (provider, text) => {
   const { ptySubmitPayload, PTY_SUBMIT_ENTER_DELAY_MS } = submitPlan();
   return [{ at: 0, data: ptySubmitPayload(text, provider) }, { at: PTY_SUBMIT_ENTER_DELAY_MS, data: '\r' }];
 };
-const NUDGE = inboxNudgeText(['2026-10-20T23-45-11-408Z-d0161b']);
+// 0.6.0's wake carries the mail; the one-line form (what agy and other unbracketed engines get) is the old nudge's shape.
+const NUDGE = inboxNudgeText([{ id: '2026-10-20T23-45-11-408Z-d0161b', from: 'god', act: 'inform', subject: 's', body: 'b' }], null, { oneLine: true });
 const LAGS = [0, 30, 100, 139, 140, 500, 5000];
 
 test('the Codex preset asks for bracketed submits', () => {
@@ -72,6 +73,19 @@ test('a Codex nudge submits however late the TUI reads it', () => {
   for (const lag of LAGS) {
     const r = codexComposer(typed('codex', NUDGE), lag);
     assert.equal(r.submitted, NUDGE, `read lag ${lag} ms: ${JSON.stringify(r).slice(0, 120)}`);
+    assert.equal(r.composer, '', `read lag ${lag} ms left text in the prompt`);
+  }
+});
+
+test('the multi-line wake Codex really gets (bracketed engine) submits whole however late the TUI reads it', () => {
+  const { wakeOptionsFor } = loadTs('src/shared/providerAutomation.ts');
+  const opts = wakeOptionsFor('codex');
+  assert.equal(opts.oneLine, false, 'Codex is bracketed, so its wake is the multi-line form');
+  const wake = inboxNudgeText([{ id: '2026-10-20T23-45-11-408Z-d0161b', from: 'god', act: 'request', subject: 's', body: 'line one\nline two' }], null, opts);
+  assert.ok(wake.includes('\n'), 'control: the wake under test really has newlines');
+  for (const lag of LAGS) {
+    const r = codexComposer(typed('codex', wake), lag);
+    assert.equal(r.submitted, wake, `read lag ${lag} ms: ${JSON.stringify(r).slice(0, 120)}`);
     assert.equal(r.composer, '', `read lag ${lag} ms left text in the prompt`);
   }
 });

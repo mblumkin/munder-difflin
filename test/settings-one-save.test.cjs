@@ -62,12 +62,12 @@ test('the footer offers Save, and it is the only Save left in the modal', () => 
 
 // --- the two deliberate exceptions ------------------------------------------
 
-test('API keys still save immediately: there is no staged value to hold', () => {
-  // The broker is write-only — nothing can read a key back to diff it — so a
-  // key cannot participate in a staged form.
-  const engines = read('src/renderer/src/components/AiEnginesSettings.tsx');
-  assert.match(engines, /saveKey\(/, 'the per-provider key save was removed');
-  assert.match(MODAL, /saveOpenAiVoiceKey/, 'the voice key save was folded into saveAll');
+test('API keys save through the page draft in Keys & Secrets', () => {
+  // Upstream 0.6.0 moved keys out of AiEnginesSettings: an edit is a draft task
+  // that the footer Save runs (settings/KeysSecretsSection.tsx).
+  const keys = read('src/renderer/src/components/settings/KeysSecretsSection.tsx');
+  assert.match(keys, /draft\?\.setTask\(keyTaskId\(/, 'the key save left the page draft');
+  assert.match(MODAL, /draft\.setTask\(keyTaskId\('openai'\)/, 'the voice key left the page draft');
 });
 
 test('Free Flow still saves immediately: it arms a global hotkey', () => {
@@ -79,21 +79,25 @@ test('Free Flow still saves immediately: it arms a global hotkey', () => {
 // --- A2: Connections tidying -------------------------------------------------
 
 test('the section heading is defined once, not written out seventeen times', () => {
-  assert.match(MODAL, /const sectionHead = \{/);
+  // Upstream 0.6.0: the styles live once in the Settings kit (settings/classicChrome.ts).
+  assert.match(read('src/renderer/src/components/settings/classicChrome.ts'), /^\s+sectionHead: CLASSIC_HEAD,/m);
+  assert.match(MODAL, /settingsKit/);
   const inline = MODAL.match(/fontFamily: 'var\(--cth-font-display\)', fontSize: 8, lineHeight: '12px',/g) ?? [];
-  assert.equal(inline.length, 1, `${inline.length} inline copies remain — only the const should define it`);
+  assert.equal(inline.length, 0, `${inline.length} inline copies remain — only the kit should define it`);
 });
 
 test('the divider between Connections sections is defined once too', () => {
-  assert.match(MODAL, /const sectionRule = \{/);
+  assert.match(MODAL, /rule: sectionRule/);
   const inline = MODAL.match(/\{\{ height: 2, background: 'var\(--cth-ink-300\)' \}\}/g) ?? [];
   assert.equal(inline.length, 0, 'an inline divider survived the extraction');
 });
 
 test('no integration was removed from Connections', () => {
   // The founder was explicit: nothing is deleted from this tab.
-  for (const key of ['settings.connections.slack', 'settings.connections.webhooks']) {
-    assert.ok(MODAL.includes(key), `${key} vanished from the Connections tab`);
+  // Upstream 0.6.0 moved the tab into settings/ConnectionsSection.tsx.
+  const conn = read('src/renderer/src/components/settings/ConnectionsSection.tsx');
+  for (const re of [/t\('settings\.conn\.slack\./, /webhook/i]) {
+    assert.match(conn, re, `${re} vanished from the Connections tab`);
   }
-  assert.match(MODAL, /slackStart|slackStop/, 'the Slack lifecycle controls are gone');
+  assert.match(conn, /slackStart|slackStop/, 'the Slack lifecycle controls are gone');
 });

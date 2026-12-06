@@ -219,9 +219,10 @@ test('downloadSlackFile arms a socket timeout (source check — index.ts imports
   // way test/update-check-timeout.test.cjs pins updater.ts. A regression that
   // deletes the timeout must not pass silently; the full end-to-end download
   // stall lives in test/repro/bug-12.repro.cjs.
-  const src = fs.readFileSync(path.join(__dirname, '..', 'src/main/index.ts'), 'utf8');
+  // 0.6.0 moved it out of index.ts into core/slackFiles.ts.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src/core/slackFiles.ts'), 'utf8');
   const fnStart = src.indexOf('function downloadSlackFile');
-  assert.notStrictEqual(fnStart, -1, 'downloadSlackFile not found in src/main/index.ts');
+  assert.notStrictEqual(fnStart, -1, 'downloadSlackFile not found in src/core/slackFiles.ts');
   const body = src.slice(fnStart, src.indexOf('async function downloadSlackFiles', fnStart));
   assert.ok(
     /req\.setTimeout\(/.test(body) && /req\.destroy\(/.test(body),

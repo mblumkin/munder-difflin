@@ -42,7 +42,7 @@ test('a dirty tree is kept with its edits and its new files', async (t) => {
   fs.writeFileSync(path.join(wtPath, 'a.txt'), 'half an edit\n');
   fs.writeFileSync(path.join(wtPath, 'new.txt'), 'not yet added\n');
 
-  const out = await finalizeAgentWorktree(wtPath, repo);
+  const out = await finalizeAgentWorktree(wtPath, repo, 'HEAD', 'exit');
 
   assert.equal(out.fate, 'kept', out.detail);
   assert.equal(fs.readFileSync(path.join(wtPath, 'a.txt'), 'utf8'), 'half an edit\n');
@@ -57,7 +57,7 @@ test('a clean tree is removed and its commits stay on the branch', async (t) => 
   git(wtPath, 'commit', '-q', '-m', 'work');
   const head = git(wtPath, 'rev-parse', 'HEAD');
 
-  const out = await finalizeAgentWorktree(wtPath, repo);
+  const out = await finalizeAgentWorktree(wtPath, repo, 'HEAD', 'exit');
 
   assert.equal(out.fate, 'removed', out.detail);
   assert.equal(fs.existsSync(wtPath), false);
@@ -70,7 +70,7 @@ test('a tree git cannot read is kept', async (t) => {
   fs.writeFileSync(path.join(wtPath, 'a.txt'), 'edit\n');
   fs.writeFileSync(path.join(wtPath, '.git'), 'gitdir: /nonexistent/aeon3843\n');
 
-  const out = await finalizeAgentWorktree(wtPath, repo);
+  const out = await finalizeAgentWorktree(wtPath, repo, 'HEAD', 'exit');
 
   assert.equal(out.fate, 'kept', out.detail);
   assert.equal(fs.readFileSync(path.join(wtPath, 'a.txt'), 'utf8'), 'edit\n');

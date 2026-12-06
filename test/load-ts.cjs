@@ -60,7 +60,25 @@ function loadFile(filename) {
   };
   const run = new Function('module', 'exports', 'require', '__filename', '__dirname', output.outputText);
   run(mod, mod.exports, localRequire, filename, path.dirname(filename));
+  if (filename === PATHS_TS) registerTestOfficePaths(mod.exports);
   return mod.exports;
+}
+
+// Upstream 0.6.0 moved path lookups behind core/paths.ts, which src/main/electronPaths.ts
+// registers in the app. Tests stub electron's app.getPath instead, so register the same
+// shape here and read the stub at call time (a test may install it after loading).
+const REPO = path.resolve(__dirname, '..');
+const PATHS_TS = path.join(REPO, 'src', 'core', 'paths.ts');
+function registerTestOfficePaths(paths) {
+  paths.setOfficePaths({
+    // The stub only, never the real package: requiring electron can resolve (and install) the binary (AEON-3713).
+    userData: () => {
+      const stub = require.cache[require.resolve('electron')];
+      if (!stub) throw new Error('load-ts: install an electron stub (require.cache) before reading userData');
+      return stub.exports.app.getPath('userData');
+    },
+    bundled: (name) => name === 'kg-core.cjs' ? path.join(REPO, 'src', 'main', name) : path.join(REPO, 'resources', name)
+  });
 }
 
 /** Load a TypeScript module and its local TypeScript imports for node:test. */

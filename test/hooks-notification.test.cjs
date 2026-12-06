@@ -32,7 +32,7 @@ require.cache[electron] = {
 };
 
 const { HiveManager } = loadTs('src/main/hive.ts');
-const { HookServer } = loadTs('src/main/hooks.ts');
+const { HookServer } = loadTs('src/core/hookServer.ts');
 const CONFIG = { notifications: true };
 
 function tmpHome() {
@@ -45,6 +45,8 @@ async function floor(t) {
   const hive = new HiveManager(() => home);
   await hive.ensureAgent({ id: 'jim-1', name: 'Jim', provider: 'claude', cwd: home });
   const server = new HookServer(hive, () => null, () => CONFIG, undefined, undefined);
+  // 0.6.0: the host supplies the toast (index.ts wires Electron's Notification through setNotifier).
+  server.setNotifier((title, body) => notifications.push({ title, body }));
   const fire = (payload) => server.handle({ agent_id: 'jim-1', session_id: 's1', ...payload });
   notifications.length = 0;
   return { home, hive, server, fire };
@@ -111,4 +113,9 @@ test('notifications setting off suppresses the OS toast but the hook still resol
   const res = await server.handle({ agent_id: 'jim-1', session_id: 's1', hook_event_name: 'Stop' });
   assert.equal(notifications.length, 0, 'notifications:false must suppress the OS toast');
   assert.deepEqual(res, {}, 'the hook itself still resolves normally');
+});
+test('the host wires the hook server\'s toasts to Electron (0.6.0 setNotifier)', () => {
+  // The cases above drive a recording notifier; this pins the one line that makes a real toast.
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8');
+  assert.match(src, /hookServer\.setNotifier\(\(title, body\) => \{\s*if \(!Notification\.isSupported\(\)\) return;\s*new Notification\(\{ title, body \}\)\.show\(\);/);
 });

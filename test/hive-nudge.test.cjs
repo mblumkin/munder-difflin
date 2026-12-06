@@ -51,20 +51,42 @@ test('prose that merely mentions the inbox is NOT a nudge', () => {
 // — the payload —
 
 test('the nudge names the messages that prompted it', () => {
-  const text = inboxNudgeText(['2026-08-19T17-10-00-000Z-broadcast-retro-rule']);
+  // 0.6.0: the wake takes the messages themselves (WakeMessage), not bare ids.
+  const text = inboxNudgeText([{ id: '2026-08-19T17-10-00-000Z-broadcast-retro-rule', from: 'god', act: 'inform', subject: 's', body: 'b' }]);
   assert.match(text, /2026-08-19T17-10-00-000Z-broadcast-retro-rule/);
 });
 
-test('the nudge keeps the pending inbox authoritative, not the id list', () => {
-  // A nudge suppressed by the one-pending rule leaves its ids unnamed, so an
-  // agent that stopped at the list would miss that mail entirely.
-  const text = inboxNudgeText(['msg-1']);
-  assert.match(text, /authoritative/);
+test('a self-filing wake tells the agent to file its own mail to inbox/.done/', () => {
+  // 0.6.0 rewrites a queued wake from the mail pending when it is typed (hive:wakeText), which replaced the
+  // fork's "the inbox is authoritative" line. The fork keeps turn-end filing off, so main passes selfFile and the
+  // agent, not the app, moves each file (hiveWakeOptions in index.ts).
+  const text = inboxNudgeText([{ id: 'msg-1', from: 'god', act: 'request', subject: 's', body: 'b' }], '/h/agents/x/inbox', { selfFile: true });
+  assert.match(text, /msg-1/);
   assert.match(text, /inbox\/\.done\//);
+  assert.doesNotMatch(text, /filed for you/);
 });
 
 test('a nudge with no ids is still a well-formed nudge', () => {
   const text = inboxNudgeText([]);
   assert.equal(isInboxNudge(text), true);
   assert.doesNotMatch(text, /at least:/);
+});
+
+test('main builds every typed wake with hiveWakeOptions, which self-files while turn-end filing is off', () => {
+  const src = require('node:fs').readFileSync(require('node:path').resolve(__dirname, '..', 'src/main/index.ts'), 'utf8');
+  assert.match(src, /readConfig\(\)\.fileWakeMailAtTurnEnd === true \? opts : \{ \.\.\.opts, selfFile: true \}/);
+  assert.doesNotMatch(src, /inboxNudgeText\([^)]*wakeOptionsFor\(/, 'a main-side wake bypasses hiveWakeOptions');
+  assert.equal(src.split('inboxNudgeText(').length - 1, 3, 'a new main-side wake site must use hiveWakeOptions too');
+});
+
+test('a queued wake is rewritten from the mail pending when it is typed (hive:wakeText, both ends)', () => {
+  // The guard the old "inbox is authoritative" case held now lives here: what the agent reads is the
+  // pending mail at typing time, not the ids the queued copy named. Pinned on both ends.
+  const read = (f) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', f), 'utf8');
+  const main = read('src/main/index.ts');
+  assert.match(main, /ipcMain\.handle\('hive:wakeText', \(_evt, id: unknown\) => \(typeof id === 'string' \? inboxWakeFor\(id\) : null\)\)/);
+  assert.match(main, /function inboxWakeFor\(agentId: string\): string \| null \{\s*const mail = wakeFiling\.pending\(agentId, hive\.inbox\(agentId\)\);\s*if \(!mail\.length\) return null;/);
+  const drain = read('src/renderer/src/hooks/useHive.ts');
+  assert.match(drain, /if \(!stuck && next\.precondition === 'inbox-nonempty' && isInboxNudge\(next\.text\)\) \{\s*wake = await window\.cth\.hiveWakeText\(srcId\)[^\n]*\n\s*if \(wake === null\) \{\s*removeQueuedMessage\(srcId, next\.id\);/);
+  assert.match(drain, /const typed = withStandingContext\(target, wrap \? wrap\(next\) : \(wake \?\? next\.instruction \?\? next\.text\)/, 'the fresh wake is what gets typed');
 });

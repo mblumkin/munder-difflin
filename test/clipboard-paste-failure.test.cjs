@@ -49,8 +49,10 @@ test('ok:true attaches the file and reports nothing', async () => {
 
 test('the composer routes the image paste through the helper and renders the error', () => {
   const src = readFileSync(join(__dirname, '..', 'src/renderer/src/components/MessageQueueComposer.tsx'), 'utf8');
-  assert.match(src, /pasteClipboardImage\(\s*\(\) => window\.cth\.saveClipboardImage\(\)/);
-  assert.match(src, /setPasteError\s*\)/, 'the failure callback must set the visible error');
+  // Since upstream 0.6.0 the composer pastes through pasteAttachments.ts, which calls the helper.
+  const viaHelper = readFileSync(join(__dirname, '..', 'src/renderer/src/components/pasteAttachments.ts'), 'utf8');
+  assert.match(viaHelper, /pasteClipboardImage\(\s*\(\) => window\.cth\.saveClipboardImage\(\)/);
+  assert.match(src, /attachmentsFromPaste\(e, setPasteError\)/, 'the failure callback must set the visible error');
   assert.match(src, /\{pasteError && \(/, 'the error must render');
   assert.match(src, /t\('queueComposer\.pasteFailed'\)/);
   for (const loc of ['en', 'ar', 'zh-CN']) {

@@ -111,8 +111,11 @@ test('pty.ts resolver validates before which/where', () => {
   assert.match(src, /if \(!isSafeCommandName\(command\)\) return \{ path: command, found: false \};/);
   assert.doesNotMatch(src, /spawnSync\('where', \[command\], \{ encoding: 'utf8', timeout: 3000, shell: true \}\)/);
   const guardAt = src.indexOf('if (!isSafeCommandName(command)) return { path: command, found: false };');
-  const whichAt = src.indexOf('captureFromLoginShell(`which ${command}`)');
-  assert.ok(guardAt > 0 && whichAt > guardAt, 'the guard must precede the `which` interpolation');
+  // 0.6.0 resolves by walking PATH (findCommandOnPath) instead of `which` in a login shell; the guard still goes first.
+  assert.doesNotMatch(src, /captureFromLoginShell\(`which/);
+  const whereAt = src.indexOf("spawnSync('where', [command]");
+  const walkAt = src.indexOf('findCommandOnPath(command, userShellPath())');
+  assert.ok(guardAt > 0 && whereAt > guardAt && walkAt > guardAt, 'the guard must precede the where/PATH lookups');
 });
 
 test('index.ts validates the bin at the spawn-request intake', () => {

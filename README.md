@@ -56,9 +56,6 @@ The open source build is on the <a href="https://github.com/chaitanyagiri/munder
 **Cancel your Granola and Wispr Flow subscriptions.** 0.5.3 dictates into any app and transcribes your
 meetings, all running locally.
 
-<sub><b>Launch offer:</b> the Pro annual plan for $150 USD, adjusted for purchasing power in different
-countries and as low as $100 a year. <a href="https://app.harnessmd.com/console/license">Get Pro</a></sub>
-
 </div>
 
 ---

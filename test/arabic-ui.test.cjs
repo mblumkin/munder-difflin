@@ -117,6 +117,7 @@ test('content direction in components is gated, never content-sniffed', () => {
   // Arabic into it. Every site has to be behind the language gate.
   const files = [
     'components/AddAgentModal', 'components/AgentStrip', 'components/AskMeTab',
+    'components/AskChoices',   // 0.6.0 moved the Ask Me question block (AskText) here
     'components/CommandCenterPanel', 'components/FullscreenTerminal',
     'components/MemoryPanel', 'components/MessageQueueComposer',
     'components/TasksKanban', 'components/ThreadsPanel',
@@ -211,7 +212,12 @@ test('no Arabic string is left as its English source', () => {
     'addAgent.projectPlaceholder',           // /path/to/your/project — a filesystem path
     'onboarding.home.placeholder',           // /path/to/HarnessAgents — same
     'mcpDefaults.toggleNote',                // "{{id}}: {{state}}" — pure interpolation
-    'webhooksSection.summary'                // "{{count}} · {{state}}" — same
+    'webhooksSection.summary',               // "{{count}} · {{state}}" — same
+    'pro.limits.resetShortOn',               // "{{day}} {{time}}" — same (0.6.0)
+    'avatars.picker.cast',                   // "Munder Difflin" — product name (0.6.0)
+    // 0.6.0 inbound integrations: GitHub, Linear and Telegram are product names
+    ...['github', 'linear', 'telegram'].flatMap((p) => [
+      `settings.conn.inbound.form.typeChoice.${p}`, `settings.integ.sourceName.${p}`, `settings.integ.${p}.title`])
   ]);
   const e = pathsOf(en), a = pathsOf(ar);
   const untranslated = [];

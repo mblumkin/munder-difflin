@@ -75,12 +75,26 @@ const hive = fs.readFileSync(
 );
 
 test('(a) fire() refuses an undeliverable agent BEFORE it enqueues', () => {
-  assert.match(hive, /if \(!canDeliverToAgent\(a\.status, ptyQuietMs\(a\.ptyId, now\), QUIESCE_IDLE_MS\)\) continue;/);
-  // the gate must sit ahead of the enqueue, not after it
-  const gate = hive.indexOf("Gate #109-2");
-  const enqueue = hive.indexOf('enqueueMessage', gate);
+  // 0.6.0 moved the #109-2 gate into decideContextTrigger (shared/contextTriggerDecide.ts); useHive enqueues
+  // only the sends it returns, so the decision runs for real here.
+  const { decideContextTrigger } = loadTs('src/shared/contextTriggerDecide.ts');
+  const decide = (status) => decideContextTrigger({
+    action: 'compact',
+    rule: { enabled: true, everyMs: 0, minContextPct: 0, minContextPctLargeWindow: 0 },
+    agents: [{ id: 'god', ptyId: 'p1', status, command: 'claude', contextTokens: 150_000, contextLimit: 200_000 }],
+    quietMs: () => QUIESCE,
+    quiesceMs: QUIESCE,
+    questionOpen: () => false,
+    queued: () => [],
+    lastCompactUsed: {},
+    asked: true,
+  });
+  assert.equal(decide('idle').length, 1, 'control: a deliverable agent gets its /compact');
+  assert.deepEqual(decide('blocked'), [], 'an agent blocked on a human prompt gets no send');
+  const gate = hive.indexOf('const sends = decideContextTrigger(');
+  const enqueue = hive.indexOf('enqueueMessage(s.agentId', gate);
   assert.ok(gate > 0, 'the compaction-trigger gate is still there');
-  assert.ok(enqueue > gate, 'the gate runs before the enqueue it protects');
+  assert.ok(enqueue > gate, 'useHive enqueues only what the decision returned');
 });
 
 test('(b) the latch is written ONLY on a delivery that happened', () => {

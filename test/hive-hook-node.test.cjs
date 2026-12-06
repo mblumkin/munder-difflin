@@ -222,7 +222,7 @@ test('Codex hook commands survive a hive path containing spaces', { skip: !POSIX
   isolated.registerHive(hive);
   hive.ensureHive();
   const agentDir = path.join(harness, 'hive', 'agents', 'a1');
-  const codexHome = hive.installCodexHooks(agentDir, 'a1');
+  const codexHome = hive.installCodexHooks(agentDir, 'a1').home;   // 0.6.0 returns { home, rootsInConfig }
   const config = fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
   const commands = [...config.matchAll(/^command\s*=\s*(.+)$/gm)].map((m) => {
     const literal = m[1].trim();

@@ -59,7 +59,7 @@ test('installCodexHooks writes the mirrored guards into the worker config', () =
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify(settings));
   const agentDir = fs.mkdtempSync(path.join(home, 'agent-'));
   const hive = new HiveManager(() => home);
-  const codexHome = hive.installCodexHooks(agentDir, 'a1');
+  const codexHome = hive.installCodexHooks(agentDir, 'a1').home;   // 0.6.0 returns { home, rootsInConfig }
   const toml = fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
   assert.match(toml, /\[\[hooks\.PreToolUse\]\]\nmatcher = "Bash"\n/);
   assert.ok(toml.includes(`command = ${JSON.stringify(`node "${GUARD}"`)}`));
@@ -77,7 +77,7 @@ test('CLAUDE_CONFIG_DIR is honoured the way Claude Code honours it', () => {
   process.env.CLAUDE_CONFIG_DIR = alt;
   try {
     const hive = new HiveManager(() => home);
-    const toml = fs.readFileSync(path.join(hive.installCodexHooks(fs.mkdtempSync(path.join(home, 'agent-')), 'a2'), 'config.toml'), 'utf8');
+    const toml = fs.readFileSync(path.join(hive.installCodexHooks(fs.mkdtempSync(path.join(home, 'agent-')), 'a2').home, 'config.toml'), 'utf8');
     assert.ok(toml.includes('from-config-dir'));
   } finally {
     delete process.env.CLAUDE_CONFIG_DIR;
@@ -90,7 +90,7 @@ test('live codex: a denied command never runs and the reason reaches the model',
   const agentDir = fs.mkdtempSync(path.join(home, 'agent-'));
   const work = fs.mkdtempSync(path.join(home, 'work-'));
   const hive = new HiveManager(() => home);
-  const codexHome = hive.installCodexHooks(agentDir, 'a3');
+  const codexHome = hive.installCodexHooks(agentDir, 'a3').home;
 
   // A denied call THROWS inside a code-mode script, so each call settles on its own
   // (the shape real codex sessions use) and the control still runs.

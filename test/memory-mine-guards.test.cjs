@@ -218,7 +218,9 @@ test('mineAgent wiring: watchdog trip -> killTree -> close handler -> retry seam
   // so the test proves the KILL path fires, not that the child would have
   // exited on its own anyway.
   const sleepScript = path.join(home, 'sleep.js');
-  fs.writeFileSync(sleepScript, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`);
+  // 0.6.0 runs the CLI through MemPalace's own Python (its shebang) under the memory gate, with -I -S, so the
+  // stand-in is a Python sleeper.
+  fs.writeFileSync(sleepScript, '#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n');
   fs.chmodSync(sleepScript, 0o755);
   memory.bin = () => sleepScript;
 
@@ -242,4 +244,47 @@ test('mineAgent wiring: watchdog trip -> killTree -> close handler -> retry seam
     memory.lastMined.has('watched'), false,
     'a killed mine must clear lastMined so the next tick retries it, same as a timeout'
   );
+});
+
+// — registry fail-closed (Pam's READ of AEON-3931, item 5) —
+
+test('mineNow skips the pass when the registry cannot be parsed, and mines only live agents once it can', async (t) => {
+  const { memory, home } = managerWithCli(t);
+  for (const id of ['live', 'gone']) {
+    fs.mkdirSync(path.join(home, 'hive', 'agents', id), { recursive: true });
+    fs.writeFileSync(path.join(home, 'hive', 'agents', id, 'memory.md'), 'note ' + id);
+  }
+  const mined = [];
+  memory.mineAgent = (_stage, id) => { mined.push(id); return Promise.resolve(); };
+  const registry = path.join(home, 'hive', 'registry.json');
+  const errors = [];
+  t.mock.method(console, 'error', (msg) => { errors.push(String(msg)); });
+
+  const bads = ['{"agents": {"gone": {"archived": tr', 'null', '{}', '{"agents": null}', '{"agents": []}'];
+  for (const bad of bads) {
+    fs.writeFileSync(registry, bad);
+    await memory.mineNow();
+    assert.deepEqual(mined, [], `a registry reading ${JSON.stringify(bad)} must not mine anyone, archived included`);
+  }
+  assert.equal(errors.filter((m) => m.includes('mine pass skipped: registry unreadable')).length, bads.length, 'each skip says why');
+  // A registry path that exists but is not a readable file is unreadable, not missing.
+  fs.rmSync(registry);
+  fs.mkdirSync(registry);
+  await memory.mineNow();
+  assert.deepEqual(mined, [], 'an unreadable registry (EISDIR) must not mine anyone');
+  fs.rmSync(registry, { recursive: true });
+
+  fs.writeFileSync(registry, JSON.stringify({ agents: { live: {}, gone: { archived: true } } }));
+  await memory.mineNow();
+  assert.deepEqual(mined, ['live'], 'control: a readable registry mines the live agent only');
+});
+
+test('mineNow treats only a missing registry (ENOENT) as every folder live', async (t) => {
+  const { memory, home } = managerWithCli(t);
+  fs.mkdirSync(path.join(home, 'hive', 'agents', 'solo'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'hive', 'agents', 'solo', 'memory.md'), 'note');
+  const mined = [];
+  memory.mineAgent = (_stage, id) => { mined.push(id); return Promise.resolve(); };
+  await memory.mineNow();
+  assert.deepEqual(mined, ['solo']);
 });

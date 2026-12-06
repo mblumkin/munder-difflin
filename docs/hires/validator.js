@@ -14,9 +14,12 @@ window.HireSpec = (function () {
   const SAFE_FLAG_NAMES = new Set(['--model', '--max-turns', '--output-format', '--verbose']);
   const BUNDLED_SKILL_IDS = new Set(['md-hive-sync', 'md-fetch-summarize', 'md-audit']);
   const MCP_SERVER_IDS = new Set([
-    'sequential-thinking', 'time', 'fetch', 'context7', 'filesystem', 'git',
-    'github-token', 'db', 'email-calendar', 'search-with-key'
+    // Mirror of MCP_CATALOG in the app's src/shared/mcpCatalog.ts (hire-validator-parity checks it).
+    'sequential-thinking', 'time', 'fetch', 'context7', 'terraform', 'filesystem', 'git',
+    'playwright', 'chrome-devtools', 'github', 'dbhub', 'mcp-toolbox-databases', 'brave-search', 'firecrawl'
   ]);
+  // Retired ids the app still accepts on import (RETIRED_MCP_IDS in mcpCatalog.ts), so a saved hire keeps validating.
+  for (const retired of ['github-token', 'db', 'search-with-key', 'email-calendar']) MCP_SERVER_IDS.add(retired);
   // model flows onto the spawn command line — reject shell metacharacters
   // (mirror of MODEL_RE in the app's src/shared/hire.ts).
   const MODEL_RE = /^[A-Za-z0-9 ._()[\]\/:@+-]{1,80}$/;

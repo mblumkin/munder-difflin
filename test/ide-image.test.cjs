@@ -141,6 +141,23 @@ function makeWorkspace() {
   return { dir, root };
 }
 
+test('reads a thread video with a video mime, not octet-stream (the <video> preview is built from it)', async () => {
+  const { dir, root } = makeWorkspace();
+  try {
+    const want = { 'clip.mp4': 'video/mp4', 'clip.m4v': 'video/mp4', 'clip.mov': 'video/quicktime', 'clip.webm': 'video/webm' };
+    for (const [name, mime] of Object.entries(want)) {
+      fs.writeFileSync(path.join(root, 'docs', name), Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
+      const res = await readFileBinary(root, 'docs/' + name);
+      assert.equal(res.ok, true, res.ok ? '' : res.error);
+      assert.equal(res.mime, mime, name);
+    }
+    const { isImagePath } = loadTs('src/shared/imageTypes.ts');
+    assert.equal(isImagePath('clip.mp4'), false, 'a video is still not an image to the IDE');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('reads an image the text reader refuses, with its mime and size', async () => {
   const { dir, root } = makeWorkspace();
   try {
