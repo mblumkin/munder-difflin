@@ -218,7 +218,9 @@ test('mineAgent wiring: watchdog trip -> killTree -> close handler -> retry seam
   // so the test proves the KILL path fires, not that the child would have
   // exited on its own anyway.
   const sleepScript = path.join(home, 'sleep.js');
-  fs.writeFileSync(sleepScript, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`);
+  // 0.6.0 runs the CLI through MemPalace's own Python (its shebang) under the memory gate, with -I -S, so the
+  // stand-in is a Python sleeper.
+  fs.writeFileSync(sleepScript, '#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n');
   fs.chmodSync(sleepScript, 0o755);
   memory.bin = () => sleepScript;
 

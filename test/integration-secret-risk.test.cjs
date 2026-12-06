@@ -28,7 +28,9 @@ test('startup wiring is presence-only and warns after the window exists', () => 
   const root = path.resolve(__dirname, '..');
   const integrations = fs.readFileSync(path.join(root, 'src/main/integrations.ts'), 'utf8');
   const main = fs.readFileSync(path.join(root, 'src/main/index.ts'), 'utf8');
-  assert.match(integrations, /integrationSecretRiskWarning\(platform, Object\.keys\(readSecretBlob\(\)\)\.length\)/);
+  // 0.6.0 counts refs through the secret store (names only, never a value).
+  assert.match(integrations, /integrationSecretRiskWarning\(platform, listSecretRefs\(\)\.length\)/);
+  assert.match(integrations, /export function listSecretRefs\(\): string\[\] \{\n\s*return secrets\(\)\.refs\(\);/);
   const create = main.indexOf('createWindow();', main.indexOf('app.whenReady().then'));
   const warning = main.indexOf('integrations.startupSecretBoundaryWarning();', create);
   const dialog = main.indexOf('dialog.showMessageBox', warning);

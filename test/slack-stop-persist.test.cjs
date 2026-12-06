@@ -52,7 +52,8 @@ test('slack:stop persists slackEnabled:false, so boot does not re-arm', () => {
 });
 
 test('slack:stop still actually stops the running server', () => {
-  assert.ok(/stopSlackServer\(\)/.test(slackStopHandler()), 'slack:stop no longer stops the server');
+  // 0.6.0 stops every Slack way (poller, socket, server) and its retry through stopSlackIngestion().
+  assert.ok(/stopSlackIngestion\(\)/.test(slackStopHandler()), 'slack:stop no longer stops the server');
 });
 
 test('the lifecycle teardowns do not clear the flag', () => {
