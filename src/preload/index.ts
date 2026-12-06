@@ -363,11 +363,13 @@ export interface HarnessConfig {
   webhookEnabled?: boolean;
   webhookSecret?: string;
   webhookPort?: number;
-  /** Free Flow voice dictation — master flag (default off), user Groq key, model.
+  /** Free Flow voice dictation (fork) — master flag (default off), user Groq key, model.
    *  Entry point B (hold-Option-to-talk) is handled in the renderer, no hotkey. */
   freeflowEnabled?: boolean;
   groqApiKey?: string;
   freeflowModel?: string;
+  /** Fork (AEON-3931): file a wake's printed mail into inbox/.done at turn end. Off by default (§12.36). */
+  fileWakeMailAtTurnEnd?: boolean;
   /** Realtime Michael voice loop — true ONLY while a session holds the mic
    *  (renderer session sets it at start()/stop()); the main mic permission gate
    *  reads it. Default off. */
@@ -1913,11 +1915,10 @@ const api = {
   rosterWrite: (snap: RosterSnapshot): Promise<{ ok: boolean; skipped?: string; error?: string }> =>
     ipcRenderer.invoke('roster:write', snap),
 
-  // ─── Auto-update (v0.3.4; full state model v0.3.7). The fork keeps electron-updater
-  //     on its own channel; upstream 0.6.0's notice-only updater is not taken. ─────
-  /** Push channel from main's updater — every stage of the pipeline, so the
-   *  toolbar badge can show "checking", download progress, and the staged
-   *  "restart to update" rather than only the terminal states. */
+  // ─── Update notice (releases are source only; nothing downloads) ──────────
+  /** Push channel from main's updater: checking, the newer release it found,
+   *  the release just updated to, or the error, so the toolbar badge, the toast
+   *  and Settings all show the same thing. */
   onUpdateStatus: (cb: (status: UpdateStatus) => void): (() => void) => {
     const listener = (_e: IpcRendererEvent, payload: UpdateStatus) => cb(payload);
     ipcRenderer.on('update:status', listener);
@@ -1926,18 +1927,20 @@ const api = {
   /** The last known status — a reloaded window subscribes AFTER main may have
    *  already emitted, so it pulls the current state instead of waiting 6h. */
   updateCurrent: (): Promise<UpdateStatus> => ipcRenderer.invoke('update:current'),
+  // Fork: electron-updater auto-install on the fork's own channel (updater.ts is the fork's).
   /** Quit and install the downloaded update — only ever called from an explicit
    *  "restart to update" click. */
   updateRestartAndInstall: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('update:restartAndInstall'),
-  /** Manual re-check. */
-  updateCheckNow: (): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('update:checkNow'),
   /** Start the download for an already-detected update (autoDownload normally
    *  beats the user to it; this is the explicit one-click path). */
   updateDownload: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('update:download'),
-  /** Open the project's releases page for a notify-only update. */
+  // ─── The walkthrough ──────────────────────────────────────────────
+  /** Manual re-check. */
+  updateCheckNow: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('update:checkNow'),
+  /** Open the page of the newer release, or the releases page without a URL. */
   updateOpenRelease: (url?: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('update:openRelease', url),
   /** Which OS this window runs on, for platform-specific copy. */

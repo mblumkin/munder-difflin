@@ -900,7 +900,12 @@ hookServer.setNotifier((title, body) => {
 // submit sites below (pty:submit and nudgeWorker); the mover is settleInbox,
 // narrowed to the ids that wake printed in full.
 const wakeFiling = new WakeFiling({
-  file: (agentId, ids) => { hive.settleInbox(agentId, Number.POSITIVE_INFINITY, new Set(ids)); },
+  // Fork (AEON-3931, god): OFF unless `fileWakeMailAtTurnEnd` is set. The hive's rule (§12.36) is that only
+  // bin/drain-inbox.sh archives, and only what it printed; nothing files mail unread behind an agent's back.
+  file: (agentId, ids) => {
+    if (readConfig().fileWakeMailAtTurnEnd !== true) return;
+    hive.settleInbox(agentId, Number.POSITIVE_INFINITY, new Set(ids));
+  },
   promptSeen: (agentId, sinceMs, tail) => hookServer.proof.promptSeen(agentId, sinceMs, tail)
 });
 // 0.5.6: the clear on a switch of work (shared/switchClear.ts). The work each
@@ -4332,7 +4337,11 @@ function createWindow(opts: { floor?: boolean } = {}): BrowserWindow {
   // session at start() before getUserMedia, off at stop()) is on. Every other
   // permission keeps the app's prior permissive behavior (e.g. clipboard for
   // xterm/editor copy must keep working).
-  const micFeatureLive = (): boolean => readConfig().realtimeVoiceEnabled === true;
+  // Fork: Free Flow dictation also needs the mic.
+  const micFeatureLive = (): boolean => {
+    const cfg = readConfig();
+    return cfg.freeflowEnabled === true || cfg.realtimeVoiceEnabled === true;
+  };
   const ses = win.webContents.session;
   ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
     if (permission === 'media') {
@@ -5613,6 +5622,7 @@ function reconciledRoster(): RosterSnapshot | null {
 }
 ipcMain.on('roster:readSync', (evt) => { evt.returnValue = reconciledRoster(); });
 ipcMain.on('config:homeSync', (evt) => { evt.returnValue = readConfig().harnessHome ?? null; });
+ipcMain.handle('roster:read', () => reconciledRoster());
 ipcMain.handle('roster:write', (_evt, snap: unknown) => {
   const s = snap as RosterSnapshot;
   if (!s || !Array.isArray(s.agents) || !Array.isArray(s.archived) || !Array.isArray(s.restorable)) return roster.write(snap);
@@ -5789,40 +5799,6 @@ ipcMain.handle('skills:uninstall', (_evt, path: unknown) => {
 });
 
 ipcMain.handle('hive:memoryStatus', () => memory.refresh());
-// ─── IPC: full-text search across hive files (board, tasks, memory) ──────────
-ipcMain.handle('hive:textSearch', (_evt, query: unknown) => {
-  if (typeof query !== 'string' || !query.trim()) return { ok: false, results: [] };
-  const root = hive.root();
-  if (!root) return { ok: false, results: [] };
-  const q = query.toLowerCase();
-  const results: Array<{ source: string; excerpt: string }> = [];
-  // Each target file is (path, readable label). agents/<id>/memory.md is expanded below.
-  const targets: Array<{ path: string; source: string }> = [
-    { path: join(root, 'board.md'), source: 'board.md' },
-    { path: join(root, 'tasks.json'), source: 'tasks.json' }
-  ];
-  const agentsDir = join(root, 'agents');
-  if (existsSync(agentsDir)) {
-    for (const id of readdirSync(agentsDir)) {
-      targets.push({ path: join(agentsDir, id, 'memory.md'), source: `${id}/memory.md` });
-    }
-  }
-  for (const { path, source } of targets) {
-    if (!existsSync(path)) continue;
-    let hits = 0;
-    for (const line of readFileSync(path, 'utf8').split('\n')) {
-      if (hits >= 3) break;
-      const idx = line.toLowerCase().indexOf(q);
-      if (idx === -1) continue;
-      // ~40 chars of context on either side of the match.
-      const excerpt = line.slice(Math.max(0, idx - 40), idx + q.length + 40).trim();
-      results.push({ source, excerpt });
-      hits++;
-    }
-  }
-  return { ok: true, results };
-});
-
 ipcMain.handle('hive:searchMemory', (_evt, query: unknown, wing: unknown) => {
   if (typeof query !== 'string' || !query.trim()) return { ok: false, output: '', error: 'empty query' };
   return memory.search(query, { wing: typeof wing === 'string' ? wing : undefined });
@@ -6355,6 +6331,41 @@ function storeMissions(incoming: ScheduledMission[]): void {
   if (automationArming) automationArming.check(); else syncMissions();
 }
 
+
+// Fork: upstream 0.6.0 dropped this handler while its preload and renderer still call textSearch.
+// ─── IPC: full-text search across hive files (board, tasks, memory) ──────────
+ipcMain.handle('hive:textSearch', (_evt, query: unknown) => {
+  if (typeof query !== 'string' || !query.trim()) return { ok: false, results: [] };
+  const root = hive.root();
+  if (!root) return { ok: false, results: [] };
+  const q = query.toLowerCase();
+  const results: Array<{ source: string; excerpt: string }> = [];
+  // Each target file is (path, readable label). agents/<id>/memory.md is expanded below.
+  const targets: Array<{ path: string; source: string }> = [
+    { path: join(root, 'board.md'), source: 'board.md' },
+    { path: join(root, 'tasks.json'), source: 'tasks.json' }
+  ];
+  const agentsDir = join(root, 'agents');
+  if (existsSync(agentsDir)) {
+    for (const id of readdirSync(agentsDir)) {
+      targets.push({ path: join(agentsDir, id, 'memory.md'), source: `${id}/memory.md` });
+    }
+  }
+  for (const { path, source } of targets) {
+    if (!existsSync(path)) continue;
+    let hits = 0;
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      if (hits >= 3) break;
+      const idx = line.toLowerCase().indexOf(q);
+      if (idx === -1) continue;
+      // ~40 chars of context on either side of the match.
+      const excerpt = line.slice(Math.max(0, idx - 40), idx + q.length + 40).trim();
+      results.push({ source, excerpt });
+      hits++;
+    }
+  }
+  return { ok: true, results };
+});
 
 // ─── IPC: GitHub issue ingestion (gh CLI) ────────────────────────────────────
 ipcMain.handle('github:issues', (_evt, cwd: unknown) =>
@@ -8686,6 +8697,7 @@ app.whenReady().then(() => {
   // `autoUpdate` config flag). It tells the person a newer release is out and
   // links its page; releases are source only, so nothing is downloaded or
   // installed. A floor never checks: the app that opened it already does.
+  // Fork: electron-updater auto-install on the fork's own channel, not Classic's release notice.
   if (!isFloorProcess()) initAutoUpdater(() => liveWebContents());
   // Bootstrap the hive (if harnessHome is configured) and start the message router.
   bootstrapHiveServices();
