@@ -1139,7 +1139,72 @@
         "recreatingTerminal": "recreating terminal",
         "switchingTo": "switching to {{engine}}"
       }
-    }
+    },
+    "errand": {
+      "water": [
+        "watering the plants 🌿",
+        "giving the plants a drink",
+        "they grow so fast"
+      ],
+      "window": [
+        "letting some air in 🍃",
+        "a bit of fresh air",
+        "nice breeze today"
+      ],
+      "dispenser": [
+        "getting some water 💧",
+        "hydration break",
+        "staying sharp"
+      ],
+      "fridge": [
+        "anything good in the fridge?",
+        "who took my yogurt?",
+        "just looking…"
+      ],
+      "shelf": [
+        "checking out the shelf 📚",
+        "anything new in here?",
+        "so much good stuff"
+      ],
+      "bin": [
+        "out with the scrap paper 🗑️",
+        "desk cleanup day",
+        "tidying up a little"
+      ],
+      "smoke": [
+        "the floor runs itself 🚬",
+        "boss break.",
+        "thinking big thoughts 🚬",
+        "I DECLARE… a break"
+      ]
+    },
+    "suckUp": [
+      "already shipped {{done}} tasks, {{godName}}. raise? 🥺",
+      "{{done}} tasks done this week, boss!",
+      "great vision as always, boss!",
+      "I was JUST about to do exactly that!",
+      "love the tie today, {{godName}}",
+      "working hard, boss! 💪",
+      "best boss ever. genuinely."
+    ],
+    "gossip": [
+      "has he ever actually written code?",
+      "another 'quick sync' that took an hour…",
+      "'world's best boss' — he bought that mug himself",
+      "he pinned MY task as his idea",
+      "the cigar smell, honestly…",
+      "he watered the plant. ONE plant. his own.",
+      "did you hear him? 'I DECLARE… a break'"
+    ],
+    "cheer": [
+      "done! ✔",
+      "nailed it",
+      "that's a wrap",
+      "ship it 🚀",
+      "another one done",
+      "crushed it",
+      "in the books"
+    ]
   },
   "error": {
     "tag": "error",
@@ -1306,7 +1371,9 @@
     "downloadingHeadline": "Downloading v{{version}}",
     "manualDetail": "This install can't update itself — download it from the release page.",
     "manualDetailReason": "This install can't update itself ({{reason}}) — download it from the release page.",
-    "restartBtn": "Restart to update"
+    "restartBtn": "Restart to update",
+    "manualDownloadingTitle": "<b>v{{version}} is downloading in your browser.</b>",
+    "manualDownloadingBody": "When it lands, quit this app, install the new version over the current one, open it and pick the same project. On {{os}}:"
   },
   "triggersTab": {
     "intro": "Everything that can start work without you typing.",
@@ -2486,6 +2553,14 @@
     "couldNotSave": "could not save",
     "desc": "These servers are merged into each new agent's session settings. Safe servers are on by default; write/secret servers are off until you consent. Changes take effect on the next agent spawn — running agents are not affected.",
     "title": "Default MCP servers",
-    "toggleNote": "{{id}}: {{state}}"
+    "toggleNote": "{{id}}: {{state}}",
+    "tiers": {
+      "safeReadonly": "Safe & Read-Only (on by default)",
+      "write": "Write Access (consent required)",
+      "secret": "Requires Secret / API Key (consent required)",
+      "safeReadonlyNote": "These servers read data only, need no secrets, and are scoped to the agent workspace. They are enabled for every new agent.",
+      "writeNote": "These servers can mutate state beyond the workspace. Off by default — enable only after reviewing.",
+      "secretNote": "These servers require an API key or credentials. Off by default — add your credentials and enable after consent."
+    }
   }
 }
