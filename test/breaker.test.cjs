@@ -23,12 +23,14 @@ const os = require('node:os');
 const path = require('node:path');
 const ts = require('typescript');
 
-const SRC = path.join(__dirname, '..', 'src', 'main', 'breaker.ts');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'breaker-'));
-const js = ts.transpileModule(fs.readFileSync(SRC, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
-}).outputText;
-fs.writeFileSync(path.join(out, 'breaker.js'), js, 'utf8');
+// breaker.ts imports ./tokenUsage at run time (upstream 0.6.0), so it ships beside it.
+for (const name of ['breaker', 'tokenUsage']) {
+  const js = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', 'src', 'main', `${name}.ts`), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  fs.writeFileSync(path.join(out, `${name}.js`), js, 'utf8');
+}
 const { CircuitBreaker } = require(path.join(out, 'breaker.js'));
 
 let failures = 0;

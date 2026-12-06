@@ -444,6 +444,8 @@ export interface HarnessConfig {
   /** Master toggle for Free Flow push-to-talk dictation. Default OFF: with it off
    *  the composer shows no mic button, no getUserMedia runs, and no Groq call is
    *  ever made (zero behavior change). */
+  /** Upstream 0.6.0 turn-end inbox filing. Off unless true: an agent moves its own mail. */
+  fileWakeMailAtTurnEnd?: boolean;
   freeflowEnabled?: boolean;
   /** User-pasted Groq API key (the user supplies their own free key). Used ONLY in
    *  the main process for the Groq STT call; NEVER logged, and never crosses IPC
