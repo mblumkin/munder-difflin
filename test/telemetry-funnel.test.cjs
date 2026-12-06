@@ -80,7 +80,9 @@ test('the new events stay anonymous by construction', () => {
 
 // ── index.ts wires the funnel at the four spawn sites ─────────────────────────
 
-const main = fs.readFileSync(path.resolve(__dirname, '..', 'src/main/index.ts'), 'utf8');
+// 0.6.0 moved the spawn sites into core/spawnAgent.ts; the onboarding one stays in index.ts.
+const main = ['src/main/index.ts', 'src/core/spawnAgent.ts']
+  .map((f) => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8')).join('\n');
 
 test('agent_spawn_attempted fires once per attempt, gated against the install relaunch', () => {
   assert.match(main, /if \(!opts\.noAutoInstall\) analytics\.track\('agent_spawn_attempted', \{ provider \}\);/);
