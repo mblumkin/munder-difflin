@@ -87,6 +87,9 @@ test('a multi-token auto flag appends whole, and the stance check is by token', 
   // 0.6.0 dropped copilot's `-s` (it runs interactive, -i); the flag is still two tokens and appends whole.
   const l = launch({ requestCommand: 'copilot --summarize', autoMode: true });
   assert.deepEqual(l.args, ['--summarize', '--allow-all-tools', '--no-ask-user']);
+  // The by-token half: `--allow-all-tools` sits INSIDE this token, so a substring stance check would skip the append.
+  const sub = launch({ requestCommand: 'copilot --allow-all-tools-dry', autoMode: true });
+  assert.deepEqual(sub.args, ['--allow-all-tools-dry', '--allow-all-tools', '--no-ask-user']);
 });
 
 test("an explicit request provider picks that provider's flag for a custom binary", () => {
@@ -148,6 +151,8 @@ test('AEON-1597: every provider preset resolves to its own binary when no comman
     // CLI: a request naming a provider must never launch a different engine.
     const other = p === 'codex' ? 'gemini' : 'codex';
     assert.equal(launch({ requestProvider: p, defaultCommand: other }).bin, want, p);
+    // A custom configured command is a Claude wrapper (#499): every other provider still launches its own CLI.
+    if (p !== 'claude') assert.equal(launch({ requestProvider: p, defaultCommand: 'somethingelse' }).bin, want, p + ' (custom default)');
   }
 });
 
