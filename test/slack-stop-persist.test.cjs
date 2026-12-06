@@ -51,9 +51,41 @@ test('slack:stop persists slackEnabled:false, so boot does not re-arm', () => {
   );
 });
 
+/** One top-level `function NAME(...) {...}` from index.ts, to the first line that is exactly `}`. */
+function topLevelFunction(name) {
+  const start = src.indexOf(`\nfunction ${name}(`);
+  assert.notStrictEqual(start, -1, `no function ${name} in src/main/index.ts`);
+  const end = src.indexOf('\n}\n', start);
+  return src.slice(start, end + 2);
+}
+
 test('slack:stop still actually stops the running server', () => {
-  // 0.6.0 stops every Slack way (poller, socket, server) and its retry through stopSlackIngestion().
-  assert.ok(/stopSlackIngestion\(\)/.test(slackStopHandler()), 'slack:stop no longer stops the server');
+  // index.ts cannot load here, so the real handler and the real stop chain it calls
+  // (stopSlackIngestion -> stopSlackWays -> stopSlackServer) are cut out of the source and
+  // RUN against fake running ways. Dropping any link of that chain leaves the fake server up.
+  const ts = require('typescript');
+  const vm = require('vm');
+  const handler = src.slice(src.indexOf("ipcMain.handle('slack:stop'"));
+  const code = ['stopSlackIngestion', 'stopSlackWays', 'stopSlackServer'].map(topLevelFunction).join('\n') +
+    '\n' + handler.slice(0, handler.indexOf('\n});') + 4);
+  const stopped = [];
+  const way = (tag) => ({ stop: () => stopped.push(tag) });
+  const ctx = {
+    ipcMain: { handle: (_ch, fn) => { ctx.fire = fn; } },
+    writeConfig: () => {}, slackLog: () => {}, console,
+    slackRetry: { cancel: () => stopped.push('retry') },
+    slackPoller: way('poller'), slackSocket: way('socket'),
+    slackServer: way('server'), slackReplyServer: way('reply'),
+    stopSlackDoneObserver: () => {}, existsSync: () => false, unlinkSync: () => {}, slackReplyConfigPath: () => '',
+  };
+  vm.createContext(ctx);
+  // the extracted functions assign these names, so they live on the context as globals
+  vm.runInContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText, ctx);
+  assert.strictEqual(JSON.stringify(ctx.fire()), '{"ok":true}');
+  for (const tag of ['server', 'reply', 'poller', 'socket', 'retry']) {
+    assert.ok(stopped.includes(tag), `slack:stop leaves the ${tag} running`);
+  }
+  assert.strictEqual(ctx.slackServer, null, 'the stopped server is still held, so a status read reports it live');
 });
 
 test('the lifecycle teardowns do not clear the flag', () => {
