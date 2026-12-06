@@ -6322,8 +6322,26 @@ function parseAndEmit(bodyStr, isSse) {
 let upstreamUrl = null;
 try { upstreamUrl = new URL(UPSTREAM); } catch (e) {}
 
+// The user line a request carries, said as Claude's UserPromptSubmit says it (AEON-3936): the receipt
+// useHive needs to release a typed queue head. Only when the last message is the user's: a tool-result
+// follow-up in the same turn is not a new line.
+function emitPrompt(bodyStr) {
+  const body = JSON.parse(bodyStr);
+  const msgs = body && Array.isArray(body.messages) ? body.messages : [];
+  const last = msgs[msgs.length - 1];
+  if (!last || last.role !== 'user') return;
+  const c = last.content;
+  const text = typeof c === 'string' ? c
+    : Array.isArray(c) ? c.map(function (p) { return p && typeof p.text === 'string' ? p.text : ''; }).join('') : '';
+  if (text) emit({ hook_event_name: 'UserPromptSubmit', agent_id: AGENT_ID, session_id: SESSION, prompt: text.slice(-4096) });
+}
+
 const server = http.createServer(function (req, res) {
   cancelStop(); // a new request means the turn is still going
+  const reqChunks = [];
+  let reqTotal = 0;
+  req.on('data', function (c) { if (reqTotal < 4194304) { reqChunks.push(c); reqTotal += c.length; } });
+  req.on('end', function () { try { emitPrompt(Buffer.concat(reqChunks).toString('utf8')); } catch (e) {} });
   if (!upstreamUrl) { res.statusCode = 502; res.end('proxy: no upstream'); return; }
   let target;
   try { target = new URL(trimSlash(UPSTREAM) + req.url); } catch (e) { res.statusCode = 502; res.end('proxy: bad url'); return; }
