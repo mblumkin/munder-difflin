@@ -71,7 +71,12 @@ const REPO = path.resolve(__dirname, '..');
 const PATHS_TS = path.join(REPO, 'src', 'core', 'paths.ts');
 function registerTestOfficePaths(paths) {
   paths.setOfficePaths({
-    userData: () => require('electron').app.getPath('userData'),
+    // The stub only, never the real package: requiring electron can resolve (and install) the binary (AEON-3713).
+    userData: () => {
+      const stub = require.cache[require.resolve('electron')];
+      if (!stub) throw new Error('load-ts: install an electron stub (require.cache) before reading userData');
+      return stub.exports.app.getPath('userData');
+    },
     bundled: (name) => name === 'kg-core.cjs' ? path.join(REPO, 'src', 'main', name) : path.join(REPO, 'resources', name)
   });
 }
