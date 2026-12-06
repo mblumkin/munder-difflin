@@ -78,3 +78,15 @@ test('main builds every typed wake with hiveWakeOptions, which self-files while 
   assert.doesNotMatch(src, /inboxNudgeText\([^)]*wakeOptionsFor\(/, 'a main-side wake bypasses hiveWakeOptions');
   assert.equal(src.split('inboxNudgeText(').length - 1, 3, 'a new main-side wake site must use hiveWakeOptions too');
 });
+
+test('a queued wake is rewritten from the mail pending when it is typed (hive:wakeText, both ends)', () => {
+  // The guard the old "inbox is authoritative" case held now lives here: what the agent reads is the
+  // pending mail at typing time, not the ids the queued copy named. Pinned on both ends.
+  const read = (f) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', f), 'utf8');
+  const main = read('src/main/index.ts');
+  assert.match(main, /ipcMain\.handle\('hive:wakeText', \(_evt, id: unknown\) => \(typeof id === 'string' \? inboxWakeFor\(id\) : null\)\)/);
+  assert.match(main, /function inboxWakeFor\(agentId: string\): string \| null \{\s*const mail = wakeFiling\.pending\(agentId, hive\.inbox\(agentId\)\);\s*if \(!mail\.length\) return null;/);
+  const drain = read('src/renderer/src/hooks/useHive.ts');
+  assert.match(drain, /if \(!stuck && next\.precondition === 'inbox-nonempty' && isInboxNudge\(next\.text\)\) \{\s*wake = await window\.cth\.hiveWakeText\(srcId\)[^\n]*\n\s*if \(wake === null\) \{\s*removeQueuedMessage\(srcId, next\.id\);/);
+  assert.match(drain, /const typed = withStandingContext\(target, wrap \? wrap\(next\) : \(wake \?\? next\.instruction \?\? next\.text\)/, 'the fresh wake is what gets typed');
+});

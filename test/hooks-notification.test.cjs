@@ -114,3 +114,8 @@ test('notifications setting off suppresses the OS toast but the hook still resol
   assert.equal(notifications.length, 0, 'notifications:false must suppress the OS toast');
   assert.deepEqual(res, {}, 'the hook itself still resolves normally');
 });
+test('the host wires the hook server\'s toasts to Electron (0.6.0 setNotifier)', () => {
+  // The cases above drive a recording notifier; this pins the one line that makes a real toast.
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8');
+  assert.match(src, /hookServer\.setNotifier\(\(title, body\) => \{\s*if \(!Notification\.isSupported\(\)\) return;\s*new Notification\(\{ title, body \}\)\.show\(\);/);
+});
