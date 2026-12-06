@@ -1607,7 +1607,8 @@
     "more": "more",
     "replyPlaceholder": "Reply to {{name}}…",
     "send": "Send",
-    "revealTitle": "Show {{path}} in the file manager"
+    "previewTitle": "Preview {{path}}",
+    "mediaError": "Could not show {{path}}: {{error}}"
   },
   "skillsTab": {
     "installed": "Installed",

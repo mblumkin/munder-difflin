@@ -1607,7 +1607,8 @@
     "more": "المزيد",
     "replyPlaceholder": "ردّ على {{name}}…",
     "send": "إرسال",
-    "revealTitle": "إظهار {{path}} في مدير الملفات"
+    "previewTitle": "معاينة {{path}}",
+    "mediaError": "تعذر عرض {{path}}: {{error}}"
   },
   "skillsTab": {
     "installed": "المثبَّتة",

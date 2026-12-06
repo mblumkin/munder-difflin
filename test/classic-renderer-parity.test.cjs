@@ -14,12 +14,12 @@ const component = name => path.join(root, 'src/renderer/src/components', name + 
 
 // Run the shipped component with the inbox's post-load state or a recording canvas.
 // Only view dependencies and the host lifecycle are supplied here.
-function view(name, dependencies) {
+function view(name, dependencies, exported = name) {
   const { code } = transformSync(fs.readFileSync(component(name), 'utf8'),
     { loader: 'tsx', jsx: 'automatic', format: 'cjs' });
   const mod = { exports: {} };
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => dependencies[id] ?? require(id));
-  return mod.exports[name];
+  return mod.exports[exported];
 }
 
 function threadMarkup() {
@@ -32,7 +32,9 @@ function threadMarkup() {
     'react-i18next': { useTranslation: () => ({ t: key => key }) },
     './PixelPanel': { PixelPanel: ({ children }) => children },
     './PixelButton': { PixelButton: ({ children }) => React.createElement('button', {}, children) },
-    '@/i18n/useDirection': { useRtl: () => false }
+    '@/i18n/useDirection': { useRtl: () => false },
+    '@/store/store': { useStore: pick => pick({ agents: [{ id: 'pam', cwd: '/repo' }, { id: 'god', cwd: '/repo' }] }) },
+    '@/hooks/useWorkspaceImage': { useWorkspaceImage: () => ({ status: 'loading' }) }
   });
   return renderToStaticMarkup(React.createElement(Panel, { agentId: 'pam' }));
 }
@@ -43,11 +45,38 @@ test('an expanded office thread shows the answer once and quotes the original qu
   assert.equal(html.split('Which frame?').length - 1, 2, 'original question and its quotation');
 });
 
-for (const asset of ['diagram.png', 'clip.mp4']) {
-  test('thread provides a preview or open control for ' + asset, () => {
-    const html = threadMarkup();
-    const controls = html.match(/<(?:a|img|video|source|button)\b[^>]*>[\s\S]*?<\/(?:a|video|button)>|<(?:img|source)\b[^>]*>/g) ?? [];
-    assert.ok(controls.some(control => control.includes(asset)), asset + ' is only plain text');
+// One media control from the shipped panel. `open` is the state after a click; `read` is what useWorkspaceImage
+// returns. Records every file the control asked readBinary's hook for, and what its button's click does.
+function mediaControl(asset, { open, read = { status: 'ready', url: 'blob:fixture', mime: '', size: 1 } }) {
+  const reads = [];
+  let flip;
+  const MediaLink = view('ThreadsPanel', {
+    react: { ...React, useState: initial => [initial === false ? open : initial, fn => { flip = fn; }] },
+    'react-i18next': { useTranslation: () => ({ t: (key, o) => key + ' ' + JSON.stringify(o ?? {}) }) },
+    './PixelPanel': { PixelPanel: ({ children }) => children },
+    './PixelButton': { PixelButton: ({ children }) => children },
+    '@/i18n/useDirection': { useRtl: () => false },
+    '@/store/store': { useStore: pick => pick({ agents: [{ id: 'pam', cwd: '/repo', worktreePath: '/wt/pam' }] }) },
+    '@/hooks/useWorkspaceImage': { useWorkspaceImage: (root, rel) => { reads.push(root + '|' + rel); return read; } }
+  }, 'MediaLink');
+  const props = { path: './shots/' + asset, from: 'pam' };
+  const html = renderToStaticMarkup(React.createElement(MediaLink, props));
+  // Every hook here is a stub, so the component runs as a plain call and its button can be pressed.
+  MediaLink(props).props.children[0].props.onClick();
+  return { html, reads, clickOpens: flip(open) };
+}
+
+for (const [asset, tag] of [['diagram.png', 'img'], ['clip.mp4', 'video']]) {
+  test('thread previews ' + asset + ' from the sender worktree when activated', () => {
+    assert.ok(threadMarkup().includes('>' + asset + '</button>'), asset + ' has a control in the thread');
+    const closed = mediaControl(asset, { open: false });
+    assert.deepEqual(closed.reads, [], 'nothing is read before activation');
+    assert.equal(closed.clickOpens, true, 'a click opens the preview');
+    const opened = mediaControl(asset, { open: true });
+    assert.deepEqual(opened.reads, ['/wt/pam/shots|' + asset], 'read from the sender worktree, not its agent folder');
+    assert.match(opened.html, new RegExp('<' + tag + ' src="blob:fixture"'), asset + ' is shown as ' + tag);
+    const failed = mediaControl(asset, { open: true, read: { status: 'error', error: 'not found' } });
+    assert.match(failed.html, /role="alert"[^>]*>threads\.mediaError [^<]*not found/, 'a failed read is shown');
   });
 }
 

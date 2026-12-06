@@ -1607,7 +1607,8 @@
     "more": "更多",
     "replyPlaceholder": "回复 {{name}}…",
     "send": "发送",
-    "revealTitle": "在文件管理器中显示 {{path}}"
+    "previewTitle": "预览 {{path}}",
+    "mediaError": "无法显示 {{path}}：{{error}}"
   },
   "skillsTab": {
     "installed": "已安装",
