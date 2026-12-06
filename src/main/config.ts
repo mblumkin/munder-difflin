@@ -265,6 +265,9 @@ export interface HarnessConfig {
    *  across all active agents. Still enforced if present so legacy configs keep
    *  their guard; the token limits per period (tokenLimits) are the budget. */
   costCapUsd?: number;
+  /** Fork: floor-wide token budget. The breaker sums total tokens (input + output + cacheRead + cacheCreation)
+   *  across the floor and blames the biggest spender when the sum is over this. */
+  costCapTokens?: number;
   /** 0.5.6: a token limit per period (5 hours, a day, a week, a month) for
    *  the whole office and for each agent. Rules in shared/tokenLimits.ts. */
   tokenLimits?: TokenLimits;

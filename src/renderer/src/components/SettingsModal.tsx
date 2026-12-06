@@ -273,17 +273,30 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
     circuitBreaker?: { tokenVelocityPerMin?: number; enabled?: boolean; hardStop?: boolean; repeatedToolLimit?: number; errorStormLimit?: number };
   };
   const breakerCfg = config as BreakerCfgView;
+  // Fork (AEON-3931): the floor-wide token budget stays, beside the per-period limits.
+  const [agentBudget, setAgentBudget] = useState((config as HarnessConfig & { costCapTokens?: number }).costCapTokens != null
+    ? String((config as HarnessConfig & { costCapTokens?: number }).costCapTokens) : '');
   const [velocityCeiling, setVelocityCeiling] = useState(breakerCfg.circuitBreaker?.tokenVelocityPerMin != null ? String(breakerCfg.circuitBreaker.tokenVelocityPerMin) : '');
   // v0.3.4: the four previously UI-less breaker fields get controls.
   const [brkEnabled, setBrkEnabled] = useState<boolean>(breakerCfg.circuitBreaker?.enabled !== false);
   const [brkHardStop, setBrkHardStop] = useState<boolean>(breakerCfg.circuitBreaker?.hardStop === true);
   const [brkRepeated, setBrkRepeated] = useState(breakerCfg.circuitBreaker?.repeatedToolLimit != null ? String(breakerCfg.circuitBreaker.repeatedToolLimit) : '');
   const [brkErrStorm, setBrkErrStorm] = useState(breakerCfg.circuitBreaker?.errorStormLimit != null ? String(breakerCfg.circuitBreaker.errorStormLimit) : '');
+  const fmtBudgetTokens = (raw: string): string => {
+    const n = Number(raw);
+    if (!raw.trim() || !Number.isFinite(n) || n <= 0) return '';
+    if (n >= 1e9) return `${+(n / 1e9).toFixed(2)}B`;
+    if (n >= 1e6) return `${+(n / 1e6).toFixed(2)}M`;
+    if (n >= 1e3) return `${+(n / 1e3).toFixed(1)}K`;
+    return String(n);
+  };
   const budgetPatch = (): Partial<HarnessConfig> => {
+    const tokens = agentBudget.trim() === '' ? undefined : Number(agentBudget);
     const vel = velocityCeiling.trim() === '' ? undefined : Number(velocityCeiling);
     const rep = brkRepeated.trim() === '' ? undefined : Number(brkRepeated);
     const storm = brkErrStorm.trim() === '' ? undefined : Number(brkErrStorm);
     return {
+      costCapTokens: Number.isFinite(tokens as number) ? (tokens as number) : undefined,
       circuitBreaker: {
         ...(breakerCfg.circuitBreaker ?? {}),
         enabled: brkEnabled,
@@ -468,6 +481,8 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
     window.cth.getConfig().then((c) => {
       if (!alive) return;
       const cc = c as BreakerCfgView;
+      setAgentBudget((cc as HarnessConfig & { costCapTokens?: number }).costCapTokens != null
+        ? String((cc as HarnessConfig & { costCapTokens?: number }).costCapTokens) : '');
       setVelocityCeiling(cc.circuitBreaker?.tokenVelocityPerMin != null ? String(cc.circuitBreaker.tokenVelocityPerMin) : '');
       const kgOn = (cc as { knowledgeGraph?: { enabled?: boolean } }).knowledgeGraph?.enabled === true;
       setKgEnabled(kgOn);
@@ -1037,6 +1052,18 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
                             </PixelButton>
                           </div>
                           <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+                            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, ...slackLabelStyle }}>
+                              {t('settings.autonomy.floorBudget')}
+                              <input
+                                type="number" min="0" step="100000" value={agentBudget}
+                                onChange={(e) => setAgentBudget(e.target.value)}
+                                placeholder={t('settings.autonomy.budgetPlaceholder')}
+                                style={{ ...slackInputStyle, width: 180 }}
+                              />
+                              <span style={{ fontSize: 11, color: 'var(--cth-ink-500)' }}>
+                                {fmtBudgetTokens(agentBudget) ? t('settings.autonomy.budgetEquals', { value: fmtBudgetTokens(agentBudget) }) : t('settings.autonomy.budgetTotal')}
+                              </span>
+                            </label>
                             <label style={{ display: 'flex', flexDirection: 'column', gap: 4, ...slackLabelStyle }}>
                               {t('settings.autonomy.velocity')}
                               <input

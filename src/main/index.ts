@@ -803,7 +803,7 @@ const ledgerGate = new CumulativeSampleGate();
 // enforces its decisions. Config read live so a settings change applies next beat.
 const breaker = new CircuitBreaker(() => {
   const c = readConfig();
-  return { ...(c.circuitBreaker ?? {}), costCapUsd: c.costCapUsd, agentTokenCaps: c.agentTokenCaps };
+  return { ...(c.circuitBreaker ?? {}), costCapUsd: c.costCapUsd, costCapTokens: c.costCapTokens, agentTokenCaps: c.agentTokenCaps };
 });
 // 0.5.6: tokens per agent by quarter hour, for the token limits per period
 // (shared/tokenLimits). Fed by the breaker beat below, kept in the hive.

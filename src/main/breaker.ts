@@ -29,6 +29,11 @@ import type { CircuitBreakerConfig } from './config';
 import type { AgentUsageSample } from './usage';
 import { workTokens } from './tokenUsage';
 
+/** Fork: total tokens in a cumulative sample (all kinds), 0 when unknown. The figure for display and cost, and the
+ *  one the floor budget (costCapTokens) sums. */
+const tokensOf = (s: AgentUsageSample | null): number =>
+  s ? s.input + s.output + s.cacheRead + s.cacheCreation : 0;
+
 export type BreakerLevel = 'healthy' | 'steering' | 'constrained' | 'stopped';
 
 /** Emitted on control:breakerState (Seam 2). One per agent per beat so Oscar's
@@ -165,7 +170,7 @@ interface AgentBreakerState {
 export class CircuitBreaker {
   private agents = new Map<string, AgentBreakerState>();
 
-  constructor(private getConfig: () => CircuitBreakerConfig & { costCapUsd?: number; agentTokenCaps?: Record<string, number> }) {}
+  constructor(private getConfig: () => CircuitBreakerConfig & { costCapUsd?: number; costCapTokens?: number; agentTokenCaps?: Record<string, number> }) {}
 
   private cfg() {
     const c = this.getConfig() ?? {};
@@ -176,6 +181,7 @@ export class CircuitBreaker {
       errorStormLimit: c.errorStormLimit ?? DEFAULTS.errorStormLimit,
       tokenVelocityPerMin: c.tokenVelocityPerMin ?? DEFAULTS.tokenVelocityPerMin,
       costCapUsd: c.costCapUsd,
+      costCapTokens: c.costCapTokens,
       agentTokenCaps: c.agentTokenCaps
     };
   }
@@ -321,6 +327,18 @@ export class CircuitBreaker {
       if (total <= cfg.costCapUsd) topSpender = null; // under cap — nobody blamed
     }
 
+    // Fork: the floor-wide token budget, same logic on total tokens.
+    let topTokenSpender: string | null = null;
+    if (typeof cfg.costCapTokens === 'number' && cfg.costCapTokens > 0) {
+      let total = 0; let max = -1;
+      for (const i of inputs) {
+        const tok = tokensOf(i.sample);
+        total += tok;
+        if (tok > max) { max = tok; topTokenSpender = i.agentId; }
+      }
+      if (total <= cfg.costCapTokens) topTokenSpender = null; // under cap
+    }
+
     // The token limits per period (shared/tokenLimits): the beat marks who is
     // over (`limitReason`) and `evaluate` trips on it. Each agent's own cap with
     // no period (`agentTokenCaps`, the token cap editor) is checked there too.
@@ -329,7 +347,8 @@ export class CircuitBreaker {
       const s = this.get(input.agentId);
       const trip = this.evaluate(
         input, s, cfg, nowMs,
-        input.agentId === topSpender, cfg.costCapUsd
+        input.agentId === topSpender, cfg.costCapUsd,
+        input.agentId === topTokenSpender, cfg.costCapTokens
       );
       // remember the cumulative baseline for next beat's velocity diff
       if (input.sample) { s.lastSample = input.sample; s.lastSampleAt = nowMs; }
@@ -371,7 +390,9 @@ export class CircuitBreaker {
     cfg: ReturnType<CircuitBreaker['cfg']>,
     nowMs: number,
     isTopSpender: boolean,
-    costCapUsd: number | undefined
+    costCapUsd: number | undefined,
+    isTopTokenSpender = false,
+    costCapTokens?: number
   ): { tripping: boolean; reason: string; holding?: boolean; cause?: BreakerCause } {
     // `holding`: a loop or an error storm that tripped, has not grown since,
     // and has not been quiet long enough to call over. The level stays where
@@ -407,12 +428,16 @@ export class CircuitBreaker {
     if (typeof perAgentCap === 'number' && perAgentCap > 0 && input.sample) {
       const work = workTokens(input.sample);
       if (work > perAgentCap) {
-        return { tripping: true, reason: `token limit: ${work.toLocaleString()} work tokens over the agent cap of ${perAgentCap.toLocaleString()}`, cause: 'spend' };
+        return { tripping: true, reason: `token limit: ${work.toLocaleString()} work tokens over the agent cap of ${perAgentCap.toLocaleString()} (${tokensOf(input.sample).toLocaleString()} total incl. cache reads)`, cause: 'spend' };
       }
     }
     // (a) cost cap — floor total over cap, this agent is the biggest spender
     if (isTopSpender && typeof costCapUsd === 'number') {
       return { tripping: true, reason: `cost cap: floor total over $${costCapUsd} (top spender $${(input.sample?.usd ?? 0).toFixed(2)})` , cause: 'spend' };
+    }
+    // (a) token cap — floor total tokens over cap, this agent is the biggest spender
+    if (isTopTokenSpender && typeof costCapTokens === 'number') {
+      return { tripping: true, reason: `token cap: floor total over ${costCapTokens.toLocaleString()} tokens (top spender ${tokensOf(input.sample).toLocaleString()})`, cause: 'spend' };
     }
     // (a) token-velocity spike — diff cumulative output across consecutive beats.
     // Skipped entirely while a compaction is in flight (+ trailing grace): a

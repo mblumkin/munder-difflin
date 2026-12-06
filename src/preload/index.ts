@@ -378,6 +378,7 @@ export interface HarnessConfig {
    *  Tuned in Settings → Realtime Michael; the cost cap stays the runaway guard. */
   realtimeIdleDisconnectMs?: number;
   costCapUsd?: number;
+  costCapTokens?: number;
   /** 0.5.6: token limits per period (shared/tokenLimits). */
   tokenLimits?: import('../shared/tokenLimits').TokenLimits;
   /** Each agent's own token cap (agent id to work tokens); written only through `setAgentTokenCap`. */
