@@ -23,6 +23,23 @@ interface Thread {
   messages: HiveMessage[];
 }
 
+/** Image and video paths an agent names in a message body (AEON-3936): each gets a reveal control. */
+const MEDIA_PATH = /(?:^|\s)((?:~|\.{1,2})?\/?[^\s'"`<>]+\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|m4v))(?=[\s,;)]|$)/gi;
+function mediaPaths(body: string): string[] {
+  return [...new Set([...body.matchAll(MEDIA_PATH)].map((m) => m[1]))];
+}
+
+/** Reveal a named file in the system file manager. A relative path is read against the sender's agent folder.
+ *  shortcut: the sender's working directory is not known here, so a path relative to a worktree is not found;
+ *  upgrade when messages carry their sender's cwd. */
+function revealMedia(path: string, from: string): void {
+  const home = window.cth?.harnessHomeSync?.();
+  const abs = path.startsWith('/') || path.startsWith('~') || !home
+    ? path
+    : `${home}/hive/agents/${from}/${path.replace(/^\.\//, '')}`;
+  void window.cth?.revealPath?.(abs);
+}
+
 const ACT_COLOR: Record<string, string> = {
   request: 'var(--cth-peach)', inform: 'var(--cth-sky)', propose: 'var(--cth-lilac)',
   query: 'var(--cth-lemon)', agree: 'var(--cth-mint)', refuse: 'var(--cth-coral)', done: 'var(--cth-mint)'
@@ -119,6 +136,9 @@ export function ThreadsPanel({ agentId }: ThreadsPanelProps) {
                   const isExp = expanded[m.id];
                   const long = m.body.length > 120;
                   const shown = isExp || !long ? m.body : m.body.slice(0, 120) + '…';
+                  // The message this one answers, quoted above it (AEON-3936).
+                  const quoted = m.in_reply_to ? thread.messages.find((q) => q.id === m.in_reply_to) : undefined;
+                  const media = mediaPaths(m.body);
                   return (
                     <div key={m.id} style={{ borderLeft: '2px solid var(--cth-ink-100)', paddingLeft: 8 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -132,6 +152,11 @@ export function ThreadsPanel({ agentId }: ThreadsPanelProps) {
                           {new Date(m.created_at).toLocaleString()}
                         </span>
                       </div>
+                      {quoted && (
+                        <blockquote dir={rtl ? 'auto' : undefined} style={{ margin: '2px 0 0', paddingLeft: 6, borderLeft: '2px solid var(--cth-ink-300)', fontFamily: 'var(--cth-font-ui)', fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                          {quoted.body.length > 120 ? quoted.body.slice(0, 120) + '…' : quoted.body}
+                        </blockquote>
+                      )}
                       <div dir={rtl ? 'auto' : undefined} style={{ fontFamily: 'var(--cth-font-ui)', fontSize: 13, lineHeight: '18px', color: 'var(--cth-ink-700)', marginTop: 2, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                         {shown}
                         {long && (
@@ -141,6 +166,18 @@ export function ThreadsPanel({ agentId }: ThreadsPanelProps) {
                           >{isExp ? t('threads.less') : t('threads.more')}</button>
                         )}
                       </div>
+                      {media.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                          {media.map((p) => (
+                            <button
+                              key={p}
+                              title={t('threads.revealTitle', { path: p })}
+                              onClick={() => revealMedia(p, m.from)}
+                              style={{ border: 'none', background: 'var(--cth-cream-100)', boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)', cursor: 'pointer', color: 'var(--cth-sky)', fontFamily: 'var(--cth-font-ui)', fontSize: 12, padding: '0 6px' }}
+                            >{p.split('/').pop()}</button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

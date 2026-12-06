@@ -1606,7 +1606,8 @@
     "less": "less",
     "more": "more",
     "replyPlaceholder": "Reply to {{name}}…",
-    "send": "Send"
+    "send": "Send",
+    "revealTitle": "Show {{path}} in the file manager"
   },
   "skillsTab": {
     "installed": "Installed",

@@ -1606,7 +1606,8 @@
     "less": "أقل",
     "more": "المزيد",
     "replyPlaceholder": "ردّ على {{name}}…",
-    "send": "إرسال"
+    "send": "إرسال",
+    "revealTitle": "إظهار {{path}} في مدير الملفات"
   },
   "skillsTab": {
     "installed": "المثبَّتة",

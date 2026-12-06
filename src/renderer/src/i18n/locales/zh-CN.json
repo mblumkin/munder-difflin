@@ -1606,7 +1606,8 @@
     "less": "收起",
     "more": "更多",
     "replyPlaceholder": "回复 {{name}}…",
-    "send": "发送"
+    "send": "发送",
+    "revealTitle": "在文件管理器中显示 {{path}}"
   },
   "skillsTab": {
     "installed": "已安装",
