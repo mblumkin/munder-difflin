@@ -28,7 +28,7 @@ import { ensureKilled, hardKillTree } from './procKill';
 import { findCommandOnPath, shellPathGeneration, userShellPath } from './shellEnv';
 import { quarantineDirsToReap, quarantineStampMs, nextMineDelayMs } from './palaceReap';
 import {
-  MINE_STAGE_DIR, memoryFilesOf, memoryFilesStamp, pruneMineStage, rebuildPalaceOnce, syncMineStage
+  MINE_STAGE_DIR, MINED_STATE_FILE, memoryFilesOf, memoryFilesStamp, pruneMineStage, rebuildPalaceOnce, syncMineStage
 } from './palaceScope';
 import { AGENT_IGNORE_LINES, mergeIgnoreLines } from '../shared/hiveRepo';
 import { redactSecrets } from '../shared/redactSecrets';
@@ -224,6 +224,8 @@ export class MemoryManager {
   /** agentId → stamp of its memory files at last successful mine (skip
    *  unchanged). 0.5.6: every memory file counts, not memory.md alone. */
   private lastMined = new Map<string, string>();
+  /** AEON-3936: lastMined is read back from the stage once per run, so a restart skips unchanged agents. */
+  private minedLoaded = false;
   /** 0.5.6: the one time rebuild is tried once per run (see rebuildOnce). */
   private rebuildTried = false;
   /** 0.5.6: a mine's wait for the MemPalace lock. A field so a test can shorten it. */
@@ -444,8 +446,24 @@ export class MemoryManager {
     let ids: string[];
     try { ids = readdirSync(agentsDir); } catch { return; }
     const stageRoot = join(home, 'hive', MINE_STAGE_DIR);
+    const minedFile = join(stageRoot, MINED_STATE_FILE);
+    // AEON-3936: an archived agent's notes stay on disk but are not mined.
+    let archived = new Set<string>();
+    try {
+      const agents = JSON.parse(readFileSync(join(home, 'hive', 'registry.json'), 'utf8'))?.agents ?? {};
+      archived = new Set(Object.keys(agents).filter((id) => agents[id]?.archived === true));
+    } catch { /* no registry yet: every folder is live */ }
+    ids = ids.filter((id) => !archived.has(id));
     this.mining = true;
     try {
+      if (!this.minedLoaded) {
+        this.minedLoaded = true;
+        try {
+          for (const [id, stamp] of Object.entries(JSON.parse(readFileSync(minedFile, 'utf8')))) {
+            if (typeof stamp === 'string') this.lastMined.set(id, stamp);
+          }
+        } catch { /* first run or unreadable: every agent is mined */ }
+      }
       this.rebuildOnce(); // with `mining` set: no mine of ours is writing the store
       for (const id of ids) {
         const agentDir = join(agentsDir, id);
@@ -468,6 +486,9 @@ export class MemoryManager {
         await this.mineAgent(stageDir, id); // one writer at a time
       }
       pruneMineStage(stageRoot, ids);
+      // Failed mines already dropped their stamp above, so only successful ones are kept.
+      try { writeFileSync(minedFile, JSON.stringify(Object.fromEntries(this.lastMined))); }
+      catch { /* no stage dir (nothing staged): the next pass writes it */ }
     } finally {
       this.mining = false;
     }

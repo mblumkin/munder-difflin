@@ -28,6 +28,8 @@ export function setCustomAvatars(next: unknown): readonly CustomAvatar[] {
       if (a && !clean.some((c) => c.id === a.id)) clean.push(a);
     }
   }
+  // An equal list is not a change (AEON-3936): bumping the version repaints every portrait for nothing.
+  if (JSON.stringify(clean) === JSON.stringify(list)) return list;
   list = clean;
   byId.clear();
   for (const a of clean) byId.set(a.id, a);

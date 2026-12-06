@@ -32,6 +32,8 @@ import { basename, dirname, join } from 'node:path';
  *  every agent folder, and on HIVE_IGNORE_LINES (shared/hiveRepo.ts) so the
  *  copies never enter the hive's git history. */
 export const MINE_STAGE_DIR = '.palace-stage';
+/** Inside the stage: agentId -> memory stamp of its last successful mine (memory.ts). */
+export const MINED_STATE_FILE = '.mined.json';
 
 /** memory.md, memory-archive.md, the per office index memory-archive-laptop.md
  *  and memory-archive-cloud.md once an office syncs, the raw archive parts
@@ -146,7 +148,7 @@ export function pruneMineStage(stageRoot: string, agentIds: string[]): void {
   } catch { return; }
   const live = new Set(agentIds);
   for (const name of have) {
-    if (live.has(name)) continue;
+    if (live.has(name) || name === MINED_STATE_FILE) continue;
     try { rmSync(join(stageRoot, name), { recursive: true, force: true }); }
     catch { /* locked or gone: the next pass tries again */ }
   }

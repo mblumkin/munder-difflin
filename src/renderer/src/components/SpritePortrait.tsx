@@ -62,13 +62,17 @@ export function SpritePortrait({
     if (!ctx) return;
     let cancelled = false;
     ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (background !== 'transparent') {
-      ctx.fillStyle = background;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
+    // Clear only once the painter is loaded (AEON-3936): clearing first left the portrait blank while the chunk loaded.
     void import('@/scene/office/portraitArt')
-      .then(({ paintPortrait }) => { if (!cancelled) paintPortrait(ctx, character, paintScale); })
+      .then(({ paintPortrait }) => {
+        if (cancelled) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (background !== 'transparent') {
+          ctx.fillStyle = background;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        paintPortrait(ctx, character, paintScale);
+      })
       .catch(() => { /* chunk load race */ });
     return () => { cancelled = true; };
   }, [character, paintScale, background, avatarsAt, season]);

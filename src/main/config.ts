@@ -1008,6 +1008,10 @@ function persistConfig(next: HarnessConfig, opts: { overDamaged?: boolean } = {}
     console.error('[config] config.json is damaged: this save was not written. Repair the file or reset the settings.');
     return next;
   }
+  const text = JSON.stringify(next, null, 2);
+  // An equal save is a no-op (AEON-3936): a rename gives watchers a new inode and every window a
+  // config notice for nothing. An unreadable file falls through to the write.
+  try { if (readFileSync(p, 'utf8') === text) return next; } catch { /* no file yet: write it */ }
   mkdirSync(dirname(p), { recursive: true });
   // Temp file then rename (public #529 UsryAce, #578 TTAWDTT): a crash mid
   // write leaves the old config.json or the new one, never a torn file that
@@ -1016,7 +1020,7 @@ function persistConfig(next: HarnessConfig, opts: { overDamaged?: boolean } = {}
   const tmp = `${p}.tmp-${Math.random().toString(36).slice(2, 10)}`;
   lastRead = null;
   try {
-    writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+    writeFileSync(tmp, text, 'utf8');
     renameSync(tmp, p);
     configDamage.wrote(p);
   } catch (e) {
