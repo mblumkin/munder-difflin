@@ -7,9 +7,9 @@ const { Readable, Writable } = require('node:stream');
 const vm = require('node:vm');
 const load = require('./load-ts.cjs');
 
-test('Qwen accepting an earlier user message releases its stuck head when another message is waiting', async () => {
+/** Run the emitted Qwen bridge on memory streams for one request (its body given as chunks); the frames useHive receives. */
+async function runQwenBridge(chunks) {
   const { PROXY_BRIDGE_SHIM } = load('src/main/hive.ts');
-  const { stuckHeadsReleasedBy } = load('src/renderer/src/hooks/queueDelivery.ts');
   const frames = [];
   let handle, settle;
   const complete = new Promise(resolve => { settle = resolve; });
@@ -30,24 +30,53 @@ test('Qwen accepting an earlier user message releases its stuck head when anothe
     queueMicrotask(connected);
     return { on() {}, end(text) { frames.push(JSON.parse(text)); } };
   } };
-  // Run the emitted bridge with memory streams instead of network sockets. Capture the
-  // same frames useHive receives; the fixture does not supply a submission receipt.
+  // The fixture does not supply a submission receipt: only the bridge can.
   vm.runInNewContext(PROXY_BRIDGE_SHIM, {
     require: id => ({ http, https: http, net })[id] ?? require(id),
     process: { env: { HIVE_SOCK: 'fixture', AGENT_ID: 'qwen-agent', UPSTREAM_BASE_URL: 'http://fixture' } },
     Buffer, setTimeout, clearTimeout, console
   });
-  const first = 'Summarize Monday';
-  const request = Readable.from([Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: first }] }))]);
+  const request = Readable.from(chunks);
   Object.assign(request, { url: '/v1/chat/completions', method: 'POST', headers: {} });
   handle(request, { writeHead() {}, write() {}, end: settle });
   await complete;
   await new Promise(resolve => setTimeout(resolve, 900));
   assert.ok(frames.some(f => f.hook_event_name === 'Stop'), 'control: completed turn reached the bridge');
-  const queue = { 'qwen-agent': [{ id: 'one', stuck: { agentId: 'qwen-agent', typedAt: 1, tail: first } }, { id: 'two' }] };
-  const released = frames.filter(f => f.hook_event_name === 'UserPromptSubmit').flatMap(f =>
-    stuckHeadsReleasedBy(queue, f.agent_id, f.prompt, 10, (a, b) => a === b));
-  assert.deepEqual(released, [{ queueId: 'qwen-agent', messageId: 'one' }]);
+  return frames;
+}
+
+function releasedBy(frames, tail) {
+  const { stuckHeadsReleasedBy } = load('src/renderer/src/hooks/queueDelivery.ts');
+  const queue = { 'qwen-agent': [{ id: 'one', stuck: { agentId: 'qwen-agent', typedAt: 1, tail } }, { id: 'two' }] };
+  return frames.filter(f => f.hook_event_name === 'UserPromptSubmit').flatMap(f =>
+    stuckHeadsReleasedBy(queue, f.agent_id, f.prompt, 10, (x, y) => x === y));
+}
+
+const chunked = (text, size) => Array.from({ length: Math.ceil(text.length / size) }, (_, i) => Buffer.from(text.slice(i * size, (i + 1) * size)));
+
+test('Qwen accepting an earlier user message releases its stuck head when another message is waiting', async () => {
+  const first = 'Summarize Monday';
+  const frames = await runQwenBridge([Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: first }] }))]);
+  assert.deepEqual(releasedBy(frames, first), [{ queueId: 'qwen-agent', messageId: 'one' }]);
+});
+
+test('Qwen: a streamed conversation over 4 MiB still releases the head its last user line belongs to', async () => {
+  const line = 'Summarize Tuesday';
+  const body = JSON.stringify({ messages: [{ role: 'user', content: 'x'.repeat(5 * 1024 * 1024) },
+    { role: 'assistant', content: 'done' }, { role: 'user', content: line }] });
+  const chunks = chunked(body, 64 * 1024);
+  assert.ok(chunks.length > 64 && body.length > 4 * 1024 * 1024, 'control: many chunks, past the old 4 MiB cap');
+  const frames = await runQwenBridge(chunks);
+  assert.deepEqual(releasedBy(frames, line), [{ queueId: 'qwen-agent', messageId: 'one' }]);
+  assert.ok(!frames.some(f => f.hook_event_name === 'ProxyRequestUnparsed'), 'a valid body parses');
+});
+
+test('Qwen: a request body that does not parse is reported, and its user line still releases the head', async () => {
+  const line = 'Summarize Wednesday';
+  const frames = await runQwenBridge([Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: line }] }) + '}garbage')]);
+  assert.ok(frames.some(f => f.hook_event_name === 'ProxyRequestUnparsed' && f.agent_id === 'qwen-agent' && f.message),
+    'the parse failure reaches the app instead of being swallowed');
+  assert.deepEqual(releasedBy(frames, line), [{ queueId: 'qwen-agent', messageId: 'one' }]);
 });
 
 // The installed 2.2.0 CLI's top-level --help lists these options. A private server

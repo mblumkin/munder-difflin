@@ -102,7 +102,7 @@ export interface HookSocketHealth {
  *  stops trying — it just stops toasting. */
 const BIND_RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000];
 /** The hook events logged as `hook-seen`: the session, its turns and its compacts, no tool events. */
-const LOGGED_HOOKS: ReadonlySet<string> = new Set(['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure', 'SessionEnd', 'PreCompact', 'PostCompact']);
+const LOGGED_HOOKS: ReadonlySet<string> = new Set(['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure', 'SessionEnd', 'PreCompact', 'PostCompact', 'ProxyRequestUnparsed']);
 
 /** Identity of the socket FILE we bound — enough to tell, synchronously, whether
  *  the path still leads to it (APFS/NTFS never reuse inode numbers). */

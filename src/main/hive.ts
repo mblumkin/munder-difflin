@@ -6326,7 +6326,14 @@ try { upstreamUrl = new URL(UPSTREAM); } catch (e) {}
 // useHive needs to release a typed queue head. Only when the last message is the user's: a tool-result
 // follow-up in the same turn is not a new line.
 function emitPrompt(bodyStr) {
-  const body = JSON.parse(bodyStr);
+  let body;
+  try { body = JSON.parse(bodyStr); } catch (e) {
+    // Never silent: the app logs this event (hook-seen), and the loose read below still releases the head.
+    emit({ hook_event_name: 'ProxyRequestUnparsed', agent_id: AGENT_ID, session_id: SESSION, message: String(e && e.message || e).slice(0, 200) });
+    const loose = lastUserTextLoose(bodyStr);
+    if (loose) emit({ hook_event_name: 'UserPromptSubmit', agent_id: AGENT_ID, session_id: SESSION, prompt: loose.slice(-4096) });
+    return;
+  }
   const msgs = body && Array.isArray(body.messages) ? body.messages : [];
   const last = msgs[msgs.length - 1];
   if (!last || last.role !== 'user') return;
@@ -6336,12 +6343,21 @@ function emitPrompt(bodyStr) {
   if (text) emit({ hook_event_name: 'UserPromptSubmit', agent_id: AGENT_ID, session_id: SESSION, prompt: text.slice(-4096) });
 }
 
+// shortcut: reads only string content written role-then-content, and cannot tell a tool-result follow-up;
+// a stuck head still releases only on an exact tail match, so a stale earlier line releases nothing.
+function lastUserTextLoose(bodyStr) {
+  const re = /"role"\\s*:\\s*"user"\\s*,\\s*"content"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")/g;
+  let m, lit = null;
+  while ((m = re.exec(bodyStr)) !== null) lit = m[1];
+  try { return lit ? JSON.parse(lit) : ''; } catch (e) { return ''; }
+}
+
 const server = http.createServer(function (req, res) {
   cancelStop(); // a new request means the turn is still going
   const reqChunks = [];
-  let reqTotal = 0;
-  req.on('data', function (c) { if (reqTotal < 4194304) { reqChunks.push(c); reqTotal += c.length; } });
-  req.on('end', function () { try { emitPrompt(Buffer.concat(reqChunks).toString('utf8')); } catch (e) {} });
+  // The whole body, however many chunks: the user line is the LAST message, so a cap cuts exactly it.
+  req.on('data', function (c) { reqChunks.push(c); });
+  req.on('end', function () { emitPrompt(Buffer.concat(reqChunks).toString('utf8')); });
   if (!upstreamUrl) { res.statusCode = 502; res.end('proxy: no upstream'); return; }
   let target;
   try { target = new URL(trimSlash(UPSTREAM) + req.url); } catch (e) { res.statusCode = 502; res.end('proxy: bad url'); return; }
