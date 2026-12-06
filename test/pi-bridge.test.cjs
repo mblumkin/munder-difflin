@@ -284,9 +284,15 @@ test('generated Pi bridge preserves tool identity and breaker semantics', async 
       breaker.recordToolUse('pi-bridge-test', frame.tool_name, frame.tool_input);
     }
     const first = tick(breaker, 1_000_000);
-    const second = tick(breaker, 1_030_000);
     assert.equal(first.state.level, 'steering');
+    assert.match(first.state.reason, /8× identical tool call \(bash\)/);
+    // 0.6.0 breaker (upstream 0.5.6 loopJudged): only a NEW identical call escalates; the same count read twice holds.
+    bridge.handlers.get('tool_result')({ toolName: 'bash', input: { command: 'git status' } });
+    await bridge.flush();
+    const ninth = bridge.frames[bridge.frames.length - 1];
+    breaker.recordToolUse('pi-bridge-test', ninth.tool_name, ninth.tool_input);
+    const second = tick(breaker, 1_030_000);
     assert.equal(second.state.level, 'constrained');
-    assert.match(second.state.reason, /8× identical tool call \(bash\)/);
+    assert.match(second.state.reason, /9× identical tool call \(bash\)/);
   });
 });

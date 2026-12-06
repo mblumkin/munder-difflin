@@ -47,12 +47,13 @@ function readRegistry(home) {
 
 async function freshHive(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-own-keys-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   // A regression here pollutes every object in this process, which would then
   // break unrelated tests in the same run. Clean up whatever leaked, after the
   // assertions have already seen it.
   t.after(() => { for (const k of POLLUTED_KEYS) delete Object.prototype[k]; });
   const hive = new HiveManager(() => home);
+  // Drain the git queue first: removing the home under an in-flight commit throws ENOTEMPTY (flushGit's contract).
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   await hive.ensureAgent({ id: 'a1', name: 'A', provider: 'claude', cwd: home });
   return { home, hive };
 }
