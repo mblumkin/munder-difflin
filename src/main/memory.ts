@@ -448,11 +448,20 @@ export class MemoryManager {
     const stageRoot = join(home, 'hive', MINE_STAGE_DIR);
     const minedFile = join(stageRoot, MINED_STATE_FILE);
     // AEON-3936: an archived agent's notes stay on disk but are not mined.
+    // Fail closed: only a registry that does not exist yet means every folder is live. One that cannot be
+    // read or parsed says nothing about who is archived, so this pass is skipped rather than mining them.
     let archived = new Set<string>();
-    try {
-      const agents = JSON.parse(readFileSync(join(home, 'hive', 'registry.json'), 'utf8'))?.agents ?? {};
-      archived = new Set(Object.keys(agents).filter((id) => agents[id]?.archived === true));
-    } catch { /* no registry yet: every folder is live */ }
+    const registryFile = join(home, 'hive', 'registry.json');
+    if (existsSync(registryFile)) {
+      try {
+        const agents = JSON.parse(readFileSync(registryFile, 'utf8')).agents ?? {};
+        if (typeof agents !== 'object' || agents === null || Array.isArray(agents)) throw new Error('agents is not an object');
+        archived = new Set(Object.keys(agents).filter((id) => agents[id]?.archived === true));
+      } catch (e) {
+        console.error(`[memory] mine pass skipped: registry unreadable (${e instanceof Error ? e.message : String(e)})`);
+        return;
+      }
+    }
     ids = ids.filter((id) => !archived.has(id));
     this.mining = true;
     try {

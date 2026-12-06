@@ -245,3 +245,29 @@ test('mineAgent wiring: watchdog trip -> killTree -> close handler -> retry seam
     'a killed mine must clear lastMined so the next tick retries it, same as a timeout'
   );
 });
+
+// — registry fail-closed (Pam's READ of AEON-3931, item 5) —
+
+test('mineNow skips the pass when the registry cannot be parsed, and mines only live agents once it can', async (t) => {
+  const { memory, home } = managerWithCli(t);
+  for (const id of ['live', 'gone']) {
+    fs.mkdirSync(path.join(home, 'hive', 'agents', id), { recursive: true });
+    fs.writeFileSync(path.join(home, 'hive', 'agents', id, 'memory.md'), 'note ' + id);
+  }
+  const mined = [];
+  memory.mineAgent = (_stage, id) => { mined.push(id); return Promise.resolve(); };
+  const registry = path.join(home, 'hive', 'registry.json');
+  const errors = [];
+  t.mock.method(console, 'error', (msg) => { errors.push(String(msg)); });
+
+  for (const bad of ['{"agents": {"gone": {"archived": tr', 'null', '{"agents": []}']) {
+    fs.writeFileSync(registry, bad);
+    await memory.mineNow();
+    assert.deepEqual(mined, [], `a registry reading ${JSON.stringify(bad)} must not mine anyone, archived included`);
+  }
+  assert.equal(errors.filter((m) => m.includes('mine pass skipped: registry unreadable')).length, 3, 'each skip says why');
+
+  fs.writeFileSync(registry, JSON.stringify({ agents: { live: {}, gone: { archived: true } } }));
+  await memory.mineNow();
+  assert.deepEqual(mined, ['live'], 'control: a readable registry mines the live agent only');
+});
