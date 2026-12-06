@@ -45,18 +45,18 @@ test('an over-long alias root is rejected instead of failing at bind time', () =
   assert.equal(codexRemoteSocketFits(codexRemoteAliasPath('/h/.codex', 'a')), true);
 });
 
-test('remote endpoint precedes both fresh and resumed Codex invocations', () => {
+test('remote endpoint precedes a fresh Codex invocation; a resume stays off it (0.6.0)', () => {
   const endpoint = 'unix:///tmp/munder-codex/a/app-server-control/app-server-control.sock';
   assert.deepEqual(
     withCodexRemoteArgs(['--model', 'gpt-5.6-sol', 'hello'], endpoint),
     ['--remote', endpoint, '--model', 'gpt-5.6-sol', 'hello']
   );
+  // A resume on the shared app-server is a remote task, and Codex refuses its permission flags there
+  // (codexRemote.ts, keep a resume off the background server), so no endpoint is added and a given one is removed.
   assert.deepEqual(
     withCodexRemoteArgs(['resume', 'session-id', '--model', 'gpt-5.6-sol'], endpoint),
-    ['--remote', endpoint, 'resume', 'session-id', '--model', 'gpt-5.6-sol']
+    ['resume', 'session-id', '--model', 'gpt-5.6-sol']
   );
-  assert.deepEqual(
-    withCodexRemoteArgs(['--remote', endpoint, 'resume'], endpoint),
-    ['--remote', endpoint, 'resume']
-  );
+  assert.deepEqual(withCodexRemoteArgs(['--remote', endpoint, 'resume'], endpoint), ['resume']);
+  assert.deepEqual(withCodexRemoteArgs(['--remote', endpoint, '--model', 'm'], endpoint), ['--remote', endpoint, '--model', 'm']);
 });

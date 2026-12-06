@@ -61,7 +61,8 @@ const typed = (provider, text) => {
   const { ptySubmitPayload, PTY_SUBMIT_ENTER_DELAY_MS } = submitPlan();
   return [{ at: 0, data: ptySubmitPayload(text, provider) }, { at: PTY_SUBMIT_ENTER_DELAY_MS, data: '\r' }];
 };
-const NUDGE = inboxNudgeText(['2026-10-20T23-45-11-408Z-d0161b']);
+// 0.6.0's wake carries the mail; the one-line form (what agy and other unbracketed engines get) is the old nudge's shape.
+const NUDGE = inboxNudgeText([{ id: '2026-10-20T23-45-11-408Z-d0161b', from: 'god', act: 'inform', subject: 's', body: 'b' }], null, { oneLine: true });
 const LAGS = [0, 30, 100, 139, 140, 500, 5000];
 
 test('the Codex preset asks for bracketed submits', () => {
