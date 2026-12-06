@@ -24,15 +24,8 @@ const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
 process.env.HOME = FAKE_HOME;
 process.env.USERPROFILE = FAKE_HOME;
 
-const SRC = path.join(__dirname, '..', 'src', 'main');
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-'));
-for (const name of ['pricing', 'transcript']) {
-  const js = ts.transpileModule(fs.readFileSync(path.join(SRC, `${name}.ts`), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true }
-  }).outputText;
-  fs.writeFileSync(path.join(out, `${name}.js`), js, 'utf8');
-}
-const { readAgentUsage, projectDir } = require(path.join(out, 'transcript.js'));
+// load-ts resolves transcript.ts's imports (0.6.0 added ../core/guardedFile), so the real module runs.
+const { readAgentUsage, projectDir } = require('./load-ts.cjs')('src/main/transcript.ts');
 
 /** A fake cwd whose projectDir we can write transcripts into. */
 function makeProject() {
@@ -121,15 +114,20 @@ test('a deleted file drops out of the totals', () => {
   assert.equal(readAgentUsage(cwd).outputTokens, 100);
 });
 
+// 0.6.0: a filtered read opens only <sessionId>.jsonl (Claude writes one file per session) and still
+// buckets each record by its own sessionId, so a foreign record inside the session's own file stays out.
 test('sessionId filter sums only that session, incrementally too', () => {
   const { cwd, dir } = makeProject();
-  const f = path.join(dir, 'a.jsonl');
-  fs.writeFileSync(f, rec(100, { sessionId: 's1' }) + '\n' + rec(999, { sessionId: 's2' }) + '\n');
+  const f1 = path.join(dir, 's1.jsonl');
+  const f2 = path.join(dir, 's2.jsonl');
+  fs.writeFileSync(f1, rec(100, { sessionId: 's1' }) + '\n' + rec(999, { sessionId: 's2' }) + '\n');
+  fs.writeFileSync(f2, rec(5, { sessionId: 's1' }) + '\n' + rec(888, { sessionId: 's2' }) + '\n');
   assert.equal(readAgentUsage(cwd, { sessionId: 's1' }).outputTokens, 100);
-  fs.appendFileSync(f, rec(11, { sessionId: 's1' }) + '\n' + rec(888, { sessionId: 's2' }) + '\n');
+  fs.appendFileSync(f1, rec(11, { sessionId: 's1' }) + '\n');
+  fs.appendFileSync(f2, rec(1000, { sessionId: 's2' }) + '\n');
   assert.equal(readAgentUsage(cwd, { sessionId: 's1' }).outputTokens, 111);
-  assert.equal(readAgentUsage(cwd, { sessionId: 's2' }).outputTokens, 1887);
-  assert.equal(readAgentUsage(cwd).outputTokens, 1998, 'unfiltered still sums everything');
+  assert.equal(readAgentUsage(cwd, { sessionId: 's2' }).outputTokens, 1888);
+  assert.equal(readAgentUsage(cwd).outputTokens, 3003, 'unfiltered still sums everything');
 });
 
 /* The test above asserts the filtered path on outputTokens alone. Every OTHER
@@ -137,12 +135,13 @@ test('sessionId filter sums only that session, incrementally too', () => {
  * a field that lands in the unfiltered total but not in the session bucket is
  * invisible to an outputTokens assertion — the totals still look right, only
  * the per-agent numbers are silently short, and nothing else contradicts them.
- * One file, two sessions, distinct models and distinct cache read/write counts
+ * Two session files, distinct models and distinct cache read/write counts
  * so a swap between them cannot cancel out. */
 test('filtered totals carry every field, not just output tokens', () => {
   const { cwd, dir } = makeProject();
-  fs.writeFileSync(path.join(dir, 'a.jsonl'),
-    rec(100, { sessionId: 's1', model: 'claude-haiku-4-5', input: 7, cacheRead: 3, cacheWrite: 5 }) + '\n' +
+  fs.writeFileSync(path.join(dir, 's1.jsonl'),
+    rec(100, { sessionId: 's1', model: 'claude-haiku-4-5', input: 7, cacheRead: 3, cacheWrite: 5 }) + '\n');
+  fs.writeFileSync(path.join(dir, 's2.jsonl'),
     rec(200, { sessionId: 's2', model: 'claude-opus-4-8', input: 9, cacheRead: 11, cacheWrite: 13 }) + '\n');
 
   const s1 = readAgentUsage(cwd, { sessionId: 's1' });
@@ -168,7 +167,7 @@ test('filtered totals carry every field, not just output tokens', () => {
  * survives someone bucketing it under '' or under the last id seen. */
 test('a record with no sessionId lands only in the unfiltered total', () => {
   const { cwd, dir } = makeProject();
-  fs.writeFileSync(path.join(dir, 'a.jsonl'),
+  fs.writeFileSync(path.join(dir, 's1.jsonl'),
     rec(100, { sessionId: 's1' }) + '\n' + rec(400, { sessionId: null }) + '\n');
   assert.equal(readAgentUsage(cwd, { sessionId: 's1' }).outputTokens, 100);
   assert.equal(readAgentUsage(cwd).outputTokens, 500);
