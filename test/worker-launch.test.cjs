@@ -78,15 +78,15 @@ test('an explicit stance wins for non-claude providers too (no doubled flag)', (
 });
 
 test('a provider whose preset declares no auto flag gets nothing appended', () => {
-  assert.deepEqual(launch({ requestCommand: 'opencode', autoMode: true }).args, []);
+  // 0.6.0 gives OpenCode its own `--auto`; only an unknown binary (the custom preset) still has none.
   assert.deepEqual(launch({ requestCommand: 'my-own-tool', autoMode: true }).args, []);
+  assert.deepEqual(launch({ requestCommand: 'opencode', autoMode: true }).args, ['--auto']);
 });
 
 test('a multi-token auto flag appends whole, and the stance check is by token', () => {
-  // copilot's flag starts with `-s`; a substring check would read the `-s` inside
-  // --summarize as an explicit stance and skip the append.
+  // 0.6.0 dropped copilot's `-s` (it runs interactive, -i); the flag is still two tokens and appends whole.
   const l = launch({ requestCommand: 'copilot --summarize', autoMode: true });
-  assert.deepEqual(l.args, ['--summarize', '-s', '--allow-all-tools', '--no-ask-user']);
+  assert.deepEqual(l.args, ['--summarize', '--allow-all-tools', '--no-ask-user']);
 });
 
 test("an explicit request provider picks that provider's flag for a custom binary", () => {
@@ -104,7 +104,7 @@ test('a missing command resolves from an explicit provider before the configured
 test('provider-only resolution honors providers whose auto-mode stance is config-based', () => {
   const l = launch({ requestProvider: 'opencode', defaultCommand: 'claude', autoMode: true });
   assert.equal(l.bin, 'opencode');
-  assert.deepEqual(l.args, []);
+  assert.deepEqual(l.args, ['--auto']);   // 0.6.0 preset flag
 });
 
 test('custom and invalid providers preserve the configured command fallback', () => {
@@ -137,12 +137,17 @@ test('AEON-1597: a provider with no command launches that provider\'s own CLI, n
 });
 
 test('AEON-1597: every provider preset resolves to its own binary when no command is given', () => {
-  const { AGENT_PROVIDERS, defaultCommandForProvider } = loadTs('src/shared/agentProvider.ts');
+  // 0.6.0 removed defaultCommandForProvider; the preset's defaultCommand is the same fact.
+  const { AGENT_PROVIDERS, providerPreset } = loadTs('src/shared/agentProvider.ts');
+  const defaultCommandForProvider = (p) => providerPreset(p)?.defaultCommand ?? '';
   const providers = (AGENT_PROVIDERS || ['claude', 'codex', 'gemini', 'opencode', 'crush', 'pi', 'qwen', 'copilot', 'cursor', 'antigravity']);
   for (const p of providers) {
     const want = defaultCommandForProvider(p);
     if (!want) continue;
-    assert.equal(launch({ requestProvider: p, defaultCommand: 'somethingelse' }).bin, want, p);
+    // 0.6.0 (#499) keeps an unknown configured command as a Claude wrapper, so the default here is ANOTHER engine's
+    // CLI: a request naming a provider must never launch a different engine.
+    const other = p === 'codex' ? 'gemini' : 'codex';
+    assert.equal(launch({ requestProvider: p, defaultCommand: other }).bin, want, p);
   }
 });
 

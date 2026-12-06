@@ -154,13 +154,19 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
     adoptRestoredWorkers: async () => {},   // AEON-3764 restart adoption: covered by worker-restart-adopt.test.cjs
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: now,
     GC_SWEEP_MS: 60_000, process, Date, Set, Math,
-    console: { log() {}, warn() {}, error(error) { throw error; } },
+    console: { log() {}, warn() {}, error(label, e) { throw e ?? label; } },   // the real error, not the log label
     readConfig: () => ({ maxConcurrentWorkers: 4, workerIdleTimeoutMinutes: 1, orchestratorMaySpawn: true }),
     hive: { root: () => root, registry: () => ({ agents: { [workerId]: { name: 'Fixture' } } }),
       settleInbox: () => ({ moved: 0, kept: 0, unanswered: [] }) },
     ptyManager: { idleFor: () => idleMs, queueWaitState: () => waitState,
       kill: (id, children) => { calls.kill.push([id, children]); return { ok: true }; } },
     workerDoneAt: () => null, workerTokensUsed: () => 0,
+    // 0.6.0 merged tick: done grace (worker-done-grace covers it), the asker's notice, temp queues.
+    workerSignaledDone: () => null, workerFollowUpAfter: () => false, workerUnreadGodRequests: () => [],
+    WORKER_DONE_GRACE_MS: 600_000, nudgeWorkerNotice() {}, onTempFinished() {}, noteCloneSource() {},
+    informTempAsker: (_from, ...args) => calls.notices.push(args), ORCHESTRATOR_ASKER: 'god',
+    resolveMaxTempsPerAgent: () => 4, tempQueues: () => [{ dir: requestDir, from: 'god' }], tempsStartedBy: () => 0,
+    sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
     spawnRequestsDir: () => requestDir, existsSync: fs.existsSync, readdirSync: fs.readdirSync,
     join: path.join, processSpawnRequest: async file => {
       fs.unlinkSync(file);
