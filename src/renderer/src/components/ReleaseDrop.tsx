@@ -55,7 +55,7 @@ export interface ReleaseDropProps {
 // reason is STRUCTURAL rather than a matter of taste:
 //
 // The drop's content is an authored HTML document rendered into a `srcdoc`
-// iframe under `sandbox="allow-popups"` and a `default-src 'none'` CSP. A srcdoc
+// iframe sandboxed to allow-popups only, under a `default-src 'none'` CSP. A srcdoc
 // iframe is a SEPARATE DOCUMENT, so CSS custom properties do not cross into it —
 // the frame cannot read `--cth-*` from this document and no amount of work here
 // can make it. It carries its own `:root` palette in shared/releaseDrop.ts, and

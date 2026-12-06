@@ -153,7 +153,11 @@ test('a remote provider replaces that list; the others keep the baked one', () =
   assert.ok(applyRemoteModelCatalog(parseModelCatalog(ok({
     claude: [{ id: 'claude-next-9', label: 'Next 9' }]
   }))));
-  assert.deepEqual(modelsForProvider('claude'), [{ id: 'claude-next-9', label: 'Next 9' }]);
+  // Upstream 0.6.0: the remote list leads and wins by id, and a baked model it does not
+  // mention stays after it (silence is not retirement; maxAppVersion retires).
+  const claude = modelsForProvider('claude');
+  assert.deepEqual(claude[0], { id: 'claude-next-9', label: 'Next 9' });
+  assert.ok(claude.length > 1, 'the baked Claude models stay after the remote one');
   assert.deepEqual(modelsForProvider('codex'), before, 'codex was not in the remote copy');
 });
 
@@ -163,7 +167,7 @@ test('the Claude-only surfaces read the overlay, not a snapshot', () => {
   applyRemoteModelCatalog(parseModelCatalog(ok({
     claude: [{ id: 'claude-next-9', label: 'Next 9' }]
   })));
-  assert.deepEqual(agentModels(), [{ id: 'claude-next-9', label: 'Next 9' }]);
+  assert.deepEqual(agentModels()[0], { id: 'claude-next-9', label: 'Next 9' });
 });
 
 test('clearing the overlay restores the models the build shipped with', () => {
@@ -190,10 +194,12 @@ test('the version filter still runs over remote entries', () => {
   })));
   // No __APP_VERSION__ define outside a build, so the filter fails open and
   // offers both — the deliberate "never hide every model" behaviour.
-  assert.deepEqual(modelsForProvider('claude').map((m) => m.id), ['always', 'later']);
+  assert.deepEqual(modelsForProvider('claude').map((m) => m.id).slice(0, 2), ['always', 'later']);
   globalThis.__APP_VERSION__ = '0.4.6';
   try {
-    assert.deepEqual(modelsForProvider('claude').map((m) => m.id), ['always']);
+    const ids = modelsForProvider('claude').map((m) => m.id);
+    assert.equal(ids[0], 'always');
+    assert.ok(!ids.includes('later'), 'a remote entry above the running version is filtered out');
   } finally {
     delete globalThis.__APP_VERSION__;
   }

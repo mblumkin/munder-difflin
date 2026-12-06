@@ -46,7 +46,8 @@ test('no source file names another munder-difflin repo', () => {
       const rel = path.join(dir, e.name);
       if (e.isDirectory()) walk(rel);
       else if (/\.(ts|tsx|cjs|js)$/.test(e.name)) {
-        for (const m of read(rel).matchAll(/([A-Za-z0-9-]+)\/munder-difflin\b/g)) {
+        // Owner/repo only: a path like sessions/munder-difflin is not a repo name.
+        for (const m of read(rel).matchAll(/(?:github\.com\/|['"`])([A-Za-z0-9-]+)\/munder-difflin\b/g)) {
           if (m[1] !== 'mblumkin') hits.push(`${rel}: ${m[0]}`);
         }
       }
