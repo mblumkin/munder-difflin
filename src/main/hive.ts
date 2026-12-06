@@ -6325,15 +6325,18 @@ try { upstreamUrl = new URL(UPSTREAM); } catch (e) {}
 // The user line a request carries, said as Claude's UserPromptSubmit says it (AEON-3936): the receipt
 // useHive needs to release a typed queue head. Only when the last message is the user's: a tool-result
 // follow-up in the same turn is not a new line.
+// A request body bigger than this is not kept: memory stays flat on a huge stream, and the head is not released.
+const REQ_CAPTURE_MAX = 32 * 1024 * 1024;
+
+function reportUnparsed(why) {
+  emit({ hook_event_name: 'ProxyRequestUnparsed', agent_id: AGENT_ID, session_id: SESSION, message: String(why).slice(0, 200) });
+}
+
 function emitPrompt(bodyStr) {
   let body;
-  try { body = JSON.parse(bodyStr); } catch (e) {
-    // Never silent: the app logs this event (hook-seen), and the loose read below still releases the head.
-    emit({ hook_event_name: 'ProxyRequestUnparsed', agent_id: AGENT_ID, session_id: SESSION, message: String(e && e.message || e).slice(0, 200) });
-    const loose = lastUserTextLoose(bodyStr);
-    if (loose) emit({ hook_event_name: 'UserPromptSubmit', agent_id: AGENT_ID, session_id: SESSION, prompt: loose.slice(-4096) });
-    return;
-  }
+  // Never silent (the app logs this event as hook-seen), and never a release: without a parsed body there is no
+  // proof the FINAL message is a user submission, and an older identical line must not release a newer head.
+  try { body = JSON.parse(bodyStr); } catch (e) { reportUnparsed(e && e.message || e); return; }
   const msgs = body && Array.isArray(body.messages) ? body.messages : [];
   const last = msgs[msgs.length - 1];
   if (!last || last.role !== 'user') return;
@@ -6343,21 +6346,21 @@ function emitPrompt(bodyStr) {
   if (text) emit({ hook_event_name: 'UserPromptSubmit', agent_id: AGENT_ID, session_id: SESSION, prompt: text.slice(-4096) });
 }
 
-// shortcut: reads only string content written role-then-content, and cannot tell a tool-result follow-up;
-// a stuck head still releases only on an exact tail match, so a stale earlier line releases nothing.
-function lastUserTextLoose(bodyStr) {
-  const re = /"role"\\s*:\\s*"user"\\s*,\\s*"content"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")/g;
-  let m, lit = null;
-  while ((m = re.exec(bodyStr)) !== null) lit = m[1];
-  try { return lit ? JSON.parse(lit) : ''; } catch (e) { return ''; }
-}
-
 const server = http.createServer(function (req, res) {
   cancelStop(); // a new request means the turn is still going
   const reqChunks = [];
-  // The whole body, however many chunks: the user line is the LAST message, so a cap cuts exactly it.
-  req.on('data', function (c) { reqChunks.push(c); });
-  req.on('end', function () { emitPrompt(Buffer.concat(reqChunks).toString('utf8')); });
+  // Every chunk up to the bound: the user line is the LAST message, so a small cap cut exactly it.
+  let reqTotal = 0;
+  req.on('data', function (c) {
+    reqTotal += c.length;
+    if (reqTotal <= REQ_CAPTURE_MAX) reqChunks.push(c); else reqChunks.length = 0;
+  });
+  req.on('end', function () {
+    if (reqTotal > REQ_CAPTURE_MAX) { reportUnparsed('request body over ' + REQ_CAPTURE_MAX + ' bytes, not read'); return; }
+    const bodyStr = Buffer.concat(reqChunks).toString('utf8');
+    reqChunks.length = 0; // drop the chunks before parsing: one copy alive, not two
+    emitPrompt(bodyStr);
+  });
   if (!upstreamUrl) { res.statusCode = 502; res.end('proxy: no upstream'); return; }
   let target;
   try { target = new URL(trimSlash(UPSTREAM) + req.url); } catch (e) { res.statusCode = 502; res.end('proxy: bad url'); return; }

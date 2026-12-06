@@ -71,12 +71,27 @@ test('Qwen: a streamed conversation over 4 MiB still releases the head its last 
   assert.ok(!frames.some(f => f.hook_event_name === 'ProxyRequestUnparsed'), 'a valid body parses');
 });
 
-test('Qwen: a request body that does not parse is reported, and its user line still releases the head', async () => {
+test('Qwen: a request body that does not parse is reported and releases nothing', async () => {
   const line = 'Summarize Wednesday';
   const frames = await runQwenBridge([Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: line }] }) + '}garbage')]);
   assert.ok(frames.some(f => f.hook_event_name === 'ProxyRequestUnparsed' && f.agent_id === 'qwen-agent' && f.message),
     'the parse failure reaches the app instead of being swallowed');
-  assert.deepEqual(releasedBy(frames, line), [{ queueId: 'qwen-agent', messageId: 'one' }]);
+  assert.deepEqual(releasedBy(frames, line), [], 'no parsed final user message, no release');
+});
+
+test('Qwen: a final assistant message whose text matches an earlier user line releases nothing', async () => {
+  const line = 'Summarize Thursday';
+  const frames = await runQwenBridge([Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: line },
+    { role: 'assistant', content: line }] }))]);
+  assert.deepEqual(releasedBy(frames, line), [], 'an old identical line is not this submission');
+});
+
+test('Qwen: a body past the capture bound is reported, not kept, and releases nothing', async () => {
+  const line = 'Summarize Friday';
+  const body = JSON.stringify({ messages: [{ role: 'user', content: 'y'.repeat(33 * 1024 * 1024) }, { role: 'user', content: line }] });
+  const frames = await runQwenBridge(chunked(body, 1024 * 1024));
+  assert.ok(frames.some(f => f.hook_event_name === 'ProxyRequestUnparsed' && /over \d+ bytes/.test(f.message)), 'the skip is reported');
+  assert.deepEqual(releasedBy(frames, line), []);
 });
 
 // The installed 2.2.0 CLI's top-level --help lists these options. A private server
