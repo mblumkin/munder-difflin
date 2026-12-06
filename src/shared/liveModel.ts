@@ -182,3 +182,16 @@ export function commandWithModel(command: string | undefined, model: string | un
   // function wrongly consumed would be missing from the result and not from it.
   return sameWords(tokenizeCommand(result), expected) ? result : line;
 }
+
+/** Split `--model X` / `--model=X` out of argv (AEON-3936): OpenCode 2.2's top-level CLI has no --model, so the
+ *  spawn core moves the model into OPENCODE_CONFIG_CONTENT. The last one given wins, as on a CLI. */
+export function takeModelArg(args: readonly string[]): { args: string[]; model?: string } {
+  const kept: string[] = [];
+  let model: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--model') { if (i + 1 < args.length) model = args[++i]; continue; }
+    if (args[i].startsWith('--model=')) { model = args[i].slice('--model='.length); continue; }
+    kept.push(args[i]);
+  }
+  return model ? { args: kept, model } : { args: kept };
+}

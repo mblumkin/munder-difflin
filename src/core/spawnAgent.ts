@@ -27,6 +27,7 @@ import { withCodexFolder } from '../shared/codexRemote';
 import { pickResumableSession } from '../shared/resumeKey';
 import { chooseResumeSession, providerSessionStore, sessionIdFits, type DirLister, type StoreContext } from '../shared/resumeStore';
 import { slowSpawnDelayMs } from '../shared/restoreSlow';
+import { takeModelArg } from '../shared/liveModel';
 import { argsWithAutoModeFlag, inferAgentProvider, isClaudeProvider, nonInteractiveEnvForProvider, providerPreset, installInfoForProvider } from '../shared/agentProvider';
 import { buildMissingCliScript, chooseInstallRung, describeMissingCli } from '../main/cliInstall';
 import { isPrintModeRun, type CliSetupState } from '../shared/cliSetup';
@@ -66,7 +67,7 @@ export interface AgentRun<O extends PtyOwner> {
 
 /** Spawn options shared by the `pty:spawn` IPC handler and the god-triggered
  *  ephemeral-worker watcher. */
-export type AgentSpawnOptions = SpawnOptions & { hive?: AgentMeta; isolate?: boolean; /** 0.5.6: a clone reads its source's MCP rows. */ mcpAs?: string; resume?: boolean; requireResume?: boolean; resumeSessionId?: string; provider?: AgentProvider; noAutoInstall?: boolean;
+export type AgentSpawnOptions = SpawnOptions & { hive?: AgentMeta; /** AEON-3936: a model the engine takes from config, not argv (OpenCode 2.2). */ model?: string; isolate?: boolean; /** 0.5.6: a clone reads its source's MCP rows. */ mcpAs?: string; resume?: boolean; requireResume?: boolean; resumeSessionId?: string; provider?: AgentProvider; noAutoInstall?: boolean;
   /** I2: the person pressed Install on the card, so a missing binary runs its
    *  installer now. Without it a missing binary only draws the card. */
   installNow?: boolean;
@@ -728,8 +729,16 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
       //    spawned model's provider prefix when we can identify it; fall back to all
       //    stored keys when the model/prefix is unknown (default model, qwen slugs,
       //    custom). Reduces the blast radius vs handing every CLI all keys.
+      // OpenCode 2.2 has no top-level --model (AEON-3936): it leaves argv here and rides in OPENCODE_CONFIG_CONTENT.
+      let configModel: string | undefined;
+      if (provider === 'opencode') {
+        const taken = takeModelArg(opts.args ?? []);
+        opts.args = taken.args;
+        configModel = taken.model || opts.model;
+        if (configModel) opts.model = configModel; // an install relaunch re-runs these opts with argv already stripped
+      }
       const modelIdx = (opts.args ?? []).indexOf('--model');
-      const modelSlug = modelIdx >= 0 ? (opts.args?.[modelIdx + 1] ?? '') : '';
+      const modelSlug = configModel ?? (modelIdx >= 0 ? (opts.args?.[modelIdx + 1] ?? '') : '');
       const prefix = modelSlug.includes('/') ? modelSlug.split('/')[0].toLowerCase() : '';
       const PREFIX_BACKEND: Record<string, string> = {
         anthropic: 'anthropic', openai: 'openai', google: 'google', gemini: 'google', groq: 'groq', openrouter: 'openrouter'
@@ -750,7 +759,7 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
       // 3) OpenCode's auto-approve + local provider live in its single config-injection
       //    env var, built dynamically so permission:allow is GATED on autoMode (#2).
       if (provider === 'opencode') {
-        const oc: Record<string, unknown> = { autoupdate: false };
+        const oc: Record<string, unknown> = { autoupdate: false, ...(configModel ? { model: configModel } : {}) };
         if (cfg.autoMode) oc.permission = { edit: 'allow', bash: 'allow', webfetch: 'allow' };
         const baseUrl = cfg.providerBaseUrls?.opencode;
         if (baseUrl) {

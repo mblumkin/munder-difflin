@@ -7558,6 +7558,7 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
   const spawnOpts: AgentSpawnOptions = {
     id: workerId, cwd, command: bin, cols: 120, rows: 32,
     args: launch.args,
+    ...(launch.model ? { model: launch.model } : {}),
     hive: meta, isolate, provider,
     ...(clone ? { mcpAs: clone.id } : {}),
     // In its source's folder with no worktree of its own it is not started at

@@ -11,6 +11,7 @@ import {
   normalizeAgentProvider
 } from '../shared/agentProvider';
 import { joinCommandLine, tokenizeCommand } from '../shared/commandLine';
+import { takeModelArg } from '../shared/liveModel';
 
 /** What main can read of a lasting agent's launch (0.5.6, for a clone). The
  *  hive registry holds the provider alone; the line an agent starts on and the
@@ -105,6 +106,8 @@ export interface WorkerLaunch {
   args: string[];
   /** The full effective command line, for display and floor cards. */
   command: string;
+  /** The model for an engine that takes it from config, not argv: OpenCode 2.2 (spawnAgentCore). */
+  model?: string;
 }
 
 export function buildWorkerLaunch(opts: {
@@ -169,6 +172,12 @@ export function buildWorkerLaunch(opts: {
       : '';
   const model =
     typeof opts.requestModel === 'string' && opts.requestModel.trim() ? opts.requestModel.trim() : fallback;
+  if (provider === 'opencode') {
+    // OpenCode 2.2 has no top-level --model (its 2.2.0 --help, AEON-3936): a model on the line wins, as below.
+    const taken = takeModelArg(flags);
+    const m = taken.model || model;
+    return { bin, args: taken.args, command, ...(m ? { model: m } : {}) };
+  }
   const args = [...flags, ...(model && !flags.includes('--model') ? ['--model', model] : [])];
   return { bin, args, command };
 }
