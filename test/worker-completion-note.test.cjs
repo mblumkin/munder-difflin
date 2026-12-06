@@ -39,5 +39,6 @@ test('the note still ends the job with one done message to god, naming the pushe
 });
 
 test('the spawn path appends this note to the objective', () => {
-  assert.match(index, /\$\{WORKER_COMPLETION_NOTE\}/);
+  // 0.6.0: the done goes to whoever asked, so god's workers get this note and other askers get their own [DONE] line.
+  assert.match(index, /from === ORCHESTRATOR_ASKER \? WORKER_COMPLETION_NOTE :/);
 });

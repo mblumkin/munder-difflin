@@ -17,7 +17,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 // AEON-3727's ephemeralWorkerTick calls workerUnreadGodRequests; a body the vm lacks throws as '[worker] tick error:'.
-const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerDoneAt', 'reapWorkerPty', 'ephemeralWorkerTick'];
+const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick'];
 const OPTIONAL = ['adoptChecked', 'adoptRestoredWorkers'];
 const rehydratePath = path.resolve(__dirname, '..', 'src/main/workerRehydrate.ts');
 
@@ -75,6 +75,12 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
     // AEON-3837: the cap's WRAP state machine is the real one; the worker has no worktree here, so its check fails.
     ...(({ capTick, capReapDetail }) => ({ capTick, capReapDetail }))(require('./load-ts.cjs')('src/main/workerWrap.ts')), worktreePaths: new Map(),
     wrapCheck: async () => false, autosaveWip: async () => [], sentHandoffInform: () => false,
+    // 0.6.0 merged tick: refusals go through nudgeWorkerNotice; releases tell the temp's asker and card; the spawn
+    // queue is idle here (worker-launch covers it).
+    nudgeWorkerNotice: (pid, notice) => calls.notices.push([pid, notice]), resolveMaxTempsPerAgent: () => 4,
+    onTempFinished() {}, noteCloneSource() {}, informTempAsker: (...a) => calls.notices.push(a),
+    ORCHESTRATOR_ASKER: 'god', tempQueues: () => [], tempsStartedBy: () => 0, processSpawnRequest: async () => {},
+    sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
   };
   context.hive.send = (m) => calls.inbox.push(m);
   context.hive.appendLog = () => {};
