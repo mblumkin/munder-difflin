@@ -49,8 +49,8 @@ test('copilot preset starts interactive and runs the brief first (-i, upstream 0
   const p = ap.providerPreset('copilot');
   assert.strictEqual(p.defaultCommand, 'copilot', 'default command binary');
   assert.strictEqual(p.initialPromptFlag, '-i', 'prompt rides in via -i');
-  assert.strictEqual(ap.autoModeFlagForProvider('copilot'), '-s --allow-all-tools --no-ask-user');
-  assert.strictEqual(p.autoFlag, '-s --allow-all-tools --no-ask-user', 'autoFlag mirrors autoModeFlag');
+  assert.strictEqual(ap.autoModeFlagForProvider('copilot'), '--allow-all-tools --no-ask-user');   // 0.6.0 dropped -s
+  assert.strictEqual(p.autoFlag, '--allow-all-tools --no-ask-user', 'autoFlag mirrors autoModeFlag');
 });
 
 test('copilot passes model + resume through, non-hiveAware, never auto-receives inbox', () => {

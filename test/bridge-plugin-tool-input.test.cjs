@@ -12,7 +12,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'hive.ts'), 'utf8');
+let hiveExports;
 const grab = (name) => {
+  // The real exported string when hive.ts exports it: 0.6.0's PI_EXTENSION has template text a raw regex mangles.
+  hiveExports ??= require('./load-ts.cjs')('src/main/hive.ts');
+  if (typeof hiveExports[name] === 'string') return hiveExports[name];
   const m = src.match(new RegExp('const ' + name + " = `([\\s\\S]*?)`;\\n"));
   assert.ok(m, name + ' not found in hive.ts');
   return m[1].replace(/\\\\/g, '\\');
