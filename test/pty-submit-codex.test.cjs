@@ -77,6 +77,19 @@ test('a Codex nudge submits however late the TUI reads it', () => {
   }
 });
 
+test('the multi-line wake Codex really gets (bracketed engine) submits whole however late the TUI reads it', () => {
+  const { wakeOptionsFor } = loadTs('src/shared/providerAutomation.ts');
+  const opts = wakeOptionsFor('codex');
+  assert.equal(opts.oneLine, false, 'Codex is bracketed, so its wake is the multi-line form');
+  const wake = inboxNudgeText([{ id: '2026-10-20T23-45-11-408Z-d0161b', from: 'god', act: 'request', subject: 's', body: 'line one\nline two' }], null, opts);
+  assert.ok(wake.includes('\n'), 'control: the wake under test really has newlines');
+  for (const lag of LAGS) {
+    const r = codexComposer(typed('codex', wake), lag);
+    assert.equal(r.submitted, wake, `read lag ${lag} ms: ${JSON.stringify(r).slice(0, 120)}`);
+    assert.equal(r.composer, '', `read lag ${lag} ms left text in the prompt`);
+  }
+});
+
 test('control: raw text and a 140 ms Enter leave the nudge typed but unsent once Codex reads 30 ms late', () => {
   const raw = [{ at: 0, data: NUDGE }, { at: 140, data: '\r' }];
   assert.equal(codexComposer(raw, 0).submitted, NUDGE, 'an idle TUI does submit it, which is why this hid');
