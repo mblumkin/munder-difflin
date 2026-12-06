@@ -55,6 +55,14 @@ export function imageMimeForPath(p: string): string | null {
   return MIME_BY_EXT[extensionOf(p)] ?? null;
 }
 
+// Kept apart from MIME_BY_EXT: isImagePath must stay false for a video.
+const VIDEO_MIME_BY_EXT: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+
+/** The video mime for `p`, or null when the extension isn't a known video. */
+export function videoMimeForPath(p: string): string | null {
+  return VIDEO_MIME_BY_EXT[extensionOf(p)] ?? null;
+}
+
 /** True when `p` names a raster or vector image we can render. */
 export function isImagePath(p: string): boolean {
   return imageMimeForPath(p) !== null;
