@@ -2785,7 +2785,7 @@ export class HiveManager {
     // the long form carried is still here; only the prose is gone.
     const wordsLine = 'WORDS: an "agent" is a member of this office with a lasting session. A "temp" is a short lived agent the orchestrator or an agent starts for one job; it does the job, reports done, and is torn down. The orchestrator\'s address is "god".';
 
-    const guardrailsLine = 'GUARDRAILS: a circuit breaker watches the floor. A "Circuit breaker: steer" or "constrain" message means you are looping or overspending: stop repeating, summarize what you tried, and follow it. Be token frugal; a floor wide or per agent budget can pause you. The shared plan has two parts: board.md (freeform; god is its only writer) and tasks.json (a kanban: todo, doing, blocked, done).';
+    const guardrailsLine = 'GUARDRAILS: a circuit breaker watches the floor. A "Circuit breaker: steer" or "constrain" message means you are looping or overspending: stop repeating, summarize what you tried, and follow it. Be token frugal; a floor wide or per agent budget can pause you. The shared plan has two parts: board.md (freeform; god is its only writer) and tasks.json (a kanban: todo/doing/ready/blocked/done/backlog).';
 
     const memoryLine = semanticMemory
       // The palace location is named, not spelled as `$MEMPALACE_PALACE_PATH`:

@@ -61,6 +61,7 @@ function renderKanbanWithTasks(rawTasks) {
   Module._load = function (request, parent, isMain) {
     if (parent?.filename === componentPath) {
       if (request === '@shared/taskStatus') return loadTs('src/shared/taskStatus.ts');
+      if (request === '@shared/humanAsk') return loadTs('src/shared/humanAsk.ts');   // 0.6.0 import
       if (request === '@/store/store') return { useStore: (selector) => selector(store) };
       if (request === 'react-i18next') return { useTranslation: () => ({ t: (key) => key }) };
       if (request === '@/markdown/MarkdownPreview') return { MarkdownPreview: () => null };
@@ -186,6 +187,9 @@ test('realtime schema recognizes Cancelled while summaries count Ready only', as
   } };
   Module._load = function (request, parent, isMain) {
     if (request === '@openai/agents-realtime') return { tool: (definition) => definition };
+    // 0.6.0's tools.ts reads the store and the terminal pool (voice terminal reads); neither runs in this test.
+    if (request === '@/store/store') return { useStore: { getState: () => ({ agents: [] }) } };
+    if (request === '@/components/terminalPool') return { acquireTerminal: () => null };
     return originalLoad.call(this, request, parent, isMain);
   };
   try {

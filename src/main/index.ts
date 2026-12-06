@@ -938,14 +938,21 @@ function switchLeftToWindow(agentId: string, mail: readonly HiveMessage[]): bool
  *  0.5.6: when the wake is for other work than the agent is on, and its
  *  session is old enough, the hand off request is returned in its place; the
  *  first wake after the clear opens with one line saying so. */
+// Fork (AEON-3931): with turn-end filing off (wakeFiling above), "filed for you when your turn ends" would be false
+// and the mail would sit unread forever, so every agent is told to file its own.
+function hiveWakeOptions(provider: AgentProvider): ReturnType<typeof wakeOptionsFor> {
+  const opts = wakeOptionsFor(provider);
+  return readConfig().fileWakeMailAtTurnEnd === true ? opts : { ...opts, selfFile: true };
+}
 function inboxWakeFor(agentId: string): string | null {
   const mail = wakeFiling.pending(agentId, hive.inbox(agentId));
   if (!mail.length) return null;
   const provider = inferAgentProvider(undefined, hive.registry().agents[agentId]?.provider);
   const step = switchClear.wakeStep(agentId, switchFactsFor(agentId, mail));
   if (step.kind === 'handoff') return handoffRequestText(step.work, handoffPathFor(agentId));
-  if (step.cleared) return withClearedLead(inboxNudgeText(mail, hive.inboxPath(agentId), wakeOptionsFor(provider)), handoffPathFor(agentId), wakeOptionsFor(provider).oneLine, lastSessionKept(agentId));
-  return inboxNudgeText(mail, hive.inboxPath(agentId), wakeOptionsFor(provider));
+  const opts = hiveWakeOptions(provider);
+  if (step.cleared) return withClearedLead(inboxNudgeText(mail, hive.inboxPath(agentId), opts), handoffPathFor(agentId), opts.oneLine, lastSessionKept(agentId));
+  return inboxNudgeText(mail, hive.inboxPath(agentId), opts);
 }
 hookServer.setUsageObserver(({ agentId, transcriptPath, sessionId, model }) => {
   codexUsage.schedule(agentId, transcriptPath, sessionId, model);
@@ -8347,7 +8354,7 @@ function nudgeWorker(ptyId: string, mail: HiveMessage[] = [], agentId = ptyToAge
   // told what was typed so that mail is filed when the turn ends.
   // The absolute inbox path rides along (public #559) for a body too long to type.
   const inboxPath = agentId ? hive.inboxPath(agentId) : null;
-  const text = inboxNudgeText(mail, inboxPath, wakeOptionsFor(provider));
+  const text = inboxNudgeText(mail, inboxPath, hiveWakeOptions(provider));
   // A press submits the older wake in the box, not this text: the mail it did
   // not carry is announced again by a later beat.
   if (action === 'press' && agentId) workerWake.unannounce(agentId);
