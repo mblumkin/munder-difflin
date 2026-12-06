@@ -28,11 +28,11 @@ function socketPath(base) {
   const id = `${process.pid}-${Date.now()}-${socketSequence++}`;
   return process.platform === 'win32'
     ? `\\\\.\\pipe\\md-hooks-frame-${id}`
-    : path.join(base, `hooks-${id}.sock`);
+    : path.join(base, `h${socketSequence}.sock`);   // 0.6.0 refuses a socket path over 100 bytes (hookSockTooLong)
 }
 
 async function openServer(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hooks-frame-'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mdhf-'));
   const sock = socketPath(base);
   const routed = [];
   const logs = [];
@@ -49,7 +49,7 @@ async function openServer(t) {
     return {};
   };
 
-  server.start();
+  await server.ensureListening();   // 0.6.0: start() binds asynchronously
   assert.ok(server.server, 'HookServer did not create its net.Server');
   if (!server.server.listening) await once(server.server, 'listening');
 

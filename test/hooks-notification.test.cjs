@@ -45,6 +45,8 @@ async function floor(t) {
   const hive = new HiveManager(() => home);
   await hive.ensureAgent({ id: 'jim-1', name: 'Jim', provider: 'claude', cwd: home });
   const server = new HookServer(hive, () => null, () => CONFIG, undefined, undefined);
+  // 0.6.0: the host supplies the toast (index.ts wires Electron's Notification through setNotifier).
+  server.setNotifier((title, body) => notifications.push({ title, body }));
   const fire = (payload) => server.handle({ agent_id: 'jim-1', session_id: 's1', ...payload });
   notifications.length = 0;
   return { home, hive, server, fire };

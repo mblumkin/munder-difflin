@@ -184,6 +184,8 @@ test('the git diff read refuses a final component swapped for a symlink mid-call
   // hoping to win a race. The read must refuse what it is handed, not trust that
   // the earlier check still holds.
   const target = path.join(root, 'real.txt');
+  // 0.6.0's safeGit refuses a folder that is not a repository before it starts git, so the shim needs a real one.
+  require('node:child_process').execFileSync('git', ['init', '-q', root]);
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir);
   const shim = path.join(binDir, 'git');
