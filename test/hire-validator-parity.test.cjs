@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 const loadTs = require('./load-ts.cjs');
 const { BUNDLED_SKILL_IDS, validateHireManifest } = loadTs('src/shared/hire.ts');
-const { MCP_CATALOG } = loadTs('src/shared/mcpCatalog.ts');
+const { MCP_CATALOG, RETIRED_MCP_IDS } = loadTs('src/shared/mcpCatalog.ts');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -237,7 +237,8 @@ test('the published JSON schema reflects runtime providers and allowlists', () =
     ['claude', 'antigravity', 'agy', 'codex', 'cursor']
   );
   assert.deepEqual(schema.properties.skills.items.enum, Array.from(BUNDLED_SKILL_IDS));
-  assert.deepEqual(schema.properties.mcpServers.items.enum, MCP_CATALOG.map(({ id }) => id));
+  // The live catalog, then the retired ids the app and validator.js still accept on import, so the schema agrees with both.
+  assert.deepEqual(schema.properties.mcpServers.items.enum, [...MCP_CATALOG.map(({ id }) => id), ...Object.keys(RETIRED_MCP_IDS)]);
 
   const commandTokenPattern = new RegExp(schema.properties.commandFlags.items.pattern);
   for (const token of ['--model', '--model=claude-sonnet-4-6', '--max-turns', '80', '--output-format=json', '--verbose']) {
