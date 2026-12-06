@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { HarnessConfig, AgentProvider } from '@/store/config';
 import { ProviderLogo } from './ProviderLogo';
-import { OSS_BLOG_LINKS } from '@shared/ossModels';
+import { LocalModelHelp } from './LocalModelHelp';
 import { settingsKit } from './settings/classicChrome';
 import { useConfigValue } from './settings/SettingsFrame';
 
@@ -39,7 +39,6 @@ const headStyle: CSSProperties = {
   fontFamily: 'var(--cth-font-display)', fontSize: 8, lineHeight: '12px',
   color: 'var(--cth-ink-500)', textTransform: 'uppercase', marginBottom: 2
 };
-const linkStyle: CSSProperties = { color: 'var(--cth-ink-900)', textDecoration: 'underline', cursor: 'pointer' };
 
 export function AiEnginesSettings({ config }: { config: HarnessConfig }) {
   const { t } = useTranslation();
@@ -88,21 +87,7 @@ export function AiEnginesSettings({ config }: { config: HarnessConfig }) {
             </div>
           </div>
         ))}
-        {/* Local-setup guides (ondev-c part-3) — link the two how-to blogs. */}
-        <div style={{ fontSize: 12, color: 'var(--cth-ink-700)', lineHeight: '17px' }}>
-          {t('aiEngines.runningOpenModels')}{' '}
-          <a
-            href={OSS_BLOG_LINKS.openModels}
-            onClick={(e) => { e.preventDefault(); void window.cth.openExternal(OSS_BLOG_LINKS.openModels); }}
-            style={linkStyle}
-          >{t('aiEngines.runOnOpenModels')}</a>
-          {' '}·{' '}
-          <a
-            href={OSS_BLOG_LINKS.macMini}
-            onClick={(e) => { e.preventDefault(); void window.cth.openExternal(OSS_BLOG_LINKS.macMini); }}
-            style={linkStyle}
-          >{t('aiEngines.setUpMacMini')}</a>.
-        </div>
+        <LocalModelHelp />
       </div>
 
       {/* Unsandboxed-in-auto caveat (Pam guardrail #6) */}

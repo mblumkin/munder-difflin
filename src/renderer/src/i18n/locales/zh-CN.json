@@ -256,7 +256,8 @@
       "resetStartOver": "重置并重新开始",
       "arabicTerminal": "终端中的阿拉伯语 / RTL 文本",
       "arabicTerminalDesc": "用浏览器的文本引擎渲染终端，让阿拉伯语正确连写并从右向左阅读（xterm 自身没有双向文本支持）。关闭则使用 GPU 渲染器：更快，但无法处理从右向左的文本。对已打开和新开的终端同时生效。",
-      "arabicTerminalFollowsLanguage": "当前跟随应用语言。在此切换即可覆盖，两个方向都可以——你的选择会保留，即使之后再更改语言。"
+      "arabicTerminalFollowsLanguage": "当前跟随应用语言。在此切换即可覆盖，两个方向都可以——你的选择会保留，即使之后再更改语言。",
+      "telemetryDesc": "少量匿名事件（打开应用、生成智能体、使用功能）——绝不包含提示词、代码、路径或智能体输出。完整清单见 TELEMETRY.md。"
     },
     "agentsModels": {
       "defaultModel": "默认智能体模型",
@@ -846,7 +847,12 @@
     "telemetryNote": "实时来自每个智能体的 OpenTelemetry · 按周期的 token 限额在编排者的“预算与熔断器”标签页中设置",
     "deliveryResumeAria": "恢复整个楼层的自动投递",
     "deliveryHoldAria": "暂停整个楼层的自动投递",
-    "openIdeAria": "打开 IDE"
+    "openIdeAria": "打开 IDE",
+    "agentLimit": "（智能体限额——工作令牌，不计缓存读取）",
+    "meterTitle": "累计会话用量：{{used}} / {{limit}} 令牌{{note}}——非上下文窗口",
+    "setLimit": "设置上限",
+    "tokenLimit": "上限 {{value}}",
+    "tokenLimitTitle": "设置该智能体的令牌上限（工作令牌：输入 + 输出 + 缓存写入；不计缓存读取）"
   },
   "addAgent": {
     "title": "添加智能体",
@@ -1072,7 +1078,9 @@
       "stayAwakeDescLinux": "你的桌面环境只允许你自己设置这一项。请查找电源设置面板（例如 GNOME 设置 →「电源」，或 KDE 系统设置 →「电源管理」），并在接电源时关闭自动休眠/挂起。没有防休眠设置的话系统仍会真正休眠——工作会保存并在唤醒后补上。",
       "openBatteryMac": "打开电池设置",
       "openBatteryWindows": "打开电源设置",
-      "setItUp": "开始设置"
+      "setItUp": "开始设置",
+      "shareStats": "共享匿名使用统计",
+      "shareStatsDesc": "少量匿名事件（打开应用、生成智能体、使用功能），用于改进 Munder Difflin——绝不包含提示词、代码、文件路径或智能体输出。完整清单见 TELEMETRY.md；可随时在设置中更改。"
     },
     "errPickHome": "请先选择 harness 主文件夹。",
     "errCreateHome": "无法创建 harness 主文件夹",
@@ -1245,7 +1253,8 @@
     "keyPlaceholder": "粘贴 {{label}} 密钥",
     "localEndpoint": "本地端点 · 默认模型（按引擎）",
     "defaultModelPlaceholder": "默认模型（提供商/模型）",
-    "runningOpenModels": "要跑开源模型？分步指南：",
+    "localSetup": "启动 Ollama，下载适合本机内存的模型。将 <model-tag> 替换为模型标签。在引擎设置中保存服务地址和默认模型。Pi 请使用 models.json 配置。",
+    "macSetup": "在同一台 Mac mini 上运行 Ollama 和办公室。用下面的命令确认模型已下载，选择该模型创建智能体并发送一条简短指令。任务期间请保持 Mac 唤醒。",
     "runOnOpenModels": "在开源模型上运行 Munder Difflin",
     "setUpMacMini": "在 Mac Mini 上配置",
     "autoModeCaveat": "⚠ 在自动模式下，这些引擎以完整的文件系统 + shell 访问权限运行（无沙箱）——就像 Claude 的绕过模式。把自动模式关掉（通用页）即可让它们先询问。与真实模型调用的端到端实测仍在等待你的密钥 / 本地 LLM。"
@@ -1286,7 +1295,18 @@
     "latestDetail": "你已经是最新版本——无需安装。",
     "checkAgainBtn": "再次检查",
     "idleDetail": "更新每 6 小时自动检查一次。想确认的话可以现在检查。",
-    "checkBtn": "检查更新"
+    "checkBtn": "检查更新",
+    "availableDetail": "你当前是 v{{v}}。立即下载——下载完成后会提示你重启。",
+    "downloadBtn": "下载 v{{version}}",
+    "downloadManually": "手动下载",
+    "downloadManuallyTitle": "下载 v{{version}} 安装程序并自行替换应用",
+    "downloadedDetail": "重启 Munder Difflin 以完成从 v{{v}} 的更新。",
+    "downloadedHeadline": "v{{version}} 已就绪，可安装",
+    "downloadingDetail": "已完成 {{percent}}%。你可以继续工作；重启由你自己决定。",
+    "downloadingHeadline": "正在下载 v{{version}}",
+    "manualDetail": "此安装无法自行更新——请从发布页面下载。",
+    "manualDetailReason": "此安装无法自行更新（{{reason}}）——请从发布页面下载。",
+    "restartBtn": "重启以更新"
   },
   "triggersTab": {
     "intro": "所有无需你输入就能启动工作的方式。",
@@ -2454,5 +2474,18 @@
   "usageNotice": {
     "telemetryOff": "它已被停止，因为它的 token 计数已关闭。请从 ~/.claude/settings.json 的 env 部分以及启动它的命令中删除 CLAUDE_CODE_ENABLE_TELEMETRY 和所有 OTEL_ 设置，然后重新启动它。如果你的组织管理你的 Claude Code 设置，请联系管理员。",
     "engineNotCounted": "在免费计划中，此引擎暂时无法启动，因为应用无法统计它的 token。Claude、Codex、Antigravity、Grok、Qwen 和 Crush 可以使用，Pro 或 Max 可解锁所有引擎。"
+  },
+  "settingsHero": {
+    "whatsNew": "新功能",
+    "whatsNewTitle": "显示上次告知你的更新的发布说明",
+    "starOnGitHub": "在 GitHub 上标星",
+    "reportProblem": "反馈问题",
+    "fullChangelog": "完整更新日志 →"
+  },
+  "mcpDefaults": {
+    "couldNotSave": "无法保存",
+    "desc": "这些服务器会并入每个新智能体的会话设置。安全服务器默认开启；写入/密钥类服务器在你同意前保持关闭。更改在下次生成智能体时生效——正在运行的智能体不受影响。",
+    "title": "默认 MCP 服务器",
+    "toggleNote": "{{id}}：{{state}}"
   }
 }

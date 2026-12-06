@@ -1244,7 +1244,8 @@
     "keyPlaceholder": "{{label}} anahtarını yapıştır",
     "localEndpoint": "YEREL UÇ NOKTA · VARSAYILAN MODEL (MOTOR BAŞINA)",
     "defaultModelPlaceholder": "varsayılan model (provider/model)",
-    "runningOpenModels": "Açık modeller mi çalıştırıyorsunuz? Adım adım kılavuzlar:",
+    "localSetup": "Ollama’yı başlatın ve belleğe sığan bir model indirin. <model-tag> yerine model etiketini yazın. Motor ayarlarında uç noktayı ve varsayılan modeli kaydedin. Pi için models.json kullanın.",
+    "macSetup": "Ollama ve ofisi aynı Mac mini üzerinde çalıştırın. Aşağıdaki komutla modeli kontrol edin ve bu modeli kullanan bir ajana kısa bir istek gönderin. İşler sırasında Mac’i uyanık tutun.",
     "runOnOpenModels": "Munder Difflin'i açık modellerle çalıştırma",
     "setUpMacMini": "Mac Mini'de kurulum",
     "autoModeCaveat": "⚠ Otomatik modda bu motorlar tam dosya sistemi + kabuk erişimiyle çalışır (korumalı alan yok), tıpkı Claude'un atlama modu gibi. Önce sormaları için otomatik modu kapatın (Genel). Gerçek model çağrılarıyla canlı uçtan uca doğrulama, anahtarlarınızı / yerel bir LLM'i bekliyor."

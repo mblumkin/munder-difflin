@@ -1244,7 +1244,8 @@
     "keyPlaceholder": "{{label}} のキーを貼り付け",
     "localEndpoint": "ローカルエンドポイント · 既定モデル（エンジンごと）",
     "defaultModelPlaceholder": "既定モデル（provider/model）",
-    "runningOpenModels": "オープンモデルを使いますか？手順ガイド：",
+    "localSetup": "Ollama を起動し、メモリに収まるモデルを取得します。<model-tag> をモデルのタグに置き換えてください。エンジン設定で接続先と既定のモデルを保存します。Pi は models.json で設定します。",
+    "macSetup": "同じ Mac mini で Ollama とオフィスを起動します。次のコマンドでモデルを確認し、そのモデルを使うエージェントに短い質問を送ります。作業中は Mac のスリープを解除してください。",
     "runOnOpenModels": "オープンモデルで Munder Difflin を動かす",
     "setUpMacMini": "Mac Mini でセットアップする",
     "autoModeCaveat": "⚠ 自動モードでは、これらのエンジンはファイルシステムとシェルへのフルアクセス（サンドボックスなし）で動作します。Claude のバイパスモードと同じです。先に確認させるには、「一般」で自動モードをオフにしてください。実際のモデル呼び出しによるエンドツーエンドの動作確認は、キーかローカル LLM が用意されるまで未実施です。"

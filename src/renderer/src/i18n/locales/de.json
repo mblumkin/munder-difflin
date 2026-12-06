@@ -1244,7 +1244,8 @@
     "keyPlaceholder": "{{label}}-Schlüssel einfügen",
     "localEndpoint": "LOKALER ENDPUNKT · STANDARDMODELL (JE ENGINE)",
     "defaultModelPlaceholder": "Standardmodell (Anbieter/Modell)",
-    "runningOpenModels": "Du nutzt offene Modelle? Schritt-für-Schritt-Anleitungen:",
+    "localSetup": "Ollama starten und ein Modell passend zum Arbeitsspeicher laden. <model-tag> durch dessen Tag ersetzen. In den KI-Engine-Einstellungen Endpunkt und Standardmodell speichern. Für Pi models.json verwenden.",
+    "macSetup": "Ollama und das Büro auf demselben Mac mini starten. Mit dem folgenden Befehl das Modell prüfen und einem Agenten damit eine kurze Anfrage senden. Den Mac während der Arbeit wach halten.",
     "runOnOpenModels": "Munder Difflin mit offenen Modellen betreiben",
     "setUpMacMini": "auf einem Mac Mini einrichten",
     "autoModeCaveat": "⚠ Im Auto-Modus laufen diese Engines mit vollem Zugriff auf Dateisystem + Shell (ohne Sandbox), wie im Bypass-Modus von Claude. Schalte den Auto-Modus aus (Allgemein), damit sie zuerst fragen. Die Live-End-to-End-Prüfung mit echten Modellaufrufen steht noch aus, bis deine Schlüssel / ein lokales LLM vorliegen."

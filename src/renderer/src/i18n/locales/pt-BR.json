@@ -1244,7 +1244,8 @@
     "keyPlaceholder": "cole a chave de {{label}}",
     "localEndpoint": "ENDPOINT LOCAL · MODELO PADRÃO (POR MOTOR)",
     "defaultModelPlaceholder": "modelo padrão (provedor/modelo)",
-    "runningOpenModels": "Usa modelos abertos? Guias passo a passo:",
+    "localSetup": "Inicie o Ollama e baixe um modelo que caiba na memória. Substitua <model-tag> pela etiqueta dele. Salve o endereço e o modelo padrão nas configurações do mecanismo. Para Pi, use models.json.",
+    "macSetup": "Execute o Ollama e o escritório no mesmo Mac mini. Confira o modelo com este comando e envie uma solicitação curta a um agente que o use. Mantenha o Mac ativo durante as tarefas.",
     "runOnOpenModels": "rodar o Munder Difflin com modelos abertos",
     "setUpMacMini": "configurar em um Mac Mini",
     "autoModeCaveat": "⚠ No modo automático, estes motores rodam com acesso total ao sistema de arquivos + shell (sem sandbox), como o modo bypass do Claude. Desative o modo automático (Geral) para que eles perguntem antes. A verificação completa ao vivo com chamadas reais aos modelos depende das suas chaves / de um LLM local."

@@ -256,7 +256,8 @@
       "resetStartOver": "reset & start over",
       "arabicTerminal": "Arabic / RTL text in terminals",
       "arabicTerminalDesc": "Renders terminals with the browser's text engine so Arabic joins and reads right-to-left (xterm has no bidi of its own). Off is the GPU renderer: faster, but RTL-blind. Applies to open terminals and new ones alike.",
-      "arabicTerminalFollowsLanguage": "Following your app language. Switch it here to override that either way — the choice sticks even if you change language again."
+      "arabicTerminalFollowsLanguage": "Following your app language. Switch it here to override that either way — the choice sticks even if you change language again.",
+      "telemetryDesc": "A handful of anonymous events (app opened, agent spawned, feature used) — never prompts, code, paths, or agent output. Full list in TELEMETRY.md."
     },
     "agentsModels": {
       "defaultModel": "Default agent model",
@@ -846,7 +847,12 @@
     "telemetryNote": "live from each agent's OpenTelemetry · token limits per period are set on the orchestrator's Budget and breaker tab",
     "deliveryResumeAria": "Resume automatic delivery for the whole floor",
     "deliveryHoldAria": "Hold automatic delivery for the whole floor",
-    "openIdeAria": "Open the IDE"
+    "openIdeAria": "Open the IDE",
+    "agentLimit": " (agent limit — work tokens, cache reads excluded)",
+    "meterTitle": "CUMULATIVE session usage: {{used}} of {{limit}} tokens{{note}} — not the context window",
+    "setLimit": "set limit",
+    "tokenLimit": "limit {{value}}",
+    "tokenLimitTitle": "Set this agent's token limit (work tokens: input + output + cache writes; cache reads don't count)"
   },
   "addAgent": {
     "title": "ADD AGENT",
@@ -1072,7 +1078,9 @@
       "stayAwakeDescLinux": "Your desktop environment only lets you set this one yourself. Look for a Power Settings panel (e.g. GNOME Settings → Power, or KDE System Settings → Power Management) and disable automatic sleep/suspend while on power. Without a sleep-preventing setting your machine still truly sleeps — work survives and catches up on wake.",
       "openBatteryMac": "open Battery settings",
       "openBatteryWindows": "open Power settings",
-      "setItUp": "set it up"
+      "setItUp": "set it up",
+      "shareStats": "SHARE ANONYMOUS USAGE STATS",
+      "shareStatsDesc": "A handful of anonymous events (app opened, agent spawned, feature used) that help improve Munder Difflin — never prompts, code, file paths, or agent output. Full list in TELEMETRY.md; change anytime in Settings."
     },
     "errPickHome": "Pick a harness home folder first.",
     "errCreateHome": "could not create harness home",
@@ -1245,7 +1253,8 @@
     "keyPlaceholder": "paste {{label}} key",
     "localEndpoint": "LOCAL ENDPOINT · DEFAULT MODEL (PER ENGINE)",
     "defaultModelPlaceholder": "default model (provider/model)",
-    "runningOpenModels": "Running open models? Step-by-step guides:",
+    "localSetup": "Start Ollama and download a model that fits your memory. Replace <model-tag> with its tag. In Settings → AI Engines, set the endpoint and default model for your engine, then save. For Pi, configure the local model in models.json.",
+    "macSetup": "On the Mac mini, run Ollama and the office on the same machine. Check that the downloaded model appears below, then hire an agent with that model and send a short prompt. Keep the Mac awake during jobs.",
     "runOnOpenModels": "run Munder Difflin on open models",
     "setUpMacMini": "set it up on a Mac Mini",
     "autoModeCaveat": "⚠ In auto mode these engines run with full filesystem + shell access (no sandbox) — like Claude's bypass mode. Turn auto mode off (General) to make them ask first. Live end-to-end verification with real model calls is pending your keys / a local LLM."
@@ -1286,7 +1295,18 @@
     "latestDetail": "You're already up to date — nothing to install.",
     "checkAgainBtn": "Check again",
     "idleDetail": "Updates are checked automatically every 6 hours. Check now if you want to be sure.",
-    "checkBtn": "Check for updates"
+    "checkBtn": "Check for updates",
+    "availableDetail": "You're on v{{v}}. Download it now — you'll be asked to restart once it's ready.",
+    "downloadBtn": "Download v{{version}}",
+    "downloadManually": "download manually",
+    "downloadManuallyTitle": "Download the v{{version}} installer and replace the app yourself",
+    "downloadedDetail": "Restart Munder Difflin to finish updating from v{{v}}.",
+    "downloadedHeadline": "v{{version}} is ready to install",
+    "downloadingDetail": "{{percent}}% done. You can keep working; the restart is yours to trigger.",
+    "downloadingHeadline": "Downloading v{{version}}",
+    "manualDetail": "This install can't update itself — download it from the release page.",
+    "manualDetailReason": "This install can't update itself ({{reason}}) — download it from the release page.",
+    "restartBtn": "Restart to update"
   },
   "triggersTab": {
     "intro": "Everything that can start work without you typing.",
@@ -2454,5 +2474,18 @@
   "usageNotice": {
     "telemetryOff": "It was stopped because its token count is switched off. Remove CLAUDE_CODE_ENABLE_TELEMETRY and any OTEL_ settings from the env block of ~/.claude/settings.json and from the command that starts it, then start it again. If your organization manages your Claude Code settings, ask your administrator.",
     "engineNotCounted": "On the free plan this engine cannot start yet, because the app cannot count its tokens. Claude, Codex, Antigravity, Grok, Qwen and Crush work, and Pro or Max unlocks every engine."
+  },
+  "settingsHero": {
+    "whatsNew": "what's new",
+    "whatsNewTitle": "Show the release notes for the update you were last told about",
+    "starOnGitHub": "star on GitHub",
+    "reportProblem": "report a problem",
+    "fullChangelog": "full changelog →"
+  },
+  "mcpDefaults": {
+    "couldNotSave": "could not save",
+    "desc": "These servers are merged into each new agent's session settings. Safe servers are on by default; write/secret servers are off until you consent. Changes take effect on the next agent spawn — running agents are not affected.",
+    "title": "Default MCP servers",
+    "toggleNote": "{{id}}: {{state}}"
   }
 }

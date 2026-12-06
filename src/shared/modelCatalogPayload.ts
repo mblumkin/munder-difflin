@@ -10,8 +10,7 @@
  *     raw.githubusercontent. Editing that one file on GitHub puts a new model in
  *     every installed copy of the app within the TTL, with no release.
  *
- * The remote copy is DATA, never markup — same contract as the Settings hero
- * payload (src/shared/heroPayload.ts), for the same reasons:
+ * The remote copy is data. The parser enforces these constraints:
  *
  *   - every field lands in a React `<option>` as a text node, so it is escaped;
  *   - `id` is spliced into an agent's spawn command line as the `--model` value,
