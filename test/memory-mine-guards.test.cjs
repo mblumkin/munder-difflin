@@ -260,14 +260,31 @@ test('mineNow skips the pass when the registry cannot be parsed, and mines only 
   const errors = [];
   t.mock.method(console, 'error', (msg) => { errors.push(String(msg)); });
 
-  for (const bad of ['{"agents": {"gone": {"archived": tr', 'null', '{"agents": []}']) {
+  const bads = ['{"agents": {"gone": {"archived": tr', 'null', '{}', '{"agents": null}', '{"agents": []}'];
+  for (const bad of bads) {
     fs.writeFileSync(registry, bad);
     await memory.mineNow();
     assert.deepEqual(mined, [], `a registry reading ${JSON.stringify(bad)} must not mine anyone, archived included`);
   }
-  assert.equal(errors.filter((m) => m.includes('mine pass skipped: registry unreadable')).length, 3, 'each skip says why');
+  assert.equal(errors.filter((m) => m.includes('mine pass skipped: registry unreadable')).length, bads.length, 'each skip says why');
+  // A registry path that exists but is not a readable file is unreadable, not missing.
+  fs.rmSync(registry);
+  fs.mkdirSync(registry);
+  await memory.mineNow();
+  assert.deepEqual(mined, [], 'an unreadable registry (EISDIR) must not mine anyone');
+  fs.rmSync(registry, { recursive: true });
 
   fs.writeFileSync(registry, JSON.stringify({ agents: { live: {}, gone: { archived: true } } }));
   await memory.mineNow();
   assert.deepEqual(mined, ['live'], 'control: a readable registry mines the live agent only');
+});
+
+test('mineNow treats only a missing registry (ENOENT) as every folder live', async (t) => {
+  const { memory, home } = managerWithCli(t);
+  fs.mkdirSync(path.join(home, 'hive', 'agents', 'solo'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'hive', 'agents', 'solo', 'memory.md'), 'note');
+  const mined = [];
+  memory.mineAgent = (_stage, id) => { mined.push(id); return Promise.resolve(); };
+  await memory.mineNow();
+  assert.deepEqual(mined, ['solo']);
 });
