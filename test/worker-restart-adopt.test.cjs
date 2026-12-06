@@ -78,7 +78,9 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
     // 0.6.0 merged tick: refusals go through nudgeWorkerNotice; releases tell the temp's asker and card; the spawn
     // queue is idle here (worker-launch covers it).
     nudgeWorkerNotice: (pid, notice) => calls.notices.push([pid, notice]), resolveMaxTempsPerAgent: () => 4,
-    onTempFinished() {}, noteCloneSource() {}, informTempAsker: (...a) => calls.notices.push(a),
+    onTempFinished() {}, noteCloneSource() {},
+    // An adopted worker's asker is god, so the real informTempAsker forwards (subject, body) to informGod.
+    informTempAsker: (_from, ...a) => calls.notices.push(a),
     ORCHESTRATOR_ASKER: 'god', tempQueues: () => [], tempsStartedBy: () => 0, processSpawnRequest: async () => {},
     sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
   };
