@@ -32,7 +32,7 @@ require.cache[electron] = {
 };
 
 const { HiveManager } = loadTs('src/main/hive.ts');
-const { HookServer } = loadTs('src/main/hooks.ts');
+const { HookServer } = loadTs('src/core/hookServer.ts');
 const CONFIG = { notifications: true };
 
 function tmpHome() {

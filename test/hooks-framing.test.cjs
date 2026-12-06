@@ -18,7 +18,7 @@ require.cache[electron] = {
   exports: { Notification: class { static isSupported() { return false; } } }
 };
 
-const { HookServer } = loadTs('src/main/hooks.ts');
+const { HookServer } = loadTs('src/core/hookServer.ts');
 const MAX_HOOK_FRAME_BYTES = 256 * 1024;
 let socketSequence = 0;
 

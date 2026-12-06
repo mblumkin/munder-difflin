@@ -92,6 +92,9 @@ test('recent previous versions are kept, even within the same millisecond', () =
 });
 
 test('roster backups retain the newest 50 after 60 writes and leave foreign files alone', () => {
+  // Upstream's reaper (retention.ts) runs every 25 writes and never touches a backup under a
+  // minute old, so a burst keeps everything; the bound applies once the burst has aged.
+  const { reapRosterBackups } = loadTs('src/main/retention.ts');
   const home = tmpHome();
   const store = storeAt(home);
   const dir = rosterBackupDir(home);
@@ -104,6 +107,7 @@ test('roster backups retain the newest 50 after 60 writes and leave foreign file
   }
   const beforeLast = new Set(backupsIn(home));
   assert.equal(store.write(snapshot([{ id: 'version-59' }])).ok, true);
+  reapRosterBackups(home, Date.now() + 120_000);
 
   const retained = backupsIn(home).filter((name) => /^roster-.*\.json$/.test(name));
   assert.equal(retained.length, 50, 'only 50 roster backups remain');

@@ -1,37 +1,45 @@
+/**
+ * What to do with a NORMAL agent's isolated worktree when its terminal ends.
+ * The rule is shared/worktreeFate.ts; this applies it with real git.
+ *
+ * Its own file, with no Electron import, so test/crash-keeps-work.test.cjs can
+ * run it against a real repository. index.ts is not loadable from a test, and a
+ * rule about deleting somebody's work should not be one that has only been read.
+ */
 import { removeWorktree, worktreeHasUnintegratedWork } from './git';
 import { linkWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
+import { fateWithoutGit, normalAgentWorktreeFate, type TeardownReason } from '../shared/worktreeFate';
 
-/**
- * What happens to a NORMAL agent's isolated worktree when its terminal ends (AEON-3843).
- *
- * Every ending reaches teardownPty: a crash (the PTY's own exit), a circuit-breaker
- * stop, a person's Stop or Restart (pty:kill), a voice kill. Until 0.5.33 each of them
- * ran `git worktree remove --force` here, which deleted whatever the agent had not
- * committed. A looping agent stopped by the breaker is the likeliest of all to be mid
- * edit, and a Restart comes straight back expecting the folder.
- *
- * Commits are safe on the agent/<id> branch, so only a DIRTY tree is kept, and a tree
- * git cannot read counts as dirty: an unknown is not a no. Workers have their own gate
- * (finalizeWorkerWorktree in index.ts) and never come here.
- *
- * No Electron import, so the test drives it against a real repository.
- */
 export interface AgentWorktreeOutcome {
   fate: 'removed' | 'kept' | 'remove-failed';
   detail: string;
+  branch?: string;
+  /** remove-failed only: removeWorktree refused, so the folder stays as it is. */
+  refused?: boolean;
 }
 
-export async function finalizeAgentWorktree(wtPath: string, origCwd: string): Promise<AgentWorktreeOutcome> {
-  // The linked node_modules is ours, not the agent's work, and git lists the link as
-  // untracked: take it out before asking, or every tree with dependencies reads dirty.
+export async function finalizeAgentWorktree(
+  wtPath: string, origCwd: string, baseBranch: string, reason: TeardownReason
+): Promise<AgentWorktreeOutcome> {
+  // No reason removes without asking git (founder's ruling, 29 Sep 2026: a
+  // person's Stop follows Archive's rule), so the only fixed answer is keep.
+  const fixed = fateWithoutGit(reason);
+  // A restart or a revive is about to respawn the agent IN this folder. Touch
+  // nothing: not the dependencies, not git. The agent may already be starting.
+  if (fixed === 'keep') return { fate: 'kept', detail: `kept for the ${reason}` };
+  // The linked node_modules is ours, not the agent's work. Take it out before
+  // asking whether the tree is dirty, or every tree with dependencies is.
   const unlinked = await unlinkWorktreeDeps(origCwd, wtPath);
-  // 'HEAD' as the base: commits ahead do not matter here, only the working tree.
-  const work = await worktreeHasUnintegratedWork(wtPath, 'HEAD');
-  if (work.dirty) {
-    // The next move is usually a Restart into this folder, so it should still run.
+  const work = await worktreeHasUnintegratedWork(wtPath, baseBranch);
+  // `known` used to be passed as a literal true, so the rule's "unknown means
+  // keep" never fired and the code leaned on git.ts defaulting dirty to true.
+  // Now git.ts says whether it could answer, and the rule decides.
+  if (normalAgentWorktreeFate(reason, { dirty: work.dirty, known: work.dirtyKnown }) === 'keep') {
+    // Put the dependencies back: the person's next move is to restart the agent
+    // in this folder, and it should still run.
     if (unlinked.ok && unlinked.removed) await linkWorktreeDeps(origCwd, wtPath);
-    return { fate: 'kept', detail: work.detail };
+    return { fate: 'kept', detail: work.detail, branch: work.branch };
   }
   const r = await removeWorktree(origCwd, wtPath);
-  return r.ok ? { fate: 'removed', detail: work.detail } : { fate: 'remove-failed', detail: r.error ?? 'unknown' };
+  return r.ok ? { fate: 'removed', detail: work.detail, branch: work.branch } : { fate: 'remove-failed', detail: r.error ?? 'unknown', ...(r.refused ? { refused: true } : {}) };
 }

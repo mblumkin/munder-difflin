@@ -38,7 +38,7 @@ require.cache[electron] = {
 };
 
 const { HiveManager } = loadTs('src/main/hive.ts');
-const { HookServer } = loadTs('src/main/hooks.ts');
+const { HookServer } = loadTs('src/core/hookServer.ts');
 const CONFIG = { notifications: true };
 
 const posixOnly = { skip: process.platform === 'win32' ? 'named pipes have no socket file' : seat.unixSocket() };
