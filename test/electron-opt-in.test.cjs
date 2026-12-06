@@ -67,7 +67,8 @@ test('with no Electron binary downloaded, the trap never spawns electron install
 
 test('every test that resolves the Electron binary goes through the opt-in gate', () => {
   const launchers = fs.readdirSync(__dirname)
-    .filter((f) => f.endsWith('.cjs') && f !== path.basename(__filename))
+    // load-ts.cjs reads the electron STUB a test installed (office paths, AEON-3931); it never resolves the binary.
+    .filter((f) => f.endsWith('.cjs') && f !== path.basename(__filename) && f !== 'load-ts.cjs')
     .filter((f) => LAUNCHES_ELECTRON.test(fs.readFileSync(path.join(__dirname, f), 'utf8')));
   assert.deepEqual(launchers.sort(), [...ELECTRON_TESTS].sort(), 'a new Electron-launching test must be gated and listed here');
   for (const f of launchers) assert.match(fs.readFileSync(path.join(__dirname, f), 'utf8'), /require\('\.\/electron-gate\.cjs'\)/, f);

@@ -42,8 +42,13 @@ test('a missing engine with an installer installs on first run and does not bloc
 });
 
 test('the repro: grok, antigravity and qwen are offered by the wizard but cannot install', () => {
-  const s = statusesFor([]);
+  // 0.6.0 ships an installer for all three, so they install on first run; the not installable path is driven with
+  // their install commands taken away, which is the state the original repro had.
   const offered = AGENT_PROVIDER_PRESETS.filter((p) => canReceiveInbox(p.id)).map((p) => p.id);
+  for (const id of ['grok', 'antigravity', 'qwen']) {
+    assert.equal(classifyEngineAvailability(statusesFor([]), id).state, 'installs-on-first-run', id);
+  }
+  const s = statusesFor([]).map((st) => ({ ...st, installCommand: undefined }));
   for (const id of ['grok', 'antigravity', 'qwen']) {
     assert.ok(offered.includes(id), `${id} is on the picker`);
     const a = classifyEngineAvailability(s, id);

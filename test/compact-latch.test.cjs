@@ -75,10 +75,12 @@ const hive = fs.readFileSync(
 );
 
 test('(a) fire() refuses an undeliverable agent BEFORE it enqueues', () => {
-  assert.match(hive, /if \(!canDeliverToAgent\(a\.status, ptyQuietMs\(a\.ptyId, now\), QUIESCE_IDLE_MS\)\) continue;/);
-  // the gate must sit ahead of the enqueue, not after it
-  const gate = hive.indexOf("Gate #109-2");
-  const enqueue = hive.indexOf('enqueueMessage', gate);
+  // 0.6.0 moved the #109-2 gate into decideContextTrigger (shared/contextTriggerDecide.ts); useHive enqueues
+  // only the sends it returns.
+  const decide = fs.readFileSync(path.join(__dirname, '..', 'src/shared/contextTriggerDecide.ts'), 'utf8');
+  assert.match(decide, /if \(!canDeliverToAgent\(a\.status, input\.quietMs\(a\.ptyId\), input\.quiesceMs, input\.questionOpen\(a\.id\)\)\) continue;/);
+  const gate = hive.indexOf('const sends = decideContextTrigger(');
+  const enqueue = hive.indexOf('enqueueMessage(s.agentId', gate);
   assert.ok(gate > 0, 'the compaction-trigger gate is still there');
   assert.ok(enqueue > gate, 'the gate runs before the enqueue it protects');
 });
