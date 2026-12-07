@@ -1,5 +1,6 @@
 import { officePaths } from '../core/paths';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { DamagedFiles, type DamagedFile } from './damagedFile';
@@ -1287,6 +1288,20 @@ export function ensureHarnessHome(path: string): { ok: boolean; error?: string }
   }
 }
 
+function writeClaudeConfig(path: string, value: Record<string, unknown>): void {
+  const existing = existsSync(path);
+  const target = existing ? realpathSync(path) : path;
+  const mode = existing ? statSync(target).mode & 0o777 : 0o600;
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 });
+    chmodSync(tmp, mode);
+    renameSync(tmp, target);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 function ensureClaudeGlobalPermissions(home: string): void {
   const dir = join(home, '.claude');
   const p = join(dir, 'settings.json');
@@ -1301,7 +1316,7 @@ function ensureClaudeGlobalPermissions(home: string): void {
       s.skipDangerousModePermissionPrompt = true;
       s.skipAutoPermissionPrompt = true;
       mkdirSync(dir, { recursive: true });
-      writeFileSync(p, JSON.stringify(s, null, 2), 'utf8');
+      writeClaudeConfig(p, s);
     }
   } catch (error) {
     console.warn(`[config] Could not safely update Claude config at ${p}: ${faultKind(error)}`);
@@ -1336,7 +1351,7 @@ function ensureClaudeProjectTrust(home: string, cwd: string): void {
     if (keys.some((k) => c.projects?.[k]?.hasTrustDialogAccepted !== true)) {
       c.projects = c.projects ?? {};
       for (const k of keys) c.projects[k] = { ...(c.projects[k] ?? {}), hasTrustDialogAccepted: true };
-      writeFileSync(p, JSON.stringify(c, null, 2), 'utf8');
+      writeClaudeConfig(p, c);
     }
   } catch (error) {
     console.warn(`[config] Could not safely update Claude config at ${p}: ${faultKind(error)}`);

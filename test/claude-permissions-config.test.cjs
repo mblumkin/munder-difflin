@@ -181,3 +181,21 @@ test('repairs a config trusted only under the raw path spelling', () => {
   assert.equal(projects[cwd.replace(/\\/g, '/')]?.hasTrustDialogAccepted, true);
   assert.equal(projects[cwd]?.hasTrustDialogAccepted, true);
 });
+
+test('an interrupted setup write preserves both original files', (t) => {
+  const original = '{"custom":"keep"}\n';
+  writeSettings(original);
+  fs.writeFileSync(projectConfigPath, original);
+  const write = fs.writeFileSync;
+  let attempts = 0;
+  t.mock.method(fs, 'writeFileSync', (file, text, options) => {
+    attempts++;
+    write(file, text.slice(0, 3), options);
+    throw new Error('simulated partial write');
+  });
+  ensureClaudePermissionsAccepted(cwd);
+  assert.equal(attempts, 2);
+  for (const file of [settingsPath, projectConfigPath]) {
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+  }
+});
