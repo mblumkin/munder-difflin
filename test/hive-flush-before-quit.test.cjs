@@ -101,17 +101,23 @@ process.exit(r.status ?? 1);
   return script;
 }
 
+async function waitForHeartbeat(heartbeatFile) {
+  const deadline = Date.now() + 30_000;
+  while (!fs.existsSync(heartbeatFile)) {
+    assert.ok(Date.now() < deadline, 'the child never wrote its first heartbeat');
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+
 test('flushGitBeforeQuit waits for a commit that settles well within the bound', async (t) => {
   const home = makeTempDir(path.join(os.tmpdir(), 'md-flush-quit-fast-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
   const hive = new HiveManager(() => home);
-  const logPath = path.join(home, 'log.txt');
-  fs.writeFileSync(logPath, '');
-  process.env.FAKE_GIT_LOG = logPath;
-  hive.gitBin = writeHeartbeatGit(home);
-
-  hive.ensureHive(); // real init commit, real (fast, non-heartbeat) git — settles quickly
+  // Exercise the real commit. Keep the shutdown deadline frozen while git runs,
+  // so it is the queue settling that wins this branch on any host.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  hive.ensureHive();
   await hive.flushGitBeforeQuit(2000);
 
   const root = path.join(home, 'hive');
@@ -140,20 +146,10 @@ test('when the deadline wins: the killed child stops running, and no queued succ
   hive.enqueueGit(() => hive.git(['commit', '-q', '-m', 'first'], home).then(() => {}));
   hive.enqueueGit(() => { secondRan = true; return hive.git(['commit', '-q', '-m', 'second'], home).then(() => {}); });
 
-  // Let the queue actually start the first (slow) job before capturing its
-  // pid — enqueueGit chains onto a promise, so the spawn happens a
-  // microtask after this function returns, not synchronously within it.
-  await new Promise((r) => setImmediate(r));
+  await waitForHeartbeat(heartbeatFile);
   const killedPid = hive.currentGitPid;
-  assert.ok(killedPid, 'the slow commit must have actually started (and be trackable) before shutdown begins');
-
-  // 600ms, not something shorter: a real node child needs time to cold-boot
-  // and write its FIRST heartbeat before the bound fires — too short a bound
-  // here isn't "more aggressive", it's a race against Node's own startup
-  // variance under load (the exact lesson hive-git-timeout.test.cjs already
-  // hit and calibrated around). 600ms is still far short of the 3000ms delay,
-  // so the deadline still definitely wins.
-  await hive.flushGitBeforeQuit(600);
+  assert.ok(killedPid, 'the running commit must be trackable');
+  await hive.flushGitBeforeQuit(1);
 
   // 1) The killed child must actually stop doing work. A single reading
   //    right after the kill is NOT proof either way — the heartbeat interval
@@ -213,10 +209,13 @@ test('round 4: killing an EARLY phase inside a real doCommit() must not let it s
   spawnSync('git', ['init', '-q'], { cwd: path.join(home, 'hive') });
   hive.commit('should never land — add is about to hang past the deadline');
 
-  await new Promise((r) => setImmediate(r)); // let the queue actually start `add`
-  assert.ok(hive.currentGitPid, 'the add phase must have actually started');
-
-  await hive.flushGitBeforeQuit(600); // same calibration as the round-3 test (bumped 300->600ms after a repeated-run stress test still occasionally raced Node's cold boot), see its own comment
+  // An assigned PID can still be one of the pre-add ls-files probes.
+  // The first heartbeat means add has started and installed its signal handler.
+  await waitForHeartbeat(heartbeatFile);
+  await hive.flushGitBeforeQuit(1);
+  // Observe every phase the admitted commit actually launched, including a
+  // late successor on a broken implementation.
+  await hive.flushGit();
 
   // The add phase's heartbeat must stop and stay stopped (same proof as the
   // round-3 test — see its comment for why a single reading isn't enough).
@@ -269,35 +268,11 @@ test('round 5: a slow maintenance gc is killed by shutdown exactly like any othe
   // schedules the gc, which starts hanging via the heartbeat script.
   hive.ensureHive();
 
-  // AEON-1584: this poll already looked like a wait-for-start and was really a 500ms budget
-  // (50 iterations x 10ms) racing the spawn. Under a busy floor the gc had simply not been
-  // spawned yet when the budget ran out, so the test reported "the maintenance gc must have
-  // actually started" — an assertion about the PRODUCT — for what was actually the harness
-  // running out of patience. Measured 1/6 on an untouched fork main under 10 CPU spinners,
-  // ~2/3 on a busy floor.
-  //
-  // The fix is not a bigger number: widening 500ms to 5000ms would still be a calibration, and
-  // the next busier machine reopens it. What changed is what the bound MEANS. Below, the wait
-  // ends the moment the event is observed, and its ceiling exists only to turn a genuine
-  // never-starts into a reported failure instead of a hang. It is deliberately far outside any
-  // plausible scheduling delay, so crossing it is evidence of a real defect rather than a
-  // slow machine — and the message reports the elapsed time, so a near-miss is visible rather
-  // than being rounded off to a flat "did not start".
-  const GC_START_CEILING_MS = 30_000; // liveness bound, NOT a calibration — see above
-  const waitedFrom = Date.now();
-  let sawStart = false;
-  while (!sawStart && Date.now() - waitedFrom < GC_START_CEILING_MS) {
-    if (fs.readFileSync(logPath, 'utf8').includes('gc')) sawStart = true;
-    else await new Promise((r) => setTimeout(r, 10));
-  }
-  const waitedMs = Date.now() - waitedFrom;
-  assert.ok(sawStart,
-    `the maintenance gc must have actually started — nothing appeared in the phase log after ${waitedMs}ms ` +
-    `(ceiling ${GC_START_CEILING_MS}ms). At this bound the gc genuinely never spawned; this is not a slow machine.`);
+  await waitForHeartbeat(heartbeatFile);
   const killedPid = hive.currentGitPid;
   assert.ok(killedPid, 'the running gc must be trackable via currentGitPid — the whole point of routing it through git()');
 
-  await hive.flushGitBeforeQuit(600); // same calibration as the tests above
+  await hive.flushGitBeforeQuit(1);
 
   const readTs = () => Number(fs.readFileSync(heartbeatFile, 'utf8'));
   const tsAtKill = readTs();
@@ -348,7 +323,7 @@ test('round 6: the flushed (fast) path must also gate — a commit queued right 
   // commit() the instant after flushGitBeforeQuit returned, exactly the gap
   // the no-agents Cmd-Q path leaves open.
   hive.commit('late write after quit gate');
-  await new Promise((r) => setTimeout(r, 150)); // well past any real spawn's start line
+  await hive.flushGit(); // any admitted late commit has finished
 
   const startCountAfter = (fs.readFileSync(logPath, 'utf8').match(/^start /gm) || []).length;
   assert.equal(startCountAfter, startCountBefore,
