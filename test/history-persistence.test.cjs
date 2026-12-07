@@ -21,7 +21,9 @@ for (const [name, append, input] of ledgers) {
       const dir = temp(path.join(os.tmpdir(), 'md-history-'));
       setOfficePaths({ userData: () => dir });
       const file = path.join(dir, name);
-      append(input);
+      const warn = t.mock.method(console, 'warn', () => {});
+      append({ ...input, id: 'first' });
+      assert.equal(warn.mock.callCount(), 0, 'missing ledgers start silently');
       if (fault === 'malformed file') fs.writeFileSync(file, 'incomplete document');
       const previous = fs.readFileSync(file, 'utf8');
       const fail = () => { throw Object.assign(new Error('injected I/O failure'), { code: 'EIO' }); };
@@ -37,10 +39,51 @@ for (const [name, append, input] of ledgers) {
         });
         t.mock.method(fs, 'renameSync', fail);
       }
-      append(input);
+      append({ ...input, id: 'second' });
+      const warnings = warn.mock.calls.map(call => call.arguments.join(' '));
       t.mock.restoreAll();
-      assert.equal(fs.readFileSync(file, 'utf8'), previous);
-      assert.deepEqual(fs.readdirSync(dir), [name]);
+      if (fault === 'read') {
+        assert.deepEqual(fs.readdirSync(dir), [name]);
+        assert.equal(fs.readFileSync(file, 'utf8'), previous);
+        assert.equal(warnings.length, 1);
+        assert.ok(warnings[0].includes(file));
+        append({ ...input, id: 'third' });
+        const text = fs.readFileSync(file, 'utf8').trim();
+        const rows = name.endsWith('.jsonl') ? text.split('\n').map(line => JSON.parse(line)) : JSON.parse(text);
+        assert.deepEqual(rows.map(row => row.id), ['third', 'first']);
+        return;
+      }
+      if (fault === 'write') {
+        assert.equal(fs.readFileSync(file, 'utf8'), previous);
+        assert.deepEqual(fs.readdirSync(dir), [name]);
+        return;
+      }
+      const archived = fs.readdirSync(dir).filter(entry => entry.startsWith(name + '.unreadable-'));
+      assert.equal(archived.length, 1);
+      const backup = path.join(dir, archived[0]);
+      assert.equal(fs.readFileSync(backup, 'utf8'), previous);
+      assert.equal(warnings.length, 1);
+      assert.ok(warnings[0].includes(file) && warnings[0].includes(backup));
+      const firstFresh = fs.readFileSync(file, 'utf8');
+      assert.equal((name.endsWith('.jsonl') ? JSON.parse(firstFresh) : JSON.parse(firstFresh)[0]).id, 'second');
+      append({ ...input, id: 'third' });
+      assert.equal(fs.readdirSync(dir).length, 2);
+      assert.match(fs.readFileSync(file, 'utf8'), /third/);
     });
   }
 }
+
+test('a refused quarantine leaves the original in place and skips the append', t => {
+  const [name, append, input] = ledgers[0];
+  const dir = temp(path.join(os.tmpdir(), 'md-history-'));
+  setOfficePaths({ userData: () => dir });
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, 'broken ledger');
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('cannot rename'); });
+  const warn = t.mock.method(console, 'warn', () => {});
+  append(input);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.ok(warn.mock.calls[0].arguments.join(' ').includes(file));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'broken ledger');
+  assert.deepEqual(fs.readdirSync(dir), [name]);
+});
