@@ -165,6 +165,7 @@ export class SlackSocketClient {
   private backoffMs = BACKOFF_MIN_MS;
   private reconnectTimer: unknown = null;
   private nextReconnectAt?: number;
+  private starting?: symbol;
   private connecting = false;
   /** Bumps on every connect, so a stale socket's close never reconnects over a live one. */
   private generation = 0;
@@ -216,10 +217,21 @@ export class SlackSocketClient {
   /** auth.test with the bot token, the poller when a sweep is wanted, then
    *  the first socket. Fails closed on a bad token. */
   async start(): Promise<{ ok: boolean; error?: string; team?: string; botName?: string }> {
-    if (this.running) return { ok: false, error: 'already running' };
+    if (this.running || this.starting) return { ok: false, error: 'already running' };
+    const token = Symbol();
+    this.starting = token;
+    try {
+      return await this.startOnce(token);
+    } finally {
+      if (this.starting === token) this.starting = undefined;
+    }
+  }
+
+  private async startOnce(token: symbol): Promise<{ ok: boolean; error?: string; team?: string; botName?: string }> {
     if (!this.opts.appToken) return { ok: false, error: 'missing app token' };
     if (!this.opts.botToken) return { ok: false, error: 'missing bot token' };
     const who = await slackAuthTest(this.opts.botToken, this.api);
+    if (token !== this.starting) return { ok: false, error: 'superseded' };
     if (!who.ok) { this.lastError = who.error; return { ok: false, error: who.error }; }
     this.team = who.team;
     this.botName = who.botName;
@@ -228,6 +240,7 @@ export class SlackSocketClient {
       // A sweep that cannot start (say, no channel named and no scope to list
       // them) must not take the socket down with it: the socket still hears.
       const p = await this.poller.start();
+      if (token !== this.starting) return { ok: false, error: 'superseded' };
       this.catchupError = p.ok ? undefined : (p.error ?? 'unknown');
       if (!p.ok) this.log(`socket: catch up check off (${this.catchupError})`);
     }
@@ -235,6 +248,7 @@ export class SlackSocketClient {
     this.lastError = undefined;
     this.backoffMs = BACKOFF_MIN_MS;
     const opened = await this.connect();
+    if (token !== this.starting) return { ok: false, error: 'superseded' };
     if (!opened.ok) {
       // A failed first open is not fatal: the backoff loop keeps trying, the
       // status line says why. The person sees "Reconnecting" rather than a dead
@@ -253,6 +267,8 @@ export class SlackSocketClient {
     this.closeSocket(this.retiring); this.retiring = null;
     this.closeSocket(this.ws); this.ws = null;
     this.connected = false;
+    this.starting = undefined;
+    this.connecting = false;
     this.poller?.stop();
   }
 
@@ -263,6 +279,7 @@ export class SlackSocketClient {
     if (!this.running) return;
     this.clearReconnect();
     this.backoffMs = BACKOFF_MIN_MS;
+    this.connecting = false;
     this.generation += 1;
     this.closeSocket(this.retiring); this.retiring = null;
     this.closeSocket(this.ws); this.ws = null;
@@ -338,7 +355,7 @@ export class SlackSocketClient {
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     } finally {
-      this.connecting = false;
+      if (gen === this.generation) this.connecting = false;
     }
   }
 
