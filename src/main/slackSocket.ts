@@ -147,6 +147,10 @@ export class SlackSocketClient {
   /** Without a poller the client keeps the webhook's in memory sets. */
   private readonly ownActivated: ActivatedThreads = new trigger.ActivatedThreads();
   private readonly ownSeen: SeenEvents = new trigger.SeenEvents();
+  private readonly pendingEvents = new Map<string, Promise<void>>();
+  private readonly channelTails = new Map<string, Promise<void>>();
+  private readonly awaitingCatchup = new Map<string, Set<string>>();
+  private deliveryGeneration = 0;
   private ws: WsLike | null = null;
   /** The old socket during a refresh: closed once the new one says hello. */
   private retiring: WsLike | null = null;
@@ -191,6 +195,11 @@ export class SlackSocketClient {
         botToken: opts.botToken, intervalMs: Math.min(opts.catchupMs, PROVING_CADENCE_MS), stateFile: opts.stateFile,
         onMessage: (m) => { this.noteSwept(m); return opts.onMessage(m); },
         api: this.api, log: this.log, now: this.now, timers: opts.timers,
+        pendingLive: key => this.pendingEvents.get(key),
+        onConsumed: (channel, key) => {
+          const waiting = this.awaitingCatchup.get(channel);
+          if (waiting?.delete(key) && !waiting.size) this.awaitingCatchup.delete(channel);
+        },
         channelIds: this.channels, dms: true
       });
   }
@@ -237,6 +246,7 @@ export class SlackSocketClient {
 
   /** Close everything; no reconnect after this. */
   stop(): void {
+    this.deliveryGeneration++;
     this.running = false;
     this.clearReconnect();
     this.generation += 1;
@@ -430,14 +440,44 @@ export class SlackSocketClient {
     const thread_ts = (typeof ev.thread_ts === 'string' && ev.thread_ts) || ts;
     if (!(text || files.length > 0) || !channel || !ts) return;
     const key = trigger.dedupKey(ev);
-    if (key && this.seen.seen(key)) return;
+    if (this.awaitingCatchup.get(channel)?.has(key) || this.pendingEvents.has(key) || this.seen.seen(key)) return;
     const mentioned = core.mentionsBot(ev, this.botUserId) || fired.place === 'dm';
-    // The poller's seen set is the one above when a poller exists, so this only
-    // moves the cursor and the thread's last reply past what the socket brought.
-    this.poller?.noteDelivered({ channel, ts, thread_ts, mentioned });
     const msg = withSlackContext({ text, channel, ts, thread_ts }, ev, fired);
     if (files.length > 0) msg._rawFiles = files;
-    try { void this.opts.onMessage(msg); } catch { /* best effort, like the webhook */ }
+    // Envelopes are already acknowledged. Keep their order within a channel
+    // while retrying here, even when the catch-up poller is disabled.
+    const generation = this.deliveryGeneration;
+    const previous = this.channelTails.get(channel) ?? Promise.resolve();
+    const delivery = previous.then(async () => {
+      for (const [index, delay] of [0, 500, 2000].entries()) {
+        if (delay && generation === this.deliveryGeneration) await new Promise<void>(resolve => this.timers.setTimeout(resolve, delay));
+        if (generation !== this.deliveryGeneration) { this.seen.forget(key); return; }
+        try {
+          await this.opts.onMessage(msg);
+        } catch (error) {
+          if (index === 2) {
+            if (this.poller && !this.catchupError) {
+              this.poller.noteDelivered({ channel, ts, thread_ts, mentioned }, false);
+              this.seen.forget(key);
+              const waiting = this.awaitingCatchup.get(channel) ?? new Set<string>();
+              waiting.add(key);
+              this.awaitingCatchup.set(channel, waiting);
+            }
+            this.log(`socket: stopped live delivery of ${key} after 3 failed handoffs (${error instanceof Error ? error.message : String(error)})`);
+          }
+          continue;
+        }
+        if (generation === this.deliveryGeneration) {
+          this.poller?.noteDelivered({ channel, ts, thread_ts, mentioned }, !this.awaitingCatchup.has(channel));
+        }
+        return;
+      }
+    }).finally(() => {
+      this.pendingEvents.delete(key);
+      if (this.channelTails.get(channel) === delivery) this.channelTails.delete(channel);
+    });
+    this.pendingEvents.set(key, delivery);
+    this.channelTails.set(channel, delivery);
   }
 
   private scheduleReconnect(why: string): void {
