@@ -96,6 +96,8 @@ interface PtySession {
    *  the data hook all still move on every chunk. */
   pending: string;
   flushTimer: NodeJS.Timeout | null;
+  resizeRevision: number;
+  redraw?: Promise<{ ok: boolean; error?: string }>;
 }
 
 export interface SpawnOptions {
@@ -932,6 +934,7 @@ export class PtyManager {
         tail: '',
         owner,
         pending: '',
+        resizeRevision: 0,
         flushTimer: null
       };
       this.sessions.set(opts.id, session);
@@ -1040,6 +1043,7 @@ export class PtyManager {
     if (!s) return { ok: true, pending: true };
     try {
       s.proc.resize(c, r);
+      s.resizeRevision++;
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -1065,6 +1069,12 @@ export class PtyManager {
   async redraw(id: string): Promise<{ ok: boolean; error?: string }> {
     const s = this.sessions.get(id);
     if (!s) return { ok: false, error: `no pty: ${id}` };
+    s.redraw ??= this.redrawSession(id, s).finally(() => { delete s.redraw; });
+    return s.redraw;
+  }
+
+  private async redrawSession(id: string, s: PtySession): Promise<{ ok: boolean; error?: string }> {
+    const revision = s.resizeRevision;
     try {
       const { cols, rows } = s.proc;
       const step = rows > 1 ? rows - 1 : rows + 1;
@@ -1080,7 +1090,7 @@ export class PtyManager {
       // The view never asked again, because its own grid had not changed. So
       // a grid that is no longer the one this redraw set is left alone: it is
       // newer, and it is the pane's.
-      if (s.proc.cols !== cols || s.proc.rows !== step) return { ok: true };
+      if (s.resizeRevision !== revision || s.proc.cols !== cols || s.proc.rows !== step) return { ok: true };
       s.proc.resize(cols, rows);
       return { ok: true };
     } catch (e) {
