@@ -695,16 +695,6 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
         ...(resumeNotFound ? { resumeNotFound: true } : {})
       };
     }
-    // Remember which agent owns this PTY so closing the tab can archive it. A
-    // live terminal means active — ensureAgent above already cleared `archived`.
-    if (opts.hive?.id) {
-      ptyToAgent.set(opts.id, opts.hive.id);
-      // 0.5.6: a session starts now, on no work yet (shared/switchClear.ts).
-      d.noteSpawn?.(opts.hive.id);
-      // Worker inbox-wake watchdog (#151): boot grace starts at spawn so the
-      // initial orientation prompt is never mistaken for an idle agent.
-      workerWake.noteSpawn(opts.id);
-    }
     // Pre-accept Claude Code's bypass-mode warning + folder-trust dialog so the
     // agent (spawned with --permission-mode bypassPermissions) doesn't stall on an
     // interactive prompt it can't answer and exit code 1. Best-effort, never blocks.
@@ -811,6 +801,11 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
     // later restart is granted fresh too.
     if (opts.hive) opts.env = { ...(opts.env ?? {}), ...brokerGrants.grant(opts.id, opts.env?.AGENT_DIR) };
     const res = ptyManager.spawn(ptyCwd ? { ...opts, cwd: ptyCwd } : opts, owner);
+    if (res.ok && opts.hive?.id) {
+      ptyToAgent.set(opts.id, opts.hive.id);
+      d.noteSpawn?.(opts.hive.id);
+      workerWake.noteSpawn(opts.id);
+    }
     // AEON-1784: a resumed transcript may still hold a closing-time STOP whose
     // RESUME was queued in an earlier process, or never addressed to this agent.
     if (res.ok && didResume && opts.hive?.id) {
@@ -848,6 +843,18 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
     return { ...res, cwd: opts.cwd, ...(worktreePath ? { worktreePath } : {}), ...(resumeNotFound ? { resumeNotFound: true } : {}), ...(didResume ? { resumed: true } : {}), ...(seedPrompt ? { seedPrompt } : {}) };
   }
 
-  return spawnAgentCore;
+  const starting = new Set<string>();
+  return async (opts, owner) => {
+    const id = opts.id;
+    if (starting.has(id) || ptyManager.info(id)) {
+      return { ok: false, error: `pty already exists or is starting for id ${id}` };
+    }
+    starting.add(id);
+    try {
+      return await spawnAgentCore(opts, owner);
+    } finally {
+      starting.delete(id);
+    }
+  };
 }
 
