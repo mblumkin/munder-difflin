@@ -233,6 +233,8 @@ const CHILD_TOOL_MS = 2 * 60 * 60_000;
 interface ChildActivity {
   expiresAt: number;
   pendingTools: number;
+  pendingInputs?: number;
+  provisional?: boolean;
 }
 
 function refreshChild(activity: ChildActivity, event: string, now: number): void {
@@ -248,6 +250,8 @@ interface Counts {
   anonymous: ChildActivity;
   children: Map<string, ChildActivity>;
   stoppedBeforeResult: Set<string>;
+  nativeChildIds: Set<string>;
+  stoppedInputs: Map<string, number>;
   /** Background launches with a PreToolUse but no tool result yet. */
   pendingBackground: number;
   /** Largest number of confirmed children that could still be running. */
@@ -302,7 +306,10 @@ export class BackgroundWork {
       const parent = this.owner.get(h.sessionId);
       const counts = parent ? this.counts.get(parent)?.get(h.sessionId) : undefined;
       const child = counts?.children.get(h.agentId);
-      if (child) refreshChild(child, h.event, this.now());
+      if (child) {
+        child.provisional = false;
+        refreshChild(child, h.event, this.now());
+      }
       else if (counts && (counts.calls || counts.running)) refreshChild(counts.anonymous, h.event, this.now());
       return;
     }
@@ -327,7 +334,7 @@ export class BackgroundWork {
     if (!c) {
       // A stream may omit its session id until after the first launch.
       c = sessions.get('') ?? {
-        anonymous: { pendingTools: 0, expiresAt: 0 }, children: new Map(), stoppedBeforeResult: new Set(), calls: 0, awaiting: 0,
+        anonymous: { pendingTools: 0, expiresAt: 0 }, children: new Map(), nativeChildIds: new Set(), stoppedInputs: new Map(), stoppedBeforeResult: new Set(), calls: 0, awaiting: 0,
         running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false
       };
       sessions.delete('');
@@ -339,7 +346,14 @@ export class BackgroundWork {
     }
     if (stop) {
       if (h.agentId && h.agentId !== agentId) {
-        if (c.children.delete(h.agentId)) return;
+        const child = c.children.get(h.agentId);
+        if (child) {
+          if (child.pendingInputs) {
+            c.stoppedInputs.set(h.agentId, (c.stoppedInputs.get(h.agentId) ?? 0) + child.pendingInputs);
+          }
+          c.children.delete(h.agentId);
+          return;
+        }
         if (c.pendingBackground) c.stoppedBeforeResult.add(h.agentId);
       }
       if (c.awaiting > 0) c.awaiting -= 1;
@@ -361,6 +375,7 @@ export class BackgroundWork {
         c.running = 0;
       }
       if (childStart && h.agentId) {
+        c.nativeChildIds.add(h.agentId);
         c.children.set(h.agentId, { pendingTools: 0, expiresAt: this.now() + CHILD_IDLE_MS });
       } else {
         c.running += 1;
@@ -368,7 +383,47 @@ export class BackgroundWork {
       }
       return;
     }
+    // Codex sends one native start per child, but a parent can give an idle
+    // child another turn. Keep a reservation until the send succeeds or ends.
+    if (h.tool === 'multi_agent_v1send_input' || h.tool === 'send_input' || h.tool === 'SendInput') {
+      const input = h.toolInput as { target?: unknown; id?: unknown } | undefined;
+      const target = input?.target ?? input?.id;
+      if (typeof target !== 'string' || !c.nativeChildIds.has(target)) return;
+      const stopped = c.stoppedInputs.get(target);
+      if (stopped && (h.event === 'PostToolUse' || h.event === 'PostToolUseFailure')) {
+        if (stopped === 1) c.stoppedInputs.delete(target);
+        else c.stoppedInputs.set(target, stopped - 1);
+        return;
+      }
+      const child = c.children.get(target);
+      const now = this.now();
+      if (h.event === 'PreToolUse') {
+        if (!child || child.expiresAt <= now) {
+          c.children.set(target, { pendingTools: 0, expiresAt: now + CHILD_TOOL_MS, pendingInputs: 1, provisional: true });
+        } else {
+          child.pendingInputs = (child.pendingInputs ?? 0) + 1;
+        }
+      } else if (h.event === 'PostToolUse') {
+        if (child) {
+          child.pendingInputs = Math.max(0, (child.pendingInputs ?? 0) - 1);
+          child.provisional = false;
+          child.expiresAt = now + (child.pendingTools ? CHILD_TOOL_MS : CHILD_IDLE_MS);
+        } else {
+          // The success still identifies the turn if its pre-hook was lost.
+          c.children.set(target, { pendingTools: 0, expiresAt: now + CHILD_IDLE_MS });
+        }
+      } else if (h.event === 'PostToolUseFailure' && child?.pendingInputs) {
+        child.pendingInputs--;
+        if (!child.pendingInputs && child.provisional) c.children.delete(target);
+      }
+      return;
+    }
     if (h.event === 'Stop') {
+      c.stoppedInputs.clear();
+      for (const [id, child] of c.children) {
+        if (child.provisional) c.children.delete(id);
+        else child.pendingInputs = 0;
+      }
       c.calls = 0;
       c.awaiting = 0;
       // Every launching tool call has returned. Drop reservations whose
