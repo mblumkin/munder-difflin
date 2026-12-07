@@ -48,3 +48,16 @@ test('archiving the current session during pruning preserves the registered fall
 test('registry records predating optional session fields are valid', () => {
   assert.deepEqual(registryKeep('{"agents":{"worker":{}}}'), { agentIds: ['worker'], chains: [] });
 });
+
+test('a broken keep list reports the first error once across both stores and preserves files', async t => {
+  const { file, run } = fixture(t);
+  const archived = file('old', 'archived_sessions');
+  fs.writeFileSync(archived, 'old');
+  fs.utimesSync(archived, 1, 1);
+  const result = await run(() => ({ sessionHistory: 7 }));
+  assert.deepEqual(result, {
+    files: 0, bytes: 0, dirs: 0, refused: ['keep list unreadable: invalid sessionHistory for worker']
+  });
+  assert.equal(fs.readFileSync(archived, 'utf8'), 'old');
+  assert.equal(fs.readFileSync(file('unregistered'), 'utf8'), 'unregistered');
+});
