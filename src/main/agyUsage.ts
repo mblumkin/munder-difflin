@@ -157,6 +157,8 @@ export interface AgyUsageSchedulerDeps {
  *  CodexUsageScheduler's epoch, for the same #571 reason). No electron import. */
 export class AgyUsageScheduler {
   private readonly pending = new Map<string, { timer: ReturnType<typeof setTimeout>; revision: number }>();
+  private readonly reading = new Set<string>();
+  private readonly trailing = new Map<string, { sessionId: string; model: string }>();
   private readonly epochs = new Map<string, number>();
   private readonly reader: Pick<AgyUsageReader, 'read' | 'forget'>;
 
@@ -166,22 +168,42 @@ export class AgyUsageScheduler {
 
   schedule(agentId: string, sessionId: string, model: string): void {
     if (!agentId || !CONVERSATION_RE.test(sessionId)) return;
+    this.trailing.delete(agentId);
     const previous = this.pending.get(agentId);
     if (previous) clearTimeout(previous.timer);
     const revision = (previous?.revision ?? 0) + 1;
     const timer = setTimeout(() => {
-      void (async () => {
-        if (this.pending.get(agentId)?.revision !== revision) return;
-        this.pending.delete(agentId);
-        const epoch = this.epochOf(agentId);
-        if (!this.deps.isAgy(agentId)) return;
-        const usage = await this.reader.read(agentId, sessionId);
-        // Forgotten while the read was in flight: this is the dead run's total.
-        if (!usage || this.epochOf(agentId) !== epoch) return;
-        this.deps.ingest({ agentId, sessionId, model, usd: 0, ...usage });
-      })().catch(() => { /* usage telemetry must never affect hook handling */ });
+      if (this.pending.get(agentId)?.revision !== revision) return;
+      this.pending.delete(agentId);
+      this.trailing.set(agentId, { sessionId, model });
+      void this.drain(agentId);
     }, this.deps.delayMs ?? 2_000);
     this.pending.set(agentId, { timer, revision });
+  }
+
+  private async drain(agentId: string): Promise<void> {
+    if (this.reading.has(agentId)) return;
+    this.reading.add(agentId);
+    try {
+      let request;
+      while ((request = this.trailing.get(agentId))) {
+        this.trailing.delete(agentId);
+        const epoch = this.epochOf(agentId);
+        try {
+          if (!this.deps.isAgy(agentId)) continue;
+          const { sessionId, model } = request;
+          const usage = await this.reader.read(agentId, sessionId);
+          if (this.epochOf(agentId) !== epoch) {
+            // The forgotten read may just have repopulated the reader's cursor.
+            this.reader.forget(agentId);
+          } else if (usage) {
+            this.deps.ingest({ agentId, sessionId, model, usd: 0, ...usage });
+          }
+        } catch { /* A failed read must not suppress the next queued refresh. */ }
+      }
+    } finally {
+      this.reading.delete(agentId);
+    }
   }
 
   /** The agent's PTY is torn down: cancel a pending read, invalidate one in flight, start the next run's count afresh. */
@@ -189,6 +211,7 @@ export class AgyUsageScheduler {
     const pending = this.pending.get(agentId);
     if (pending) clearTimeout(pending.timer);
     this.pending.delete(agentId);
+    this.trailing.delete(agentId);
     this.epochs.set(agentId, this.epochOf(agentId) + 1);
     this.reader.forget(agentId);
   }
