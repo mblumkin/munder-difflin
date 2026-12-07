@@ -243,7 +243,7 @@ test('a mismatched Claude stop keeps its sibling safe but the silent child event
   assert.equal(s.clearGate('worker'), 'go');
 });
 
-for (const [tool, field] of [['multi_agent_v1send_input', 'target'], ['send_input', 'target']]) {
+for (const [tool, field] of [['multi_agent_v1send_input', 'target'], ['send_input', 'target'], ['followup_task', 'target']]) {
   test(tool + ' holds a known child for its follow-up turn', () => {
     const { s, hook, gate } = fixture();
     const child = { agentId: 'thread-X', agentType: 'explorer' };
@@ -281,3 +281,69 @@ for (const [tool, field] of [['multi_agent_v1send_input', 'target'], ['send_inpu
     assert.equal(gate(), 'go');
   });
 }
+
+// AEON-4100: multi agent v2 spawn_agent returns only the task name, so a
+// followup_task names its child by that name more often than by thread id.
+function v2Fixture() {
+  const { s, hook, gate } = fixture();
+  const spawn = (event, name) => hook(event, 'current', { tool: 'spawn_agent', toolInput: { task_name: name, message: 'go' } });
+  const follow = (event, target) => hook(event, 'current', { tool: 'followup_task', toolInput: { target, message: 'more' } });
+  const child = id => ({ agentId: id, agentType: 'default' });
+  hook('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  return { hook, gate, spawn, follow, child };
+}
+
+test('followup_task by task name holds the child its spawn started, by absolute or relative name', () => {
+  const { hook, gate, spawn, follow, child } = v2Fixture();
+  spawn('PreToolUse', 'review');
+  hook('SubagentStart', 'current', child('thread-X'));
+  spawn('PostToolUse', 'review');
+  hook('SubagentStop', 'current', child('thread-X'));
+  assert.equal(gate(), 'go');
+  for (const target of ['/root/review', 'review']) {
+    follow('PreToolUse', target);
+    assert.equal(gate(), 'hold', target);
+    follow('PostToolUse', target);
+    hook('Stop');
+    assert.equal(gate(), 'hold', target);
+    hook('SubagentStop', 'current', child('thread-X'));
+    assert.equal(gate(), 'go', target);
+  }
+  follow('PreToolUse', '/root/unknown');
+  follow('PostToolUse', '/root/unknown');
+  assert.equal(gate(), 'go');
+});
+
+test("a failed spawn's task name is not bound to the next child", () => {
+  const { hook, gate, spawn, follow, child } = v2Fixture();
+  spawn('PreToolUse', 'a');
+  spawn('PostToolUseFailure', 'a');
+  spawn('PreToolUse', 'b');
+  hook('SubagentStart', 'current', child('thread-B'));
+  hook('SubagentStop', 'current', child('thread-B'));
+  follow('PreToolUse', 'a');
+  follow('PostToolUse', 'a');
+  assert.equal(gate(), 'go');
+  follow('PreToolUse', 'b');
+  follow('PostToolUse', 'b');
+  assert.equal(gate(), 'hold');
+  hook('SubagentStop', 'current', child('thread-B'));
+  assert.equal(gate(), 'go');
+});
+
+test('a known child that calls a tool after its stop is held again until its next stop', () => {
+  const { hook, gate, child } = v2Fixture();
+  hook('SubagentStart', 'current', child('thread-X'));
+  hook('SubagentStop', 'current', child('thread-X'));
+  assert.equal(gate(), 'go');
+  // A turn no follow-up matched (resume_agent, an unmatched target) still calls tools.
+  hook('PostToolUse', 'current', child('thread-X'));
+  assert.equal(gate(), 'go');
+  hook('PreToolUse', 'current', child('thread-X'));
+  assert.equal(gate(), 'hold');
+  hook('SubagentStop', 'current', child('thread-X'));
+  assert.equal(gate(), 'go');
+  hook('PreToolUse', 'current', child('thread-unknown'));
+  assert.equal(gate(), 'go');
+});

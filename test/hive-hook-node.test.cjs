@@ -517,6 +517,17 @@ test('a hook fires with NO node on PATH, and its payload reaches HIVE_SOCK', { s
     tool_input: { target: 'x'.repeat(257), message: 'x'.repeat(220 * 1024) }
   });
   assert.equal(invalid.code, 0);
+  // AEON-4100: v2's follow-up and spawn tools carry their large field beside the id the clear needs.
+  const followed = await run(settings.hooks.PreToolUse[0].hooks[0].command, env, {
+    hook_event_name: 'PreToolUse', tool_name: 'followup_task',
+    tool_input: { target: '/root/review', message: 'x'.repeat(220 * 1024) }
+  });
+  assert.equal(followed.code, 0);
+  const spawned = await run(settings.hooks.PreToolUse[0].hooks[0].command, env, {
+    hook_event_name: 'PreToolUse', tool_name: 'spawn_agent',
+    tool_input: { task_name: 'review', message: 'x'.repeat(220 * 1024) }
+  });
+  assert.equal(spawned.code, 0);
 
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.ok(received.length > 0, 'nothing arrived at HIVE_SOCK');
@@ -526,6 +537,9 @@ test('a hook fires with NO node on PATH, and its payload reaches HIVE_SOCK', { s
   assert.deepEqual(post.tool_input, { run_in_background: true });
   const inputs = received.map(raw => JSON.parse(raw)).filter(p => p.tool_name === 'multi_agent_v1send_input');
   assert.deepEqual(inputs.map(p => p.tool_input), [{ target: 'child-A' }, undefined]);
+  const byTool = name => received.map(raw => JSON.parse(raw)).find(p => p.tool_name === name)?.tool_input;
+  assert.deepEqual(byTool('followup_task'), { target: '/root/review' });
+  assert.deepEqual(byTool('spawn_agent'), { task_name: 'review' });
 });
 
 test('generated Claude settings forward failed tool calls through the same hook as successes', async t => {

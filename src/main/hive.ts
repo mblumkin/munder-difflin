@@ -45,6 +45,7 @@ import type { AgentUsageSample } from './usage';
 import { hardKillTree, KILL_GRACE_MS } from './procKill';
 import type { MemoryIndexRow } from './memoryIndex';
 import { COMMAND_GROUPS } from '../shared/claudeCommands';
+import { CHILD_INPUT_TOOLS, CHILD_SPAWN_TOOL } from '../shared/switchClear';
 import type { HiveTaskStatus } from '../shared/taskStatus';
 import { askLabels, validRawChosen } from '../shared/askOptions';
 import { askClosed, isDoneCard } from '../shared/humanAsk';
@@ -5865,9 +5866,13 @@ process.stdin.on('end', () => {
     }
     if (Buffer.byteLength(JSON.stringify(payload)) > HOOK_FRAME_ROOM) {
       if (agentTool && payload.tool_input?.run_in_background === true) payload.tool_input = { run_in_background: true };
-      else if (['multi_agent_v1send_input', 'send_input'].includes(payload.tool_name)) {
+      else if (${JSON.stringify(CHILD_INPUT_TOOLS)}.some((t) => String(payload.tool_name).endsWith(t))) {
         const target = payload.tool_input?.target;
         if (typeof target === 'string' && target.length > 0 && target.length <= 256) payload.tool_input = { target };
+        else delete payload.tool_input;
+      } else if (String(payload.tool_name).endsWith(${JSON.stringify(CHILD_SPAWN_TOOL)})) {
+        const name = payload.tool_input?.task_name;
+        if (typeof name === 'string' && name.length > 0 && name.length <= 256) payload.tool_input = { task_name: name };
         else delete payload.tool_input;
       } else delete payload.tool_input;
       if (typeof payload.prompt === 'string') payload.prompt = payload.prompt.slice(-4096);
