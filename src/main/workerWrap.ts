@@ -24,6 +24,8 @@ export interface CapState {
 export interface CapNotice { subject: string; body: string }
 
 export interface CapTickDeps {
+  /** Present for a worker handing a patch to its requester. */
+  patchRecipient?: string;
   /** Files an inform in the worker's inbox. */
   notify(n: CapNotice): void;
   /** True when the wrap check passes (see wrapCheck). */
@@ -40,21 +42,31 @@ export function graceTokens(cap: number): number {
   return Math.max(Math.round(cap * 0.1), WRAP_GRACE_MIN_TOKENS);
 }
 
-function noticeText(pct: number, used: number, cap: number): CapNotice {
+function patchNotice(recipient: string): string {
+  return `Save the patch in the location specified by your objective or in your agent folder. Record its path, SHA-256, `
+    + `and any unfinished work in wip/HANDOFF.md, then inform ${recipient} naming the patch and HANDOFF.md.`;
+}
+
+function noticeText(pct: number, used: number, cap: number, patchRecipient?: string): CapNotice {
+  const handoff = patchRecipient ? patchNotice(patchRecipient)
+    : 'Now: commit and push your branch, write wip/HANDOFF.md in your agent folder (what is done, what is not, where every change is), '
+      + 'commit it with bin/hive-commit.sh, and inform god naming HANDOFF.md.';
   return {
     subject: `Token cap ${pct}%: wrap as you go`,
     body: `You have used ${fmt(used)} of your ${fmt(cap)} token cap (${pct}%). At the cap you get a short grace to wrap, then you are stopped. `
-      + 'Now: commit and push your branch, write wip/HANDOFF.md in your agent folder (what is done, what is not, where every change is), '
-      + 'commit it with bin/hive-commit.sh, and inform god naming HANDOFF.md.'
+      + handoff
   };
 }
 
-function wrapText(used: number, cap: number, now: number): CapNotice {
+function wrapText(used: number, cap: number, now: number, patchRecipient?: string): CapNotice {
+  const handoff = patchRecipient ? patchNotice(patchRecipient)
+    : 'You are stopped as soon as your tracked files are committed, your commits are pushed, '
+      + 'and you have sent your done or an inform naming HANDOFF.md.';
   return {
     subject: 'Token cap reached: wrap now',
     body: `You have used ${fmt(used)} tokens, past your ${fmt(cap)} cap. You are in WRAP: you have ${fmt(graceTokens(cap))} more tokens `
-      + `or until ${new Date(now + WRAP_GRACE_MS).toISOString()}, whichever ends first. You are stopped as soon as your tracked files are committed, `
-      + 'your commits are pushed, and you have sent your done or an inform naming HANDOFF.md. '
+      + `or until ${new Date(now + WRAP_GRACE_MS).toISOString()}, whichever ends first. `
+      + handoff + ' '
       + 'If grace runs out first, the app saves your uncommitted changes and unpushed tip to refs/wip/ and stops you.'
   };
 }
@@ -69,13 +81,13 @@ export function capTick(state: CapState, used: number, cap: number, now: number,
   const crossed = CAP_NOTICE_PCTS.filter((p) => used >= cap * p / 100 && !state.sent.includes(p));
   if (crossed.length > 0) {
     state.sent.push(...crossed);
-    if (used <= cap) deps.notify(noticeText(crossed[crossed.length - 1], used, cap));
+    if (used <= cap) deps.notify(noticeText(crossed[crossed.length - 1], used, cap, deps.patchRecipient));
   }
   if (used <= cap) return null;
   if (state.wrapSince === undefined) {
     state.wrapSince = now;
     state.wrapUsedAt = used;
-    deps.notify(wrapText(used, cap, now));
+    deps.notify(wrapText(used, cap, now, deps.patchRecipient));
   }
   if (state.busy) return null;
   const exhausted = now - state.wrapSince >= WRAP_GRACE_MS || used - (state.wrapUsedAt ?? used) >= graceTokens(cap);
@@ -168,9 +180,10 @@ export async function autosaveWip(worktree: string, baseBranch: string, workerId
 }
 
 /** The sentence the token-cap reap notice to god carries about the wrap. */
-export function capReapDetail(why: 'wrapped' | 'grace-exhausted', refs: string[], worktree: string | undefined): string {
+export function capReapDetail(why: 'wrapped' | 'grace-exhausted', refs: string[], worktree: string | undefined, handoff?: 'patch'): string {
   if (refs.length > 0) {
     return ` Grace ran out before it wrapped; its uncommitted changes and unpushed tip were saved in ${worktree ?? 'its repo'} as ${refs.join(', ')} (local refs, never pushed).`;
   }
+  if (why === 'wrapped' && handoff === 'patch') return ' The worker signaled its handoff and its worktree passed the wrap check.';
   return why === 'wrapped' ? ' It wrapped first: tree clean, commits pushed, done or HANDOFF inform sent.' : ' Grace ran out before it wrapped; there was nothing unsaved to autosave.';
 }

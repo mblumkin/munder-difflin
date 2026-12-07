@@ -5737,6 +5737,9 @@ worktree. \`slack\` sends its replies and failures to that thread. \`character\`
 looks on the floor; naming it after a cast member already gets that avatar, and an unknown value falls
 back rather than failing. A temp is for one job.
 
+Set \`"handoff": "patch"\` to have the temp deliver a patch and its SHA-256 to the requester
+and record the path in \`wip/HANDOFF.md\`. Omit this field for the usual branch handoff.
+
 **A clone.** \`cloneOf\` makes the temp a copy of that agent: its worktree is cut from that agent's current
 branch (uncommitted changes are not carried), it runs on that agent's engine with its skills and
 connections, and it reads the Rules part of that agent's memory.md first. It never writes that agent's

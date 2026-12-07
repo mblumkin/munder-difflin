@@ -185,6 +185,12 @@ export function buildWorkerLaunch(opts: {
 /** The closing instruction on every god-hired worker's objective. Hive policy wants a worker's feature branch pushed
  *  (god integrates from the remote); this used to say "Do NOT push to any remote", so a worker got two contradicting
  *  orders and one ended unpushed and was reaped without a done message (AEON-2476). */
+export function patchCompletionNote(recipient: string): string {
+  return `[WORKER COMPLETION] Save your patch at the location specified in the objective or in your agent folder. `
+    + `Record its path and SHA-256 in wip/HANDOFF.md. When the objective is complete, send ${recipient} one `
+    + `"act":"done" message naming the patch, its SHA-256 and HANDOFF.md. ${recipient} lands the patch.`;
+}
+
 export const WORKER_COMPLETION_NOTE =
   '[WORKER COMPLETION] When finished, commit your work and push your feature branch to its remote. Never push main '
   + 'or any tag: god is the sole integrator and tags releases. Then signal done by sending ONE outbox message to god '

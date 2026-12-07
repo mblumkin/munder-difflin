@@ -134,7 +134,7 @@ import { validateBaseUrl, buildAuthRequest, resolveUpstreamUrl, probePathFor, pr
 import { guardNavigation } from './navigationGuard';
 import { debugSwitch, devRendererUrl, floorFoldersAllowed, floorRefusedWords, FLOOR_REFUSED_TITLE } from './packagedRoads';
 import { RosterStore, reconcileRosterWithRegistry, type RosterRegistryView, type RosterSnapshot } from './roster';
-import { buildWorkerLaunch, cloneBrief, cloneEngine, savedCardOf, WORKER_COMPLETION_NOTE } from './workerLaunch';
+import { buildWorkerLaunch, cloneBrief, cloneEngine, savedCardOf, patchCompletionNote, WORKER_COMPLETION_NOTE } from './workerLaunch';
 import { INBOUND_TEMP_WAIT_MS, resolveMaxTempsPerAgent } from '../shared/responder';
 import type { InboundSource } from './inboundTemp';
 import { ControlRegistry } from './control';
@@ -1331,6 +1331,7 @@ interface WorkerRec {
   /** Per-worker TOTAL-token cap from the spawn-request (overrides the config
    *  default). 0/undefined = no per-request cap. P4 plumbing — unlimited today. */
   tokenCap?: number;
+  handoff?: 'patch';
   /** Token-cap notices and WRAP state (AEON-3837). */
   capState?: CapState;
   /** The objective as dispatched, kept for the ledger row teardownPty writes. */
@@ -7182,6 +7183,7 @@ interface SpawnRequest {
   slack?: { channel: string; thread_ts: string };     // reply target + where failures surface
   slackAbout?: unknown;                                // 0.5.6: what the brief says about the message (slackAboutOf)
   isolate?: boolean;                                   // default true (fresh worktree)
+  handoff?: 'patch';
   tokenCap?: number;                                   // optional per-worker token cap (advisory P1)
   // Appearance on the office floor. Both optional and both validated renderer-side
   // against the real cast and accent lists, so a bad value degrades to the default
@@ -7697,7 +7699,7 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
   // tokenCap is optional plumbing (default unlimited) — only a positive finite cap is kept.
   const tokenCap = typeof raw.tokenCap === 'number' && Number.isFinite(raw.tokenCap) && raw.tokenCap > 0
     ? raw.tokenCap : undefined;
-  liveWorkers.set(workerId, { workerId, reqId, name: meta.name, slack, baseBranch, spawnedAt: Date.now(), tokenCap, request: raw, job: objective, provider: spawnOpts.provider ?? provider, model: modelFromArgs(spawnOpts.args ?? []), effort: effortFromArgs(spawnOpts.args ?? []), from, cloneOf: clone?.id });
+  liveWorkers.set(workerId, { workerId, reqId, name: meta.name, slack, baseBranch, spawnedAt: Date.now(), tokenCap, handoff: raw.handoff, request: raw, job: objective, provider: spawnOpts.provider ?? provider, model: modelFromArgs(spawnOpts.args ?? []), effort: effortFromArgs(spawnOpts.args ?? []), from, cloneOf: clone?.id });
   if (from === ORCHESTRATOR_ASKER && (raw.origin === 'inbound' || raw.origin === 'slack')) inboundTemps.add(workerId);
 
   // Dispatch the objective via the standard inbox path (zero new transport),
@@ -7740,14 +7742,14 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
     }
     // 0.5.6: a temp an agent started reports to that agent, and says so first.
     if (from !== ORCHESTRATOR_ASKER) {
-      context = `[REPORT] ${from} started you. Send your "act":"done" message to "${from}", not to god. ${from} merges your branch.\n\n` + context;
+      context = `[REPORT] ${from} started you. Send your "act":"done" message to "${from}", not to god. ${raw.handoff === 'patch' ? 'Your requester lands your patch.' : from + ' merges your branch.'}\n\n` + context;
     }
     // The catalog path is spelled absolute and joined natively: `$AGENT_DIR` is
     // POSIX only and was dead on a Windows floor.
     const skillFile = join(hive.root() ?? '', 'agents', workerId, '.claude', 'skills', 'capabilities', 'SKILL.md');
     // The done goes to whoever asked (0.5.6), and that one merges the branch.
-    const suffix = `\n\n[CAPABILITIES] Read ${skillFile} once (or run /capabilities) before you start: it lists your date skills (/today, /last30Days, /lastQuarter and more) and the integrations you reach through the loopback broker (MD_BROKER_URL is set for you), with how to call each. Resolve any time window with the date skills, never by hand.\n\n${from === ORCHESTRATOR_ASKER ? WORKER_COMPLETION_NOTE : `[DONE] When finished, send ${from} ONE outbox message with "act":"done" and a short result summary; that releases you (terminal closed, your branch handed to ${from}). Do not push to any remote; ${from} is the only integrator.`}`;
-    // Fork: a god-dispatched worker pushes its branch first (WORKER_COMPLETION_NOTE, workerLaunch.ts).
+    const suffix = `\n\n[CAPABILITIES] Read ${skillFile} once (or run /capabilities) before you start: it lists your date skills (/today, /last30Days, /lastQuarter and more) and the integrations you reach through the loopback broker (MD_BROKER_URL is set for you), with how to call each. Resolve any time window with the date skills, never by hand.\n\n${raw.handoff === 'patch' ? patchCompletionNote(from) : from === ORCHESTRATOR_ASKER ? WORKER_COMPLETION_NOTE : `[DONE] When finished, send ${from} ONE outbox message with "act":"done" and a short result summary; that releases you (terminal closed, your branch handed to ${from}). Do not push to any remote; ${from} is the only integrator.`}`;
+    // The spawn request selects the handoff included in the brief.
     hive.send({ to: workerId, conversation: `worker-${reqId}`, act: 'request', subject: meta.name, body: `${prefix}${context}${objective}${suffix}` }, from);
   } catch (e) {
     console.error('[worker] dispatch send failed:', e);
@@ -7882,7 +7884,7 @@ async function adoptRestoredWorkers(): Promise<void> {
     try { const br = await getBranch(hiring.cwd); if ('current' in br && br.current) baseBranch = br.current; } catch { /* keep default */ }
     if (liveWorkers.has(id)) continue;
     liveWorkers.set(id, { workerId: id, reqId: hiring.reqId, name: hiring.name, slack: hiring.slack, baseBranch,
-      spawnedAt: hiring.spawnedAt, tokenCap: hiring.tokenCap,
+      spawnedAt: hiring.spawnedAt, tokenCap: hiring.tokenCap, handoff: hiring.handoff,
       // The hire record keeps no objective or asker: the restored temp reports to god, as its dispatch said.
       job: '', from: ORCHESTRATOR_ASKER });
     console.log(`[worker] adopted restored ${id} (hired ${new Date(hiring.spawnedAt).toISOString()}, base=${baseBranch})`);
@@ -7987,6 +7989,7 @@ async function ephemeralWorkerTick(): Promise<void> {
         const wt = worktreePaths.get(workerId);
         const root = hive.root();
         const pending = capTick(state, used, tokenCap, Date.now(), {
+          patchRecipient: rec.handoff === 'patch' ? rec.from : undefined,
           notify: (n) => {
             try {
               hive.send({ to: workerId, act: 'inform', subject: n.subject, body: n.body }, 'ephemeral-worker');
@@ -8007,7 +8010,7 @@ async function ephemeralWorkerTick(): Promise<void> {
             rec.releasing = true;
             rec.result = 'token-cap';
             console.warn(`[worker] reaping ${workerId} — token cap (${used.toLocaleString()} > ${tokenCap.toLocaleString()}, ${why})`);
-            const saved = capReapDetail(why, refs, wt);
+            const saved = capReapDetail(why, refs, wt, rec.handoff);
             informTempAsker(
               rec.from,
               `[worker reaped — token cap] ${workerId}`,
