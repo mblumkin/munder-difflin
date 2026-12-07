@@ -1,3 +1,4 @@
+import { showToast } from '@/components/toast';
 import { useEffect, useRef } from 'react';
 import { useStore, type Agent, type QueuedMessage, type StationKind, type ToolKind } from '@/store/store';
 import { startedRowPatch } from './startedRow';
@@ -1392,7 +1393,7 @@ export function useHive(config: HarnessConfig | null): void {
           slack
         };
         await window.cth.hiveAddTask(card);
-      } catch { /* best-effort: card promotion must never sink dispatch */ }
+      } catch (err) { showToast('Slack task card was not saved. ' + String(err), { tone: 'bad' }); }
     };
 
     const flush = () => {

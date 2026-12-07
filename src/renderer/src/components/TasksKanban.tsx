@@ -1,3 +1,4 @@
+import { showToast } from '@/components/toast';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
@@ -219,7 +220,7 @@ export function TasksKanban() {
     try {
       const result = await window.cth.hiveDeleteTask(id);
       if (!result.ok) void refresh();
-    } catch { /* keep last good; the next poll re-syncs from disk */ }
+    } catch (err) { showToast(String(err), { tone: 'bad' }); void refresh(); }
   }, [refresh]);
 
   useEffect(() => {

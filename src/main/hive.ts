@@ -1,3 +1,4 @@
+import { withTaskLock } from './taskLock';
 import { readTaskArchive } from './taskArchiveFile';
 /**
  * The Hive — the on-disk multi-agent coordination layer.
@@ -876,6 +877,21 @@ export class HiveManager {
       return Array.isArray(a?.tasks) ? a.tasks : [];
     } catch { return []; }
   }
+  private currentTaskLedger(): { tasks?: HiveTask[] } {
+    const path = this.livePath();
+    return path ? this.readLedgerForWrite(path) as { tasks?: HiveTask[] } : {};
+  }
+
+  private taskLockHeld = false;
+  private mutateLedger<T>(work: () => T): T {
+    const root = this.root();
+    if (!root || this.taskLockHeld) return work();
+    return withTaskLock(root, () => {
+      this.taskLockHeld = true;
+      try { return work(); } finally { this.taskLockHeld = false; }
+    });
+  }
+
   /** Write the live ledger with its ticket meta, keeping any other top level
    *  field an agent put in the file. Every card that needs a key gets one here,
    *  in the same atomic write as the counter, and every status change is
@@ -913,29 +929,31 @@ export class HiveManager {
     // Off unless keying is on: an unlocked router rewrite of tasks.json races the hive's tasks-lock.sh writers
     // (§12.183, lost updates), and keying would rename every AEON-N card.
     if (!this.ticketKeysOn()) return 0;
-    const root = this.root();
-    if (!root) return 0;
-    const path = join(root, 'tasks.json');
-    let mtime = 0;
-    try { mtime = statSync(path).mtimeMs; } catch { return 0; }
-    if (mtime === this.tasksSeenMtime) return 0;
-    let current: unknown;
-    try { current = JSON.parse(readFileSync(path, 'utf8')); } catch { return 0; } // mid write or hand broken: next tick
-    const cards = current && typeof current === 'object' && Array.isArray((current as { tasks?: unknown }).tasks) ? (current as { tasks: unknown[] }).tasks : null;
-    if (!cards) { this.tasksSeenMtime = mtime; return 0; }
-    const keyed = assignTicketKeys(cards, this.ticketMeta(current), this.archivedTasks());
-    const hasMeta = !!(current as { ticket?: unknown }).ticket;
-    const stamped = this.tasksSeen ? stampTaskTimes(this.tasksSeen, keyed.tasks, new Date().toISOString()) : { tasks: keyed.tasks, changed: false };
-    this.tasksSeen = stamped.tasks;
-    if (!keyed.changed && !stamped.changed && hasMeta) { this.tasksSeenMtime = mtime; return 0; }
-    const before = cards.filter((c, i) => c !== keyed.tasks[i]).length;
-    this.writeJson(path, { ...(current as Record<string, unknown>), tasks: stamped.tasks, ticket: keyed.meta });
-    try { this.tasksSeenMtime = statSync(path).mtimeMs; } catch { /* next tick */ }
-    if (before) {
-      this.appendLog({ kind: 'tasks-keyed', count: before });
-      this.commit(`hive: keyed ${before} task(s)`, [path]);
-    }
-    return before;
+    return this.mutateLedger(() => {
+      const root = this.root();
+      if (!root) return 0;
+      const path = join(root, 'tasks.json');
+      let mtime = 0;
+      try { mtime = statSync(path).mtimeMs; } catch { return 0; }
+      if (mtime === this.tasksSeenMtime) return 0;
+      let current: unknown;
+      try { current = JSON.parse(readFileSync(path, 'utf8')); } catch { return 0; } // mid write or hand broken: next tick
+      const cards = current && typeof current === 'object' && Array.isArray((current as { tasks?: unknown }).tasks) ? (current as { tasks: unknown[] }).tasks : null;
+      if (!cards) { this.tasksSeenMtime = mtime; return 0; }
+      const keyed = assignTicketKeys(cards, this.ticketMeta(current), this.archivedTasks());
+      const hasMeta = !!(current as { ticket?: unknown }).ticket;
+      const stamped = this.tasksSeen ? stampTaskTimes(this.tasksSeen, keyed.tasks, new Date().toISOString()) : { tasks: keyed.tasks, changed: false };
+      this.tasksSeen = stamped.tasks;
+      if (!keyed.changed && !stamped.changed && hasMeta) { this.tasksSeenMtime = mtime; return 0; }
+      const before = cards.filter((c, i) => c !== keyed.tasks[i]).length;
+      this.writeJson(path, { ...(current as Record<string, unknown>), tasks: stamped.tasks, ticket: keyed.meta });
+      try { this.tasksSeenMtime = statSync(path).mtimeMs; } catch { /* next tick */ }
+      if (before) {
+        this.appendLog({ kind: 'tasks-keyed', count: before });
+        this.commit(`hive: keyed ${before} task(s)`, [path]);
+      }
+      return before;
+    });
   }
 
   // — paths —
@@ -1564,7 +1582,9 @@ export class HiveManager {
       writeFileSync(board, '# Hive board\n\n_Shared plans live here. The god agent is the scribe._\n', 'utf8');
     }
     const tasks = join(root, 'tasks.json');
-    if (!existsSync(tasks)) this.writeJson(tasks, { tasks: [] });
+    if (!existsSync(tasks)) this.mutateLedger(() => {
+      if (!existsSync(tasks)) this.writeJson(tasks, { tasks: [] });
+    });
     const log = join(root, 'log.jsonl');
     if (!existsSync(log)) writeFileSync(log, '', 'utf8');
 
@@ -3474,23 +3494,25 @@ export class HiveManager {
     live: unknown[],
     apply: (archive: unknown[]) => { live: unknown[]; archive: unknown[]; archived: number; stamped: number }
   ): { archived: number; stamped: number } {
-    const root = this.root();
-    if (!root) return { archived: 0, stamped: 0 };
-    this.ensureHive();
-    const archivePath = join(root, 'tasks-archive.json');
-    const current = existsSync(archivePath) ? readTaskArchive(archivePath) : { tasks: [] };
-    const archive = Array.isArray(current?.tasks) ? current.tasks : [];
-    const next = apply(structuredClone(archive));
-    if (!next.archived && !next.stamped) return { archived: 0, stamped: 0 };
-    // Read the live ledger before touching the archive: an unreadable one
-    // throws here, and nothing has been written yet.
-    const livePath = join(root, 'tasks.json');
-    const liveNow = this.readLedgerForWrite(livePath);
-    if (next.archived) this.writeJson(archivePath, { tasks: next.archive });
-    this.writeLedger(livePath, liveNow, next.live);
-    this.appendLog({ kind: 'tasks-hygiene', archived: next.archived, stamped: next.stamped, live: live.length - next.archived });
-    this.commit(`hive: archived ${next.archived} task(s), stamped ${next.stamped}`, next.archived ? [livePath, archivePath] : [livePath]);
-    return { archived: next.archived, stamped: next.stamped };
+    return this.mutateLedger(() => {
+      const root = this.root();
+      if (!root) return { archived: 0, stamped: 0 };
+      this.ensureHive();
+      const archivePath = join(root, 'tasks-archive.json');
+      const current = existsSync(archivePath) ? readTaskArchive(archivePath) : { tasks: [] };
+      const archive = Array.isArray(current?.tasks) ? current.tasks : [];
+      const next = apply(structuredClone(archive));
+      if (!next.archived && !next.stamped) return { archived: 0, stamped: 0 };
+      // Read the live ledger before touching the archive: an unreadable one
+      // throws here, and nothing has been written yet.
+      const livePath = join(root, 'tasks.json');
+      const liveNow = this.readLedgerForWrite(livePath);
+      if (next.archived) this.writeJson(archivePath, { tasks: next.archive });
+      this.writeLedger(livePath, liveNow, next.live);
+      this.appendLog({ kind: 'tasks-hygiene', archived: next.archived, stamped: next.stamped, live: live.length - next.archived });
+      this.commit(`hive: archived ${next.archived} task(s), stamped ${next.stamped}`, next.archived ? [livePath, archivePath] : [livePath]);
+      return { archived: next.archived, stamped: next.stamped };
+    });
   }
 
   /** Append one dated block to `<root>/board-archive.md` and return its path.
@@ -3539,23 +3561,25 @@ export class HiveManager {
    *  THROWS instead of writing when tasks.json exists but cannot be parsed
    *  (public #562): a merge can only protect cards it can see. */
   writeTasks(tasks: HiveTask[]): void {
-    const root = this.root();
-    if (!root) return;
-    this.ensureHive();
-    const path = join(root, 'tasks.json');
-    const current = this.readLedgerForWrite(path) as { tasks?: unknown };
-    // A writer holding a copy from before the harness keyed a card (the UI
-    // between polls, Slack, a webhook) still names it by its old id: map that
-    // to the key first, or the merge would treat it as a new card and drop the
-    // fields only the disk has.
-    const onDisk = Array.isArray(current?.tasks) ? current.tasks as HiveTask[] : [];
-    const incoming = (Array.isArray(tasks) ? tasks : []).map((c) => {
-      const hit = c && typeof c.id === 'string' ? resolveTask(onDisk, c.id) : undefined;
-      return hit && hit.id !== c.id ? { ...c, id: hit.id } : c;
+    return this.mutateLedger(() => {
+      const root = this.root();
+      if (!root) return;
+      this.ensureHive();
+      const path = join(root, 'tasks.json');
+      const current = this.readLedgerForWrite(path) as { tasks?: unknown };
+      // A writer holding a copy from before the harness keyed a card (the UI
+      // between polls, Slack, a webhook) still names it by its old id: map that
+      // to the key first, or the merge would treat it as a new card and drop the
+      // fields only the disk has.
+      const onDisk = Array.isArray(current?.tasks) ? current.tasks as HiveTask[] : [];
+      const incoming = (Array.isArray(tasks) ? tasks : []).map((c) => {
+        const hit = c && typeof c.id === 'string' ? resolveTask(onDisk, c.id) : undefined;
+        return hit && hit.id !== c.id ? { ...c, id: hit.id } : c;
+      });
+      const merged = this.writeLedger(path, current, mergeTaskLedger(current?.tasks, incoming));
+      this.appendLog({ kind: 'tasks', count: merged.length });
+      this.commit(`hive: tasks (${merged.length})`, [path]);
     });
-    const merged = this.writeLedger(path, current, mergeTaskLedger(current?.tasks, incoming));
-    this.appendLog({ kind: 'tasks', count: merged.length });
-    this.commit(`hive: tasks (${merged.length})`, [path]);
   }
 
   /** The ledger as a writer must see it. A missing file is an empty board. A
@@ -3583,39 +3607,43 @@ export class HiveManager {
    *  source (webhook, Slack, god, voice) added work. Idempotent by task id;
    *  throws without writing if the ledger is unreadable (see writeTasks). */
   addTask(task: HiveTask): boolean {
-    const ledger = this.tasks() as { tasks?: HiveTask[] };
-    const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
-    if (task.id && resolveTask(tasks, task.id)) return false;
-    this.writeTasks([...tasks, task]);
-    return true;
+    return this.mutateLedger(() => {
+      const ledger = this.currentTaskLedger();
+      const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
+      if (task.id && resolveTask(tasks, task.id)) return false;
+      this.writeTasks([...tasks, task]);
+      return true;
+    });
   }
 
   /** Patch one card against the latest on-disk ledger, preserving unrelated
    *  cards and fields (notably webhook.tokenHash and Slack thread metadata). */
   patchTask(id: string, patch: Partial<Omit<HiveTask, 'id'>>): boolean {
-    const ledger = this.tasks() as { tasks?: HiveTask[] };
-    const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
-    // By key, or by the id the writer gave it before it was keyed (Slack and
-    // webhooks patch the card they made by the id they made it with).
-    const hit = resolveTask(tasks, id);
-    const index = hit ? tasks.indexOf(hit) : -1;
-    if (index < 0) return false;
-    const next = tasks.slice();
-    next[index] = { ...tasks[index], ...patch, id: tasks[index].id };
-    const before = tasks[index].status;
-    if (patch.status !== undefined && patch.status !== before) {
-      // The hive's check-status-trace hook refuses a tasks.json commit whose status flip
-      // has no new final note ending in this exact marker; Python prints a missing
-      // status as None.
-      const ts = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-      const note = `${ts} status set in Munder Difflin [status: ${before ?? 'None'} -> ${patch.status}]`;
-      const notes = next[index].notes;
-      // A non-array notes field is the god's hand edit; leave it for a human, not overwrite it.
-      if (notes === undefined) next[index].notes = [note];
-      else if (Array.isArray(notes)) next[index].notes = [...notes, note];
-    }
-    this.writeTasks(next);
-    return true;
+    return this.mutateLedger(() => {
+      const ledger = this.currentTaskLedger();
+      const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
+      // By key, or by the id the writer gave it before it was keyed (Slack and
+      // webhooks patch the card they made by the id they made it with).
+      const hit = resolveTask(tasks, id);
+      const index = hit ? tasks.indexOf(hit) : -1;
+      if (index < 0) return false;
+      const next = tasks.slice();
+      next[index] = { ...tasks[index], ...patch, id: tasks[index].id };
+      const before = tasks[index].status;
+      if (patch.status !== undefined && patch.status !== before) {
+        // The hive's check-status-trace hook refuses a tasks.json commit whose status flip
+        // has no new final note ending in this exact marker; Python prints a missing
+        // status as None.
+        const ts = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+        const note = `${ts} status set in Munder Difflin [status: ${before ?? 'None'} -> ${patch.status}]`;
+        const notes = next[index].notes;
+        // A non-array notes field is the god's hand edit; leave it for a human, not overwrite it.
+        if (notes === undefined) next[index].notes = [note];
+        else if (Array.isArray(notes)) next[index].notes = [...notes, note];
+      }
+      this.writeTasks(next);
+      return true;
+    });
   }
 
   /** Patch many cards in ONE read, ONE write and ONE commit (0.5.3, founder on
@@ -3625,18 +3653,20 @@ export class HiveManager {
    *  A card that is gone is skipped, never an error for the rest. Returns the
    *  ids that were patched. */
   patchTasks(patches: ReadonlyArray<{ id: string; patch: Partial<Omit<HiveTask, 'id'>> }>): string[] {
-    const ledger = this.tasks() as { tasks?: HiveTask[] };
-    const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
-    // A patch may name a card by its pre-key id (alias); apply it to the key.
-    const keyOf = new Map<string, string>();
-    const keyed = patches.map(({ id, patch }) => {
-      const key = resolveTask(tasks, id)?.id ?? id;
-      if (!keyOf.has(key)) keyOf.set(key, id);
-      return { id: key, patch };
+    return this.mutateLedger(() => {
+      const ledger = this.currentTaskLedger();
+      const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
+      // A patch may name a card by its pre-key id (alias); apply it to the key.
+      const keyOf = new Map<string, string>();
+      const keyed = patches.map(({ id, patch }) => {
+        const key = resolveTask(tasks, id)?.id ?? id;
+        if (!keyOf.has(key)) keyOf.set(key, id);
+        return { id: key, patch };
+      });
+      const { next, applied } = applyTaskPatches(tasks, keyed);
+      if (applied.length) this.writeTasks(next);
+      return applied.map((key) => keyOf.get(key) ?? key);
     });
-    const { next, applied } = applyTaskPatches(tasks, keyed);
-    if (applied.length) this.writeTasks(next);
-    return applied.map((key) => keyOf.get(key) ?? key);
   }
 
   /**
@@ -3654,61 +3684,65 @@ export class HiveManager {
    * refused is written.
    */
   answerQuestions(items: ReadonlyArray<{ taskId: string; ref: HumanQARef; change: HumanQAChange }>): Array<{ taskId: string; ok: boolean; error?: 'gone' | 'invalid' }> {
-    const ledger = this.tasks() as { tasks?: HiveTask[] };
-    const next = Array.isArray(ledger?.tasks) ? ledger.tasks.slice() : [];
-    const out = items.map(({ taskId, ref, change }) => {
-      const hit = resolveTask(next, taskId);
-      const index = hit ? next.indexOf(hit) : -1;
-      if (index < 0 || !hit || isDoneCard(hit)) return { taskId, ok: false, error: 'gone' as const };
-      const qa = Array.isArray(hit.humanQA) ? hit.humanQA : [];
-      const sameQ = (e: unknown): e is HumanQA => !!e && typeof e === 'object' && (e as { q?: unknown }).q === ref.q;
-      let at = -1;
-      if (ref.askedAt === undefined && ref.nth !== undefined) {
-        // No askedAt to tell repeats of a question apart: the window counted
-        // the entries with this q before the one it showed.
-        let seen = 0;
-        for (let i = 0; i < qa.length && at < 0; i++) if (sameQ(qa[i]) && seen++ === ref.nth) at = i;
-        if (at >= 0 && askClosed(qa[at])) at = -1;
-      } else {
-        for (let i = qa.length - 1; i >= 0; i--) {
-          const e = qa[i];
-          if (!sameQ(e) || askClosed(e)) continue;
-          if (ref.askedAt !== undefined && e.askedAt !== ref.askedAt) continue;
-          at = i;
-          break;
+    return this.mutateLedger(() => {
+      const ledger = this.currentTaskLedger();
+      const next = Array.isArray(ledger?.tasks) ? ledger.tasks.slice() : [];
+      const out = items.map(({ taskId, ref, change }) => {
+        const hit = resolveTask(next, taskId);
+        const index = hit ? next.indexOf(hit) : -1;
+        if (index < 0 || !hit || isDoneCard(hit)) return { taskId, ok: false, error: 'gone' as const };
+        const qa = Array.isArray(hit.humanQA) ? hit.humanQA : [];
+        const sameQ = (e: unknown): e is HumanQA => !!e && typeof e === 'object' && (e as { q?: unknown }).q === ref.q;
+        let at = -1;
+        if (ref.askedAt === undefined && ref.nth !== undefined) {
+          // No askedAt to tell repeats of a question apart: the window counted
+          // the entries with this q before the one it showed.
+          let seen = 0;
+          for (let i = 0; i < qa.length && at < 0; i++) if (sameQ(qa[i]) && seen++ === ref.nth) at = i;
+          if (at >= 0 && askClosed(qa[at])) at = -1;
+        } else {
+          for (let i = qa.length - 1; i >= 0; i--) {
+            const e = qa[i];
+            if (!sameQ(e) || askClosed(e)) continue;
+            if (ref.askedAt !== undefined && e.askedAt !== ref.askedAt) continue;
+            at = i;
+            break;
+          }
         }
-      }
-      if (at < 0) return { taskId, ok: false, error: 'gone' as const };
-      const entry = qa[at];
-      let changed: HumanQA;
-      if ('dismissedAt' in change) {
-        changed = { ...entry, dismissedAt: change.dismissedAt };
-      } else {
-        // An answer is to the options the card showed: rewritten in place since,
-        // `chosen` would name other labels than `a` does.
-        if (ref.labels !== undefined && JSON.stringify(askLabels(entry.options)) !== JSON.stringify(ref.labels)) return { taskId, ok: false, error: 'gone' as const };
-        if (change.chosen !== undefined && !validRawChosen(entry.options, change.chosen, entry.multi)) return { taskId, ok: false, error: 'invalid' as const };
-        const chosen = change.chosen?.length ? [...change.chosen].sort((x, y) => x - y) : undefined;
-        changed = { ...entry, a: change.a, answeredAt: change.answeredAt, ...(chosen ? { chosen } : {}) };
-      }
-      const nextQa = qa.slice();
-      nextQa[at] = changed;
-      next[index] = { ...hit, humanQA: nextQa };
-      return { taskId, ok: true };
+        if (at < 0) return { taskId, ok: false, error: 'gone' as const };
+        const entry = qa[at];
+        let changed: HumanQA;
+        if ('dismissedAt' in change) {
+          changed = { ...entry, dismissedAt: change.dismissedAt };
+        } else {
+          // An answer is to the options the card showed: rewritten in place since,
+          // `chosen` would name other labels than `a` does.
+          if (ref.labels !== undefined && JSON.stringify(askLabels(entry.options)) !== JSON.stringify(ref.labels)) return { taskId, ok: false, error: 'gone' as const };
+          if (change.chosen !== undefined && !validRawChosen(entry.options, change.chosen, entry.multi)) return { taskId, ok: false, error: 'invalid' as const };
+          const chosen = change.chosen?.length ? [...change.chosen].sort((x, y) => x - y) : undefined;
+          changed = { ...entry, a: change.a, answeredAt: change.answeredAt, ...(chosen ? { chosen } : {}) };
+        }
+        const nextQa = qa.slice();
+        nextQa[at] = changed;
+        next[index] = { ...hit, humanQA: nextQa };
+        return { taskId, ok: true };
+      });
+      if (out.some((r) => r.ok)) this.writeTasks(next);
+      return out;
     });
-    if (out.some((r) => r.ok)) this.writeTasks(next);
-    return out;
   }
 
   /** Delete only the named card from the latest on-disk ledger. */
   deleteTask(id: string): boolean {
-    const ledger = this.tasks() as { tasks?: HiveTask[] };
-    const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
-    const hit = resolveTask(tasks, id);
-    const next = tasks.filter((task) => task !== hit);
-    if (!hit || next.length === tasks.length) return false;
-    this.writeTasks(next);
-    return true;
+    return this.mutateLedger(() => {
+      const ledger = this.currentTaskLedger();
+      const tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
+      const hit = resolveTask(tasks, id);
+      const next = tasks.filter((task) => task !== hit);
+      if (!hit || next.length === tasks.length) return false;
+      this.writeTasks(next);
+      return true;
+    });
   }
   memory(id: string): string {
     const p = join(this.agentDir(id), 'memory.md');
