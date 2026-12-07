@@ -40,7 +40,7 @@
  * the secret gate, schema validation, rate limiting, and the tunnel.
  */
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { githubEventWanted, hasServiceSignature, inboundFromService, isServiceSource, verifyServiceSignature, type ServiceSource } from './serviceWebhooks';
 import { validateAgainstSchema, type GithubWebhookEvent, type InboundKind, type WebhookAuth, type WebhookSource } from '../shared/triggers';
 import type { BoundPort } from '../shared/boundPort';
@@ -93,7 +93,7 @@ export interface WebhookInbound {
 /** What the handler did with an accepted message. `pending` is the whole point of
  *  the split: the caller is told, honestly, whether work actually started. */
 export interface WebhookDispatch {
-  /** Capability token to hand back — the ONLY echo, and only ever returned once. */
+  /** Capability token returned with acceptance and authenticated identical retries. */
   token: string;
   /** Kanban card id; absent while a message waits for the operator (no card yet). */
   taskId?: string;
@@ -180,6 +180,9 @@ const MAX_DELIVERIES = 10_000;
  *  any service keeps retrying one update. */
 export const WEBHOOK_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** A delivery id is short printable text, or it is not one. */
+interface DeliveryReceipt { digest: string; status: number; body: Record<string, unknown> }
+interface AcceptedDelivery { until: number; receipt?: DeliveryReceipt }
+
 const DELIVERY_ID = /^[\x21-\x7e]{1,200}$/;
 
 export class WebhookServer {
@@ -211,7 +214,7 @@ export class WebhookServer {
   private windows = new Map<string, { start: number; count: number }>();
   private readonly replayWindowMs: number;
   /** `<endpoint id>\n<delivery id>` to when it may be taken again. */
-  private deliveries = new Map<string, number>();
+  private deliveries = new Map<string, AcceptedDelivery>();
 
   constructor(opts: WebhookServerOptions) {
     this.replayWindowMs = typeof opts.replayWindowMs === 'number' && opts.replayWindowMs > 0 ? opts.replayWindowMs : 0;
@@ -237,6 +240,16 @@ export class WebhookServer {
     for (const e of list) {
       if (!e || typeof e.id !== 'string' || !e.id || typeof e.secret !== 'string' || !e.secret) continue;
       next.set(e.id, e);
+    }
+    // Receipts contain status tokens. A recreated endpoint or new credential
+    // must not inherit receipts issued under the old one.
+    for (const key of this.deliveries.keys()) {
+      const id = key.split('\n', 1)[0];
+      const old = this.endpoints.get(id);
+      const current = next.get(id);
+      if (!current || current.secret !== old?.secret || current.auth !== old?.auth || current.source !== old?.source) {
+        this.deliveries.delete(key);
+      }
     }
     this.endpoints = next;
     // Drop rate-limit state for ids we no longer serve; keep the global and
@@ -379,21 +392,21 @@ export class WebhookServer {
   }
 
 
-  /** Has this endpoint taken this delivery id inside the window? */
-  private deliverySeen(endpointId: string, delivery: string | null): boolean {
-    if (!this.replayWindowMs || !delivery) return false;
-    const until = this.deliveries.get(`${endpointId}\n${delivery}`);
-    return until !== undefined && until > Date.now();
+  /** An accepted delivery still inside this endpoint’s replay window. */
+  private priorDelivery(endpointId: string, delivery: string | null): AcceptedDelivery | undefined {
+    if (!this.replayWindowMs || !delivery) return undefined;
+    const entry = this.deliveries.get(`${endpointId}\n${delivery}`);
+    return entry && entry.until > Date.now() ? entry : undefined;
   }
 
   /** Remember a delivery id this endpoint took. Expired ids go first, then the oldest past the cap. */
-  private noteDelivery(endpointId: string, delivery: string | null): void {
+  private noteDelivery(endpointId: string, delivery: string | null, receipt?: DeliveryReceipt): void {
     if (!this.replayWindowMs || !delivery) return;
     const now = Date.now();
     const key = `${endpointId}\n${delivery}`;
     this.deliveries.delete(key);
-    this.deliveries.set(key, now + this.replayWindowMs);
-    for (const [k, until] of this.deliveries) {
+    this.deliveries.set(key, { until: now + this.replayWindowMs, receipt });
+    for (const [k, { until }] of this.deliveries) {
       if (this.deliveries.size <= MAX_DELIVERIES && until > now) break;
       this.deliveries.delete(k);
     }
@@ -480,6 +493,19 @@ export class WebhookServer {
       if (aborted) return;
       const raw = Buffer.concat(chunks);
       if (hmac && !verifyCustomSignature(req.headers, raw, endpoint.secret)) { json(res, 401, { ok: false, error: 'unauthorized' }); return; }
+      const current = this.endpoints.get(endpoint.id);
+      if (!current || current.secret !== endpoint.secret || current.auth !== endpoint.auth || current.source !== endpoint.source) {
+        json(res, 401, { ok: false, error: 'unauthorized' });
+        return;
+      }
+      const delivery = deliveryIdOf(undefined, req.headers, undefined);
+      const digest = this.replayWindowMs && delivery ? createHash('sha256').update(raw).digest('hex') : undefined;
+      const prior = this.priorDelivery(endpoint.id, delivery);
+      if (prior) {
+        if (prior.receipt && prior.receipt.digest === digest) json(res, prior.receipt.status, prior.receipt.body);
+        else json(res, 409, { ok: false, error: 'delivery id already used for different content' });
+        return;
+      }
       let parsed: unknown;
       try { parsed = JSON.parse(raw.toString('utf8')); }
       catch { json(res, 400, { ok: false, error: 'bad json' }); return; }
@@ -502,29 +528,19 @@ export class WebhookServer {
       if (body.kind === 'directive' || body.kind === 'communication') inbound.kind = body.kind;
       const from = typeof body.from === 'string' ? body.from.trim() : '';
       if (from) inbound.from = from;
-      // A delivery id this endpoint already took is not work again.
-      const delivery = deliveryIdOf(undefined, req.headers, parsed);
-      if (this.deliverySeen(endpoint.id, delivery)) { json(res, 409, { ok: false, error: 'duplicate delivery' }); return; }
-
       let out: WebhookDispatch | null = null;
       try { out = this.onMessage(inbound, { id: endpoint.id, name: endpoint.name }); }
       catch { json(res, 500, { ok: false, error: 'could not create task' }); return; }
       if (!out) { json(res, 500, { ok: false, error: 'could not create task' }); return; }
-      this.noteDelivery(endpoint.id, delivery);
-      // 202, not 200: the message was accepted but no work has started. The caller
-      // still gets its token so it can poll the hold, and the GET reports the hold
-      // honestly rather than pretending a task is queued.
-      if (out.pending) {
-        json(res, 202, {
-          ok: true,
-          pending: true,
-          status: 'awaiting-approval',
-          token: out.token,
-          detail: 'accepted — waiting for the operator to approve it before the hive sees it'
-        });
-        return;
+      const status = out.pending ? 202 : 200;
+      const receipt = out.pending ? {
+        ok: true, pending: true, status: 'awaiting-approval', token: out.token,
+        detail: 'accepted — waiting for the operator to approve it before the hive sees it'
+      } : { ok: true, token: out.token, taskId: out.taskId };
+      if (digest && this.endpoints.get(endpoint.id) === current) {
+        this.noteDelivery(endpoint.id, delivery, { digest, status, body: receipt });
       }
-      json(res, 200, { ok: true, token: out.token, taskId: out.taskId });
+      json(res, status, receipt);
     });
     req.on('error', () => { if (!aborted) { try { res.writeHead(400, { 'content-length': '0' }); res.end(); } catch { /* socket gone */ } } });
   }
@@ -558,7 +574,7 @@ export class WebhookServer {
       // Linear signs its send time in the body; an old one is a replay, refused as a bad signature.
       // A delivery the service sends again (its retry, or a replay) is answered 200 so it stops, and goes nowhere.
       const delivery = deliveryIdOf(source, req.headers, parsed);
-      if (this.deliverySeen(endpoint.id, delivery)) { json(res, 200, { ok: true, ignored: 'duplicate delivery' }); return; }
+      if (this.priorDelivery(endpoint.id, delivery)) { json(res, 200, { ok: true, ignored: 'duplicate delivery' }); return; }
       if (source === 'github' && !githubEventWanted(endpoint.events, req.headers, parsed)) { json(res, 200, { ok: true, ignored: 'event not chosen' }); return; }
       const got = inboundFromService(source, req.headers, parsed);
       if (got.skip) { json(res, 200, { ok: true, ignored: got.reason }); return; }
