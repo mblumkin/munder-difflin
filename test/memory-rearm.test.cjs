@@ -82,3 +82,84 @@ test('memory turned off in settings stays off however often it is polled', (t) =
   assert.equal(status.enabled, false, '…but the user said no');
   assert.equal(armed(memory), false);
 });
+
+test('stop bounds the wait for an active mine and invalidates its pass', async t => {
+  const { memory, home } = managerWithCli(t, {bin: '/fake/bin/mempalace'});
+  for (const id of ['a', 'b']) {
+    const dir = path.join(home, 'hive', 'agents', id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'memory.md'), 'note');
+  }
+  const seen = [];
+  let release;
+  memory.mineAgent = async (_, id) => {
+    seen.push(id);
+    if (seen.length === 1) await new Promise(resolve => { release = resolve; });
+  };
+  const pass = memory.mineNow();
+  assert.deepEqual(seen, ['a']);
+  try {
+    assert.equal(await memory.stop(5), false);
+    memory.refresh();
+    assert.equal(armed(memory), false);
+    await memory.mineNow();
+    memory.start();
+    const timer = memory.mineTimer;
+    memory.refresh();
+    assert.equal(memory.mineTimer, timer);
+  } finally { release(); }
+  await pass;
+  assert.deepEqual(seen, ['a']);
+  assert.equal(memory.lastMined.has('a'), false);
+  await memory.mineNow();
+  assert.deepEqual(seen, ['a', 'a', 'b']);
+});
+
+test('only an explicit start rearms a stopped loop, exactly once', async t => {
+  const { memory } = managerWithCli(t, {bin: '/fake/bin/mempalace'});
+  memory.start();
+  await memory.stop();
+  memory.refresh();
+  assert.equal(armed(memory), false);
+  memory.start();
+  assert.ok(armed(memory));
+  const timer = memory.mineTimer;
+  memory.start();
+  memory.refresh();
+  assert.equal(memory.mineTimer, timer);
+});
+
+test('stop waits for the writer to close before allowing the palace to move', async t => {
+  const { memory } = managerWithCli(t, {bin: '/fake/bin/mempalace'});
+  let release;
+  const calls = [];
+  memory.writer = {pid: 123, exitCode: null, signalCode: null};
+  memory.activePass = new Promise(resolve => { release = resolve; });
+  memory.killTree = pid => calls.push(pid);
+  let finished = false;
+  const stop = memory.stop(1000).then(value => { finished = value; });
+  await Promise.resolve();
+  assert.deepEqual(calls, [123]);
+  assert.equal(finished, false);
+  memory.writer = null;
+  release();
+  await stop;
+  assert.equal(finished, true);
+});
+
+test('a late timer callback cannot replace the timer armed by recovery', async t => {
+  const { memory } = managerWithCli(t, {bin: '/fake/bin/mempalace'});
+  let began, finish;
+  const entered = new Promise(resolve => { began = resolve; });
+  const held = new Promise(resolve => { finish = resolve; });
+  memory.mineNow = () => { began(); return held; };
+  memory.start();
+  memory.mineTimer.ref();
+  await entered;
+  await memory.stop();
+  memory.start();
+  const current = memory.mineTimer;
+  finish();
+  await held;
+  assert.equal(memory.mineTimer, current);
+});

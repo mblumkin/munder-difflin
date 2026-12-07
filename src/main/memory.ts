@@ -209,6 +209,9 @@ export class MemoryManager {
   private binGen = -1;
   private mineTimer: NodeJS.Timeout | null = null;
   private mineStopped = false;
+  private mineGeneration = 0;
+  private activePass: Promise<void> | null = null;
+  private writer: ReturnType<typeof spawn> | null = null;
   /** Current gap between mine passes. Widens while the palace is quarantining. */
   private mineDelayMs = MINE_INTERVAL_MS;
   /** Newest quarantine stamp seen so far, so a LATER one means the palace
@@ -368,6 +371,7 @@ export class MemoryManager {
    *  run `mempalace init`: it ends in an interactive "Mine now? [Y/n]" prompt
    *  that --yes doesn't cover, so a spawned child would hang forever. */
   start(): void {
+    this.mineStopped = false;
     if (!this.active() || this.initStarted) return;
     if (!this.bin() || !this.getHome() || !this.palacePath()) return;
     this.initStarted = true;
@@ -380,9 +384,22 @@ export class MemoryManager {
     this.startMineLoop();
   }
 
-  stop(): void {
+  async stop(timeoutMs = 5000): Promise<boolean> {
+    this.mineGeneration++;
+    this.initStarted = false;
     this.mineStopped = true;
     if (this.mineTimer) { clearTimeout(this.mineTimer); this.mineTimer = null; }
+    const pass = this.activePass;
+    if (!pass) return true;
+    const writer = this.writer;
+    if (writer?.pid && writer.exitCode === null && writer.signalCode === null) this.killTree(writer.pid);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        pass.then(() => true, () => true),
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); })
+      ]);
+    } finally { clearTimeout(timer); }
   }
 
   /**
@@ -406,7 +423,7 @@ export class MemoryManager {
     // A CLI that was found stays found (bin() checks the file is still there).
     // Only "not found" is looked for again, so opening Settings starts nothing.
     if (!this.binCache) this.resetBinCache();
-    this.start();
+    if (!this.mineStopped) this.start();
     return this.status();
   }
 
@@ -414,9 +431,11 @@ export class MemoryManager {
    *  palace is quarantining and snap back the moment it stops. */
   private startMineLoop(): void {
     if (this.mineTimer) return;
+    const generation = this.mineGeneration;
     const tick = () => {
+      if (generation !== this.mineGeneration) return;
       void this.mineNow().finally(() => {
-        if (this.mineStopped) return;
+        if (generation !== this.mineGeneration) return;
         this.mineTimer = setTimeout(tick, this.mineDelayMs);
         this.mineTimer.unref?.();
       });
@@ -436,6 +455,14 @@ export class MemoryManager {
    *  them concurrently makes all but one fail with "held by another writer".
    *  `mining` guards against a slow pass overlapping the next interval tick. */
   async mineNow(): Promise<void> {
+    if (this.mineStopped) return;
+    if (this.activePass) return this.activePass;
+    this.activePass = this.runMinePass(this.mineGeneration);
+    try { await this.activePass; }
+    finally { this.activePass = null; }
+  }
+
+  private async runMinePass(generation: number): Promise<void> {
     const home = this.getHome();
     const bin = this.bin();
     if (!this.active() || !home || !bin) return;
@@ -500,6 +527,10 @@ export class MemoryManager {
         if (!staged) continue; // no memory file, nothing to mine
         ensureMineIgnore(agentDir); // for the hive's git history, not for the miner
         await this.mineAgent(stageDir, id); // one writer at a time
+        if (generation !== this.mineGeneration) {
+          this.lastMined.delete(id);
+          return;
+        }
       }
       pruneMineStage(stageRoot, ids);
       // Failed mines already dropped their stamp above, so only successful ones are kept.
@@ -636,6 +667,7 @@ export class MemoryManager {
       const proc = spawn(run.command, run.args, {
         env: run.env, stdio: ['ignore', 'ignore', 'pipe'], detached: true
       });
+      this.writer = proc;
       let err = '';
       proc.stderr?.on('data', (d) => { err += d.toString(); });
       // Hard ceiling: a wedged mine used to hold its PID forever AND leave
@@ -665,6 +697,7 @@ export class MemoryManager {
           )
         : null;
       proc.on('close', (code) => {
+        this.writer = null;
         clearTimeout(timer);
         watchdog?.stop();
         if (code === MEMORY_GATE_BUSY_EXIT) {
@@ -677,6 +710,7 @@ export class MemoryManager {
         resolve();
       });
       proc.on('error', () => {
+        this.writer = null;
         clearTimeout(timer);
         watchdog?.stop();
         this.lastMined.delete(id);
