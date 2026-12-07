@@ -2,7 +2,7 @@ import { watchFile, unwatchFile } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
-import { readCodexTail } from './codexUsage';
+import { withCodexTranscript } from './codexUsage';
 
 export function codexCliVersion(command: { file: string; args: string[] } | null, cwd: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   if (!command) return Promise.resolve(null);
@@ -51,6 +51,39 @@ export function watchCodexLaunch(launch: Launch): { stop(): void; finished: Prom
   let ended = Infinity;
   let reading = false;
   let dirty = false;
+  let offset = 0;
+  let identity = '';
+  let partial = Buffer.alloc(0);
+  let oversized = false;
+  function readFirstCompletion() {
+    return withCodexTranscript(launch.file, launch.home, async (file, stat) => {
+      const current = stat.dev + '/' + stat.ino;
+      if (identity !== current || stat.size < offset) {
+        identity = current;
+        offset = 0;
+        partial = Buffer.alloc(0);
+        oversized = false;
+      }
+      while (offset < stat.size && active) {
+        const chunk = Buffer.allocUnsafe(Math.min(65536, stat.size - offset));
+        const { bytesRead } = await file.read(chunk, 0, chunk.length, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+        const data = Buffer.concat([partial, chunk.subarray(0, bytesRead)]);
+        let start = 0;
+        let newline: number;
+        while ((newline = data.indexOf(10, start)) >= 0) {
+          const turn = oversized ? null : firstTurn(data.toString('utf8', start, newline), launch.started, ended);
+          if (turn) return turn;
+          start = newline + 1;
+          oversized = false;
+        }
+        oversized ||= data.length - start > 1024 * 1024;
+        partial = oversized ? Buffer.alloc(0) : data.subarray(start);
+      }
+      return firstTurn(partial.toString('utf8'), launch.started, ended);
+    });
+  }
   let finish!: () => void;
   const finished = new Promise<void>(done => { finish = done; });
   function finishWatch(): void {
@@ -65,7 +98,7 @@ export function watchCodexLaunch(launch: Launch): { stop(): void; finished: Prom
     try {
       while (active && dirty) {
         dirty = false;
-        const turn = await readCodexTail(launch.file, launch.home, text => firstTurn(text, launch.started, ended));
+        const turn = await readFirstCompletion();
         if (!active || !turn) {
           if (ended !== Infinity && !dirty) finishWatch();
           continue;
