@@ -646,6 +646,15 @@ export class PtyManager {
     return r.found ? r.path : null;
   }
 
+  /** Use the same npm shim interpreter as the PTY for an argv-only version probe. */
+  commandForProbe(command: string): { file: string; args: string[] } | null {
+    const path = this.commandPath(command);
+    if (!path) return null;
+    if (process.platform !== 'win32' || /\.(exe|com)$/i.test(path)) return { file: path, args: [] };
+    const shim = this.resolveWindowsShimSpawn(path);
+    return shim ? { file: shim.file, args: shim.script ? [shim.script] : [] } : null;
+  }
+
   /** Session cache of SUCCESSFUL command resolutions, each good for the PATH
    *  it was made against (`gen`): a lookup made before the login shell
    *  answered is made again once it has. A miss is a walk of the PATH's
