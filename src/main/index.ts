@@ -74,7 +74,7 @@ import { KnowledgeManager } from './knowledge';
 import { MemoryReflector, type ReflectSettings } from './reflect';
 import { HandoffJob } from './handoffJob';
 import { PersistStore } from './db';
-import { readAgentUsage, readContextTokens, resolveSessionCwd } from './transcript';
+import { readContextTokens, resolveSessionCwd } from './transcript';
 import { listIssues, listCIRuns } from './github';
 import { SlackWebhookServer, SlackReplyServer, postSlackReply, setSlackPostSink, type SlackInboundMessage } from './slack';
 import { downloadSlackFiles } from '../core/slackFiles';
@@ -781,11 +781,8 @@ const telemetry = new TelemetryCollector({
   resolveSessionId: (agentId) => hive.lastSession(agentId),
   resolveProvider: (agentId) => hive.registry().agents[agentId]?.provider
 });
-// Usage provider (Seam 1) — the INTEGRATION swap: Oscar's telemetry collector (#7)
-// IS the provider, replacing Lane A's interim StubUsageProvider. Same
-// getAgentUsage(agentId) pull seam, so the breaker + cost ledger consumers are
-// untouched; telemetry has a transcript fallback built in, so it works before any
-// live OTel arrives. Codex and Antigravity export no OTel and keep no Claude
+// Telemetry supplies live usage or a session-scoped transcript fallback.
+// Codex and Antigravity export no OTel and keep no Claude
 // transcript: their newest sample, read from their own session files
 // (codexUsage.ts, agyUsage.ts), waits in engineUsage and answers when telemetry
 // has nothing for that agent.
@@ -5825,7 +5822,6 @@ ipcMain.handle('hive:patchAgentRole', (_evt, id: unknown, role: unknown) => {
 ipcMain.handle('hive:archivedAtBoot', () => bootGate.snapshot());
 ipcMain.handle('hive:heldAtBoot', () => bootGate.heldAtBoot());
 ipcMain.handle('hive:history', (_evt, req: unknown) => historyService.page(req));
-ipcMain.handle('hive:agentUsage', (_evt, cwd: unknown) => (typeof cwd === 'string' ? readAgentUsage(cwd) : null));
 ipcMain.handle('hive:agentContext', (_evt, agentId: unknown) => {
   if (typeof agentId !== 'string') return null;
   const tp = hookServer.transcriptPath(agentId);
