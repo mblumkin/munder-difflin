@@ -37,6 +37,7 @@ test('cancel supersedes a delivered steer and replaces an undelivered steer', ()
 
   const delivered = control.takeSteer('worker-delivered');
   assert.match(delivered, /office is shutting down/);
+  assert.match(delivered, /"CLOSING-TIME-ACK #1"/);
   assert.equal(control.snapshot('worker-queued').pendingSteers, 1);
 
   controller.cancel();
@@ -46,7 +47,7 @@ test('cancel supersedes a delivered steer and replaces an undelivered steer', ()
   for (const id of ['god-1', 'worker-delivered', 'worker-queued']) {
     assert.equal(control.snapshot(id).pendingSteers, 1, `${id} has exactly the retraction`);
     const note = control.takeSteer(id);
-    assert.match(note, /^\[CONTROL EVENT #1 · RESUME · issued by the Munder Difflin app\]/);
+    assert.match(note, /^\[CONTROL EVENT #2 · RESUME · issued by the Munder Difflin app\]/);
     assert.match(note, /supersedes every earlier CLOSING TIME instruction/);
     assert.match(note, /Resume normal operation and accept new work/);
     assert.equal(control.takeSteer(id), undefined, `${id} has no stale shutdown steer`);
