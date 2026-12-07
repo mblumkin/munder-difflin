@@ -1,4 +1,6 @@
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
@@ -123,8 +125,7 @@ export async function safeResolve(root: string, rel: string): Promise<string | n
  * own right and not merely a pre-filter.
  */
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW | 0) | (constants.O_NONBLOCK | 0);
-const WRITE_FLAGS =
-  constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW | 0);
+
 
 /**
  * Open a path that `safeResolve` has ALREADY cleared, for reading.
@@ -193,6 +194,7 @@ export async function readFileText(root: string, rel: string): Promise<{
     const buf = await fh.readFile();
     // Reject obvious binary files based on null-byte sniff
     if (buf.includes(0)) return { ok: false, error: 'binary file (not displayable)' };
+    if (!isUtf8(buf)) return { ok: false, error: 'unsupported text encoding (expected UTF-8)' };
     return { ok: true, content: buf.toString('utf8'), path: abs, size: s.size };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -277,15 +279,51 @@ export async function writeFileText(root: string, rel: string, content: string):
 } | { ok: false; error: string }> {
   const abs = await safeResolve(root, rel);
   if (!abs) return { ok: false, error: 'path escapes root' };
-  let fh;
+  const stage = join(dirname(abs), `.md-edit-${randomUUID()}.tmp`);
+  let staged = false;
   try {
-    fh = await open(abs, WRITE_FLAGS, 0o666);
-    await fh.writeFile(content, 'utf8');
+    let original;
+    try {
+      // Require the same write permission as an in-place save, without truncating.
+      original = await open(abs, constants.O_RDWR | (constants.O_NOFOLLOW | 0) | (constants.O_NONBLOCK | 0));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    let before;
+    if (original) {
+      try {
+        before = await original.stat();
+        if (!before.isFile()) return { ok: false, error: 'not a regular file' };
+        if (before.size > MAX_READ_BYTES) return { ok: false, error: 'file too large for the text editor' };
+        const bytes = await original.readFile();
+        if (bytes.includes(0) || !isUtf8(bytes)) return { ok: false, error: 'cannot edit binary or non-UTF-8 text' };
+      } finally { await original.close(); }
+    }
+    const out = await open(stage, 'wx', before ? 0o600 : 0o666);
+    staged = true;
+    try {
+      await out.writeFile(content, 'utf8');
+      if (before) await out.chmod(before.mode & 0o777);
+      await out.sync();
+    } finally { await out.close(); }
+
+    if (await safeResolve(root, rel) !== abs) return { ok: false, error: 'file path changed during save' };
+    if (before) {
+      const current = await lstat(abs);
+      if (before.dev !== current.dev || before.ino !== current.ino || before.ctimeMs !== current.ctimeMs) {
+        return { ok: false, error: 'file changed during save' };
+      }
+      await rename(stage, abs);
+      staged = false;
+    } else {
+      // Publish a new file only if nobody created this name while we wrote.
+      await link(stage, abs);
+    }
     return { ok: true, path: abs };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   } finally {
-    await fh?.close().catch(() => {});
+    if (staged) await unlink(stage).catch(() => {});
   }
 }
 
@@ -524,7 +562,9 @@ export async function renameIn(root: string, fromRel: string, toRel: string): Pr
   try {
     await stat(to);
     return { ok: false, error: 'already exists' };
-  } catch { /* the destination is free, which is what we want */ }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
   try {
     // The destination's parent has to exist; mkdir -p on the caller's behalf
     // would turn a typo'd rename into a tree of empty folders.
