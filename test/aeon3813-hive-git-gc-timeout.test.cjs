@@ -44,11 +44,17 @@ test('a commit never starts inline gc, and the maintenance gc outlives the per-c
     fs.rmSync(home, { recursive: true, force: true });
   });
   hive.gitBin = fakeGit(home);
-  hive.gitTimeoutMs = 300;     // stands in for the 8 s per-call cap
   hive.gitKillGraceMs = 100;
 
   hive.ensureHive();
   await hive.flushGit();
+  // The second successful commit schedules gc. Shorten the ordinary timeout at
+  // that boundary, after real git add/commit have finished under their normal cap.
+  const scheduleGc = hive.maybeScheduleMaintenanceGc.bind(hive);
+  t.mock.method(hive, 'maybeScheduleMaintenanceGc', (root) => {
+    hive.gitTimeoutMs = 300;
+    scheduleGc(root);
+  });
   hive.writeTasks([{ id: 'AEON-9813', title: 't', status: 'todo', dependsOn: [], priority: 0, createdAt: new Date().toISOString() }]);
   await hive.flushGit();
 
@@ -62,6 +68,5 @@ test('a commit never starts inline gc, and the maintenance gc outlives the per-c
   }
   assert.ok(calls.some((a) => Array.isArray(a) && a.includes('gc')), 'the maintenance gc ran');
   assert.ok(calls.includes('gc-finished'), 'the maintenance gc was not killed by the per-call git timeout');
-  // A pass-through call may still hit the shortened cap on a loaded box; only the gc's must not.
   assert.deepEqual(hive.logTail(500).filter((e) => e.kind === 'git-timeout' && /git gc\b/.test(e.message)), [], 'no gc timeout logged');
 });
