@@ -80,7 +80,7 @@ export interface RealtimeActionDeps {
   killAgent(agentId: string): { ok: boolean; error?: string };
   spawnAgent(opts: RealtimeSpawnSpec): Promise<{ ok: boolean; error?: string }>;
   listMissions(): ScheduledMission[];
-  saveMissions(missions: ScheduledMission[]): void;
+  saveMissions(missions: ScheduledMission[]): boolean;
   /** rt-12: register a voice dispatch with the completion watcher so the engine can
    *  detect it finishing and speak the notice. Optional — wired in index.ts. */
   trackDispatch?(d: { correlationId: string; targetAgentId: string; objective?: string; dispatchedAt: number; dispatchMessageId?: string }): void;
@@ -613,10 +613,11 @@ function buildArchive(deps: RealtimeActionDeps, r: ResolvedAgent): () => Promise
  *  commit; the soft path (enable, disable) calls it straight (0.5.2). */
 function editScheduleNow(deps: RealtimeActionDeps, mission: ScheduledMission, action: 'enable' | 'disable' | 'delete'): string {
   const all = deps.listMissions();
+  if (!all.some(m => m.id === mission.id)) throw new Error('The schedule no longer exists.');
   let next: ScheduledMission[];
   if (action === 'delete') next = all.filter((m) => m.id !== mission.id);
   else next = all.map((m) => (m.id === mission.id ? { ...m, enabled: action === 'enable' } : m));
-  deps.saveMissions(next);
+  if (!deps.saveMissions(next)) throw new Error('The schedule change could not be saved.');
   attribute(deps, 'edit_schedule', mission.id, { action });
   return `${action === 'delete' ? 'Deleted' : action === 'enable' ? 'Enabled' : 'Disabled'} the "${mission.label}" schedule.`;
 }
@@ -736,14 +737,22 @@ function proposeConfirm(deps: RealtimeActionDeps, verb: string, a: Record<string
     const missions = deps.listMissions();
     if (!missions.length) return { ok: false, spoken: 'There are no scheduled missions to edit.' };
     const ref = norm(str(a.missionId) || str(a.schedule) || str(a.label) || str(a.target));
-    const m =
-      missions.find((x) => x.id.toLowerCase() === ref) ||
-      missions.find((x) => (x.label || '').toLowerCase() === ref) ||
-      missions.find((x) => (x.label || '').toLowerCase().includes(ref) || x.id.toLowerCase().includes(ref));
-    if (!m) return { ok: false, spoken: ref ? `I couldn't find a schedule matching "${str(a.label) || ref}".` : 'Which schedule should I edit?' };
+    if (!ref) return { ok: false, spoken: 'Which schedule should I edit?' };
+    const id = missions.find(m => norm(m.id) === ref);
+    const exact = missions.filter(m => norm(m.label || '') === ref);
+    const matches = id ? [id] : exact.length ? exact :
+      missions.filter(m => norm(m.label || '').includes(ref) || norm(m.id).includes(ref));
+    if (!matches.length) return { ok: false, spoken: `I couldn't find a schedule matching "${ref}".` };
+    if (matches.length > 1) return { ok: false, spoken: `Several schedules match "${ref}". Say the schedule ID.` };
+    const m = matches[0];
     const raw = norm(str(a.action) || str(a.op));
-    const action: 'enable' | 'disable' | 'delete' =
-      raw.includes('delete') || raw.includes('remove') ? 'delete' : raw.includes('disable') || raw.includes('off') || raw.includes('pause') ? 'disable' : 'enable';
+    const actions: Record<string, 'enable' | 'disable' | 'delete'> = {
+      enable: 'enable', on: 'enable', 'turn on': 'enable', resume: 'enable',
+      disable: 'disable', off: 'disable', 'turn off': 'disable', pause: 'disable',
+      delete: 'delete', remove: 'delete'
+    };
+    if (!Object.hasOwn(actions, raw)) return { ok: false, spoken: 'Should I enable, disable, or delete the schedule?' };
+    const action = actions[raw];
     // 0.5.2: enabling or disabling is reversible and sends nothing now, so
     // it just does; deleting is destructive and asks.
     if (action !== 'delete') {
@@ -773,7 +782,8 @@ function proposeConfirm(deps: RealtimeActionDeps, verb: string, a: Record<string
       : 60;
     const to = str(a.to) || str(a.agentId) || 'god';
     const target = resolveAgent(to, reg);
-    const targetId = 'error' in target ? 'god' : target.id;
+    if ('error' in target) return { ok: false, spoken: target.error };
+    const targetId = target.id;
     const mission: ScheduledMission = {
       id: `voice-${slug(label)}-${shortId()}`,
       label,
@@ -785,7 +795,7 @@ function proposeConfirm(deps: RealtimeActionDeps, verb: string, a: Record<string
     pending = {
       verb, confirmWord: 'schedule', targetLabel: label, createdAt: Date.now(),
       commit: async () => {
-        deps.saveMissions([...deps.listMissions(), mission]);
+        if (!deps.saveMissions([...deps.listMissions(), mission])) throw new Error('The new schedule could not be saved.');
         attribute(deps, 'create_schedule', mission.id, { title: label.slice(0, 120) });
         return `Created the "${label}" schedule — every ${minutes} minutes to ${targetId}.`;
       }
