@@ -21,8 +21,9 @@
  * No electron import.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { open, stat, readFile } from 'node:fs/promises';
+import { stat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readLineTail } from './integrationActivity';
 import { hardKillTree } from './procKill';
 import {
   LIMIT_ENGINES, parseAgyUsage, parseClaudeAccount, parseClaudeRateLimits, parseCodexAccount, parseCodexRateLimits, parseGrokCreditsTail, parseGrokSettingsTier, parseOpencodeAccount,
@@ -183,7 +184,7 @@ export class UsageLimits {
     const settings = await this.changedGrokFile('settings', settingsPath, () => readFile(settingsPath, 'utf8'));
     const tier = settings === null ? null : parseGrokSettingsTier(settings);
     if (tier) this.accounts.set('grok', { plan: tier, apiKey: false });
-    const log = await this.changedGrokFile('log', logPath, () => readTail(logPath, GROK_TAIL_BYTES));
+    const log = await this.changedGrokFile('log', logPath, () => readLineTail(logPath, GROK_TAIL_BYTES));
     if (log === null) return;
     const row = parseGrokCreditsTail(log);
     this.grokUnrecognised = row === 'unrecognised';
@@ -227,21 +228,6 @@ export class UsageLimits {
     if (!windows) return false;
     this.readings.set('antigravity', { windows, plan: null, asOf: this.now(), fromAgent: null, source: 'agy-usage' });
     return true;
-  }
-}
-
-/** The last `bytes` of a file, starting at a whole line. */
-async function readTail(path: string, bytes: number): Promise<string> {
-  const file = await open(path, 'r');
-  try {
-    const { size } = await file.stat();
-    const start = Math.max(0, size - bytes);
-    const chunk = Buffer.alloc(size - start);
-    await file.read(chunk, 0, chunk.length, start);
-    const text = chunk.toString('utf8');
-    return start === 0 ? text : text.slice(text.indexOf('\n') + 1);
-  } finally {
-    await file.close();
   }
 }
 

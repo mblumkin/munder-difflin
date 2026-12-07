@@ -15,7 +15,7 @@
  * Electron free, so test/v056-integration-activity.test.cjs drives it on a
  * temp directory.
  */
-import { open, type FileHandle } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import {
   ACTIVITY_LIMIT,
   activityItemFor,
@@ -31,9 +31,13 @@ export const ACTIVITY_TAIL_BYTES = 4 * 1024 * 1024;
 /** The last `maxBytes` of a file as text, starting at a whole line. Empty when
  *  the file is missing, empty or unreadable. */
 export async function readLogTail(path: string, maxBytes: number = ACTIVITY_TAIL_BYTES): Promise<string> {
-  let fh: FileHandle | undefined;
+  return readLineTail(path, maxBytes).catch(() => '');
+}
+
+/** The same whole-line window, with I/O failures visible to callers that cache reads. */
+export async function readLineTail(path: string, maxBytes: number): Promise<string> {
+  const fh = await open(path, 'r');
   try {
-    fh = await open(path, 'r');
     const { size } = await fh.stat();
     const len = Math.min(size, Math.max(0, Math.floor(maxBytes)));
     if (len <= 0) return '';
@@ -54,10 +58,8 @@ export async function readLogTail(path: string, maxBytes: number = ACTIVITY_TAIL
       text = nl < 0 ? '' : text.slice(nl + 1);
     }
     return text;
-  } catch {
-    return '';
   } finally {
-    if (fh) await fh.close().catch(() => undefined);
+    await fh.close();
   }
 }
 
