@@ -146,9 +146,9 @@ export class RosterStore {
     const p = rosterPath(home);
     try {
       mkdirSync(home, { recursive: true });
-      const existing = this.read();
+      const existing = !this.wrote && entryCount(snap) === 0 ? this.read() : null;
 
-      if (!this.wrote && existing && entryCount(existing) > 0 && entryCount(snap) === 0) {
+      if (existing && entryCount(existing) > 0) {
         // Back it up anyway: what is on disk right now is exactly what we are
         // protecting, and a copy of it costs nothing. `wrote` stays false: the
         // guard disarms only when a non-empty write lands, never on a refusal.
@@ -190,7 +190,7 @@ export class RosterStore {
    * full of agents whose sessions, memory and inboxes no longer exist. Archived
    * before deletion, so the reset can be recovered from the latest backup.
    */
-  archive(): void {
+  archive(): { recoveryPath: string; error: string } | undefined {
     const home = this.home();
     if (!home) return;
     const p = rosterPath(home);
@@ -198,7 +198,9 @@ export class RosterStore {
       if (!existsSync(p)) return;
       this.backup(home, p, 'reset');
       rmSync(p, { force: true });
-    } catch { /* a reset must never fail on this */ }
+    } catch (error) {
+      return { recoveryPath: p, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   /**
@@ -219,14 +221,17 @@ export class RosterStore {
    */
   private backup(home: string, p: string, reason: string): void {
     try {
-      if (!existsSync(p)) return;
+      if (reason !== 'reset' && !existsSync(p)) return;
       const dir = rosterBackupDir(home);
       mkdirSync(dir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       this.backupSeq += 1;
       const fresh = `roster-${stamp}-${this.backupSeq}-${reason}.json`;
       copyFileSync(p, join(dir, fresh));
-    } catch { /* a failed backup must never block the write */ }
+    } catch (error) {
+      if (reason === 'reset') throw error;
+      return; // Ordinary saves may continue if the backup folder is unavailable.
+    }
     this.sinceReap += 1;
     if (this.sinceReap >= PRUNE_EVERY) {
       this.sinceReap = 0;

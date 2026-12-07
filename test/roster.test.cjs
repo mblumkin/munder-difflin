@@ -218,3 +218,25 @@ test('queues and selection round-trip, and a bad queues field degrades to empty'
   assert.deepEqual(coerced.queues, {});
   assert.equal(coerced.selectedId, null);
 });
+
+test('reset returns the recovery path and preserves the original if the backup fails', t => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = storeAt(home);
+  assert.equal(store.write(snapshot([{ id: 'a' }])).ok, true);
+  const original = fs.readFileSync(rosterPath(home));
+  fs.writeFileSync(rosterBackupDir(home), 'blocks creation of backup file');
+  const result = store.archive();
+  assert.deepEqual(fs.readFileSync(rosterPath(home)), original);
+  assert.equal(result.recoveryPath, rosterPath(home));
+});
+
+test('a non-empty save backs up the old file without reading it into JS', t => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.equal(storeAt(home).write(snapshot([{ id: 'old' }])).ok, true);
+  const read = t.mock.method(fs, 'readFileSync');
+  assert.equal(storeAt(home).write(snapshot([{ id: 'new' }])).ok, true);
+  assert.equal(read.mock.calls.filter(call => call.arguments[0] === rosterPath(home)).length, 0);
+  assert.equal(backupsIn(home).length, 1);
+});
