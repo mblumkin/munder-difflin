@@ -17,7 +17,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 // AEON-3727's ephemeralWorkerTick calls workerUnreadGodRequests; a body the vm lacks throws as '[worker] tick error:'.
-const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick'];
+const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick', 'nudgeWorkerNotice'];
 const OPTIONAL = ['adoptChecked', 'adoptRestoredWorkers'];
 const rehydratePath = path.resolve(__dirname, '..', 'src/main/workerRehydrate.ts');
 
@@ -51,7 +51,7 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
   };
   const ptys = [];
   const liveWorkers = new Map();   // a restart: nothing in memory
-  const calls = { kill: [], teardown: [], notices: [], inbox: [], askers: {} };
+  const calls = { kill: [], teardown: [], notices: [], submits: [], inbox: [], askers: {} };
   const rehydrate = fs.existsSync(rehydratePath) ? require('./load-ts.cjs')(rehydratePath) : {};
   const context = {
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: clock, GC_SWEEP_MS: 60_000,
@@ -77,7 +77,10 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
     wrapCheck: async () => false, autosaveWip: async () => [], sentHandoffInform: () => false,
     // 0.6.0 merged tick: refusals go through nudgeWorkerNotice; releases tell the temp's asker and card; the spawn
     // queue is idle here (worker-launch covers it).
-    nudgeWorkerNotice: (pid, notice) => calls.notices.push([pid, notice]), resolveMaxTempsPerAgent: () => 4,
+    ptyToAgent: { get: (id) => ptys.includes(id) ? id : undefined },
+    inferAgentProvider: () => 'claude',
+    ptySubmitter: { submit: async (req) => { calls.submits.push(req); return { outcome: 'submitted' }; } },
+    resolveMaxTempsPerAgent: () => 4,
     onTempFinished() {}, noteCloneSource() {},
     // Adoption sets from to ORCHESTRATOR_ASKER (index.ts); record it per subject so the reap cases can assert god.
     informTempAsker: (from, ...a) => { calls.askers[a[0]] = from; calls.notices.push(a); },
@@ -89,6 +92,7 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
   const { ephemeralWorkerTick, WORKER_DONE_GRACE_MS } = vm.runInNewContext(liveBodies(), context);
   return {
     root, liveWorkers, calls, ptys, hire, GRACE: WORKER_DONE_GRACE_MS, tick: ephemeralWorkerTick,
+    setUsed: (tokens) => { used = tokens; },
     advance: (ms) => { clock += ms; }, now: () => clock,
     doneAt: (id, ms) => fs.writeFileSync(path.join(root, 'agents', id, 'outbox', '.sent', `d${ms}.json`),
       JSON.stringify({ from: id, to: 'god', act: 'done', created_at: new Date(ms).toISOString() })),
@@ -116,6 +120,28 @@ test('after a restart, a restored worker idle past the timeout is reaped, and on
     'a worker idle past the timeout after a restart was never reaped');
   assert.equal(h.calls.askers[`[worker reaped — idle] ${idle}`], 'god', 'an adopted worker\'s reap notice went to someone other than god');
   assert.ok(!h.calls.notices.some(([subject]) => subject.includes(recent)), 'a worker inside its done grace was reaped');
+});
+
+test('a working temp gets each token-cap page through its PTY and inbox once', async (t) => {
+  const h = harness(t);
+  const id = h.hire('budget', { tokenCap: 1000 });
+  h.ptys.push(id);
+  for (const tokens of [699, 700, 701, 900, 999, 1001, 1002]) {
+    h.setUsed(tokens);
+    await h.tick();
+  }
+  assert.deepEqual(h.calls.inbox.map((m) => m.subject), [
+    'Token cap 70%: wrap as you go', 'Token cap 90%: wrap as you go', 'Token cap reached: wrap now'
+  ]);
+  assert.equal(h.calls.submits.length, 3, 'all three pages reach the PTY submitter');
+  for (const [i, req] of h.calls.submits.entries()) {
+    assert.equal(req.ptyId, id);
+    assert.equal(req.source, 'nudge');
+    assert.equal(req.idle, false);
+    assert.ok(req.text.includes(h.calls.inbox[i].subject));
+    assert.ok(req.text.includes(h.calls.inbox[i].body));
+  }
+  assert.deepEqual(h.calls.kill, []);
 });
 
 test('after a restart, the token cap from the spawn request is enforced', async (t) => {
