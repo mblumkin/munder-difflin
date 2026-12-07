@@ -26,6 +26,29 @@ test("a foreign parent hook cannot take another worker's session", () => {
   assert.equal(s.clearGate('worker2'), 'go');
 });
 
+test('a confirmed anonymous child keeps an activity lease after a lost or misrouted stop', () => {
+  let now = 0;
+  const s = new SwitchClear(() => now);
+  const hook = (event, sessionId = 'A', extra = {}) => s.noteHook({ event, sessionId, agentId: 'worker', ...extra });
+  const child = { agentId: 'unpaired', agentType: 'explorer' };
+  hook('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  for (const event of ['PreToolUse', 'PostToolUse']) {
+    hook(event, 'A', { tool: 'Agent', toolInput: { run_in_background: true } });
+  }
+  hook('Stop');
+  hook('PreToolUse', 'B', { tool: 'Bash' });
+  hook('SubagentStop', 'B', child);
+  hook('PreToolUse', 'A', child);
+  now += 30 * 60_000;
+  assert.equal(s.clearGate('worker'), 'hold');
+  hook('PostToolUse', 'A', child);
+  now += 29 * 60_000;
+  assert.equal(s.clearGate('worker'), 'hold');
+  now += 2 * 60_000;
+  assert.equal(s.clearGate('worker'), 'go');
+});
+
 test('late stops from the old session cannot clear the current child', () => {
   const { s, hook, gate } = fixture();
   hook('SessionStart', 'old');
@@ -132,4 +155,46 @@ test('a stray parent hook preserves both launches from the displaced session', (
   hook('PreToolUse', 'current', { tool: 'Bash' });
   hook('SubagentStop', 'stray', { agentId: 'child', agentType: 'worker' });
   assert.equal(gate(), 'go');
+});
+
+test('Codex child hooks name the child and share the session with the hive worker', () => {
+  const { s, hook, gate } = fixture();
+  hook('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  const child = { agentId: 'child-thread-id', agentType: 'explorer' };
+  hook('SubagentStart', 'current', child);
+  assert.equal(gate(), 'hold');
+  hook('SubagentStop', 'current', child);
+  assert.equal(gate(), 'go');
+});
+
+test('an interrupted native child expires, while tool and other activity extend its hold', () => {
+  let now = 0;
+  const s = new SwitchClear(() => now);
+  const root = event => s.noteHook({ event, agentId: 'worker', sessionId: 'root' });
+  const child = event => s.noteHook({ event, agentId: 'X', agentType: 'explorer', sessionId: 'root' });
+  const minute = 60_000;
+  root('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  child('SubagentStart');
+  root('Stop');
+  root('Stop');
+  now += 29 * minute;
+  child('PreToolUse');
+  child('PreToolUse');
+  now += 30 * minute;
+  child('PostToolUse');
+  now += 30 * minute;
+  assert.equal(s.clearGate('worker'), 'hold');
+  child('PostToolUse');
+  now += 29 * minute;
+  child('Notification');
+  now += 29 * minute;
+  assert.equal(s.clearGate('worker'), 'hold');
+  now += 2 * minute;
+  assert.equal(s.clearGate('worker'), 'go');
+  child('PreToolUse');
+  assert.equal(s.clearGate('worker'), 'hold');
+  now += 121 * minute;
+  assert.equal(s.clearGate('worker'), 'go');
 });

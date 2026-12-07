@@ -4063,7 +4063,7 @@ export class HiveManager {
       let config = codexAgentConfig(existsSync(join(userHome, 'config.toml'))
         ? readFileSync(join(userHome, 'config.toml'), 'utf8') : '');
       if (shim) {
-        const events = ['PreToolUse', 'PostToolUse', 'Stop', 'SubagentStop',
+        const events = ['PreToolUse', 'PostToolUse', 'Stop', 'SubagentStart', 'SubagentStop',
           'SessionStart', 'UserPromptSubmit', 'PreCompact', 'PostCompact'];
         // Preserve the existing Windows .cmd shape: nested command quotes pass
         // through a different shell stack there (#350). The reported Codex bug
