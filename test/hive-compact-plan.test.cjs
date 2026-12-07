@@ -5,18 +5,20 @@ const vm = require('node:vm');
 const { HIVE_COMPACT_SCRIPT } = require('./load-ts.cjs')('src/shared/hiveCompact.ts');
 
 // Run the generated CLI with a deterministic git and in-memory filesystem.
-function run({ failure, shared = false, empty = false, malformed = false } = {}) {
+function run({ failure, shared = false, empty = false, malformed = false, directory = '/private' } = {}) {
   const calls = [], output = [];
+  let rewrite;
   const id = '1'.repeat(40);
   const add = (file) => ':000000 100644 ' + '0'.repeat(40) + ' ' + id + ' A\0' + file + '\0';
   const stop = {};
   const context = {
     ROOT: '/fixture', GO: true, path: require('node:path'),
     fs: { existsSync: () => true, writeFileSync() {}, unlinkSync() {}, rmSync() {} },
-    appearsRunning: () => false, privateRoot: () => '/private',
+    appearsRunning: () => false, privateRoot: () => directory,
     console: { log: s => output.push(s), error: s => output.push(s) },
     process: { exit: () => { throw stop; } },
-    git(args) {
+    git(args, options) {
+      if (args[0] === 'filter-branch') rewrite = { args, options };
       const cmd = args.includes('gc') ? 'gc' : args[0];
       calls.push(cmd);
       const last = cmd === 'count-objects' && calls.includes('gc');
@@ -34,7 +36,7 @@ function run({ failure, shared = false, empty = false, malformed = false } = {})
   try {
     vm.runInNewContext(HIVE_COMPACT_SCRIPT.slice(start, end) + HIVE_COMPACT_SCRIPT.slice(HIVE_COMPACT_SCRIPT.indexOf('const before =')), context);
   } catch (e) { if (e !== stop) throw e; }
-  return { calls, output: output.join('\n') };
+  return { calls, rewrite, output: output.join('\n') };
 }
 test('failed inventory refuses before planning, successful empty index permits removal', () => {
   const bad = run({ failure: 'ls-files' });
@@ -58,3 +60,18 @@ for (const failure of ['reflog', 'gc', 'final count', 'malformed count']) {
     if (failure === 'reflog') assert.ok(!result.calls.includes('gc'));
   });
 }
+test('the index filter receives the literal list filename separately from its command', () => {
+  const directory = "/private/a folder ' with \" quotes $ and `";
+  const { rewrite } = run({ directory });
+  const filter = rewrite.args[rewrite.args.indexOf('--index-filter') + 1];
+  assert.ok(!filter.includes(directory));
+  assert.match(filter, /--pathspec-from-file="\$MD_COMPACT_PATHS"/);
+  assert.equal(rewrite.options.listFile, require('node:path').join(directory, 'compact.paths'));
+});
+test('a failed rewrite explains how to inspect recovery refs before retrying', () => {
+  const { calls, output } = run({ failure: 'filter-branch' });
+  assert.match(output, /ref state is unknown/i);
+  assert.match(output, /inspect.*refs\/original.*before retrying/i);
+  assert.ok(!calls.includes('reflog'));
+  assert.ok(!calls.includes('gc'));
+});

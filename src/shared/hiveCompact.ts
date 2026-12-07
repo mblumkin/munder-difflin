@@ -173,7 +173,7 @@ function git(args, opts) {
   const res = spawnSync(GIT, args, {
     cwd: ROOT, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024,
     input: opts && opts.input, stdio: opts && opts.inherit ? 'inherit' : 'pipe',
-    env: privateGitEnv()
+    env: opts && opts.listFile ? { ...privateGitEnv(), MD_COMPACT_PATHS: opts.listFile } : privateGitEnv()
   });
   try {
     PRIVATE.initialPackedRefs = finishPackedRefsSync(publishPackedRefs(fs, process.platform, path.join(REAL_GIT, 'packed-refs'),
@@ -290,10 +290,10 @@ fs.writeFileSync(listFile, dead.map(([p]) => ':(literal)' + p).join('\\0') + '\\
 
 console.log('');
 console.log('Rewriting. This walks every commit and takes minutes on a large hive.');
-const filter = 'git rm --cached -q --ignore-unmatch --pathspec-from-file=' + JSON.stringify(listFile) + ' --pathspec-file-nul';
-const rewrite = git(['filter-branch', '-f', '--index-filter', filter, '--prune-empty', '--tag-name-filter', 'cat', '--', '--all'], { inherit: true });
+const filter = 'git rm --cached -q --ignore-unmatch --pathspec-from-file="$MD_COMPACT_PATHS" --pathspec-file-nul';
+const rewrite = git(['filter-branch', '-f', '--index-filter', filter, '--prune-empty', '--tag-name-filter', 'cat', '--', '--all'], { inherit: true, listFile });
 fs.unlinkSync(listFile);
-if (!rewrite.ok) die('filter-branch failed. The repo is unchanged apart from .git/refs/original, which you can delete.');
+if (!rewrite.ok) die('filter-branch failed. The ref state is unknown. Inspect current refs and any recovery refs under refs/original before retrying.');
 
 fs.rmSync(path.join(ROOT, '.git', 'refs', 'original'), { recursive: true, force: true });
 const expire = git(['reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all']);
