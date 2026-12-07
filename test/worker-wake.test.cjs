@@ -64,7 +64,7 @@ test('failed or abandoned renderer claim leaves worker mail eligible for the mai
   assert.deepEqual(w.decide([fact({ lastOutputAt: now - WORKER_WAKE_IDLE_MS - 1 })], now + 501), ['alice']);
 
   const abandoned = new WorkerWakeWatchdog();
-  abandoned.claimRendererInbox('alice', ['mail-1'], now);
+  abandoned.claimRendererInbox('alice', ['mail-1'], now, () => false);
   assert.deepEqual(abandoned.decide([fact({ lastOutputAt: now - WORKER_WAKE_IDLE_MS - 1 })], now + 30_001), ['alice']);
 });
 
@@ -263,4 +263,47 @@ test('the nudge text matches the renderer guardrail exactly', () => {
   // If the renderer's nudge wording ever changes, update WORKER_WAKE_NUDGE to match.
   assert.equal(WORKER_WAKE_NUDGE.length > 100, true);
   assert.match(WORKER_WAKE_NUDGE, /read your inbox/i);
+});
+
+test('a live renderer retains its reservation during a slow delivery', () => {
+  const w = new WorkerWakeWatchdog();
+  const at = 200_000;
+  const claim = w.claimRendererInbox('alice', ['mail-1'], at, () => true);
+  const later = at + 125_000;
+  assert.deepEqual(w.decide([fact()], later), []);
+  assert.equal(w.claimRendererInbox('alice', ['mail-1'], later).status, 'busy');
+  w.completeRendererInbox('alice', claim.token, true, later + 1);
+  assert.equal(w.claimRendererInbox('alice', ['mail-1'], later + 2).status, 'delivered');
+});
+
+test('losing the renderer frees its wake and stale completion cannot clear the new claim', () => {
+  const w = new WorkerWakeWatchdog();
+  let alive = true;
+  const first = w.claimRendererInbox('alice', ['mail-1'], 200_000, () => alive);
+  alive = false;
+  const second = w.claimRendererInbox('alice', ['mail-1'], 200_001, () => true);
+  assert.equal(second.status, 'claimed');
+  w.completeRendererInbox('alice', first.token, true, 200_002);
+  assert.equal(w.claimRendererInbox('alice', ['mail-1'], 200_003).status, 'busy');
+});
+
+test('turn hooks in the same millisecond follow arrival order', () => {
+  for (const [first, second, open] of [['PostToolUse', 'Stop', false], ['Stop', 'PostToolUse', true]]) {
+    const w = new WorkerWakeWatchdog();
+    w.noteHook('alice', first, undefined, 200_000);
+    w.noteHook('alice', second, undefined, 200_000);
+    assert.equal(w.openTurn('alice', 200_001), open);
+  }
+});
+
+test('a live renderer whose delivery hangs releases the reservation after five minutes', () => {
+  const at = 200_000;
+  for (const retry of ['main', 'renderer']) {
+    const w = new WorkerWakeWatchdog();
+    w.claimRendererInbox('alice', ['mail-1'], at, () => true);
+    const limit = at + 5 * 60_000;
+    assert.equal(w.explain(fact(), limit - 1), 'renderer-claim');
+    if (retry === 'main') assert.deepEqual(w.decide([fact()], limit), ['alice']);
+    else assert.equal(w.claimRendererInbox('alice', ['mail-1'], limit).status, 'claimed');
+  }
 });

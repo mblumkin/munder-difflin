@@ -5742,11 +5742,14 @@ ipcMain.handle('hive:inbox', (_evt, id: unknown) => (typeof id === 'string' ? hi
 // Renderer queue and main watchdog arbitrate worker inbox nudges through one
 // main-process record. Claim is synchronous on the main event loop, so a beat
 // cannot interleave between checking freshness and reserving the prompt.
-ipcMain.handle('hive:claimWorkerInboxWake', (_evt, agentId: unknown) => {
+ipcMain.handle('hive:claimWorkerInboxWake', (evt, agentId: unknown) => {
   if (typeof agentId !== 'string' || !agentId || agentId === hive.registry()?.godId || !ptyForAgent(agentId)) {
     return { status: 'busy' as const };
   }
-  return workerWake.claimRendererInbox(agentId, hive.inbox(agentId).map((m) => m.id).filter(Boolean));
+  const frame = evt.senderFrame;
+  if (!frame) return { status: 'busy' as const };
+  return workerWake.claimRendererInbox(agentId, hive.inbox(agentId).map((m) => m.id).filter(Boolean),
+    Date.now(), () => !frame.isDestroyed() && !frame.detached);
 });
 ipcMain.handle('hive:completeWorkerInboxWake', (_evt, agentId: unknown, token: unknown, sent: unknown) => {
   if (typeof agentId !== 'string' || typeof token !== 'number' || typeof sent !== 'boolean') return;

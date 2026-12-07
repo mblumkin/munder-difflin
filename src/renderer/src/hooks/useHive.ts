@@ -1273,7 +1273,7 @@ export function useHive(config: HarnessConfig | null): void {
         );
         if (wakeClaim !== null) {
           try { await window.cth.completeWorkerInboxWake(target.id, wakeClaim, sent === true); }
-          catch { /* the claim expires; the main watchdog still sees the inbox */ }
+          catch { /* the watchdog can retry on frame loss or five minutes after reservation */ }
           wakeClaim = null;
         }
         // A person was typing in that terminal when main came to type: nothing
@@ -1355,7 +1355,7 @@ export function useHive(config: HarnessConfig | null): void {
       } finally {
         if (wakeClaim !== null) {
           try { await window.cth.completeWorkerInboxWake(target.id, wakeClaim, false); }
-          catch { /* expiry releases an abandoned claim */ }
+          catch { /* frame loss or the five-minute ceiling releases the reservation */ }
         }
         inFlight.delete(flightKey);
         if (submitting.get(target.ptyId!)?.messageId === next.id) submitting.delete(target.ptyId!);
