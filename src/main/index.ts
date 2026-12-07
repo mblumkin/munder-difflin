@@ -6368,8 +6368,11 @@ ipcMain.handle('app:resetAll', async () => {
   // hive — archived into roster-backups/ rather than deleted, and cleared as the
   // active file so re-selecting this folder later doesn't resurrect agents whose
   // sessions and memory are gone.
-  try { roster.archive(); }
-  catch (e) { console.error('[reset] roster.archive:', e); }
+  const recovery = roster.archive();
+  if (recovery) {
+    console.error('[reset] roster archive failed:', recovery.error);
+    dialog.showErrorBox('Roster preserved during reset', 'The roster could not be archived. You can recover it from ' + recovery.recoveryPath);
+  }
   // Back to first-run defaults, then relaunch clean so all in-memory services
   // re-bootstrap from scratch and the renderer lands on onboarding.
   resetConfig();
