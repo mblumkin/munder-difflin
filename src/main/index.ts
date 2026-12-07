@@ -114,7 +114,7 @@ import { adoptArchiveSide } from '../core/archiveSide';
 import { initCompletionWatcher } from './realtimeCompletionWatcher';
 import type { TaskCard, InboxMessage } from './realtimeCompletionWatcher';
 import { TelemetryCollector } from './telemetry';
-import { CodexUsageScheduler } from './codexUsage';
+import { CodexUsageScheduler, type CodexUsageTail, type CodexRateLimitsTail } from './codexUsage';
 import { AgyUsageScheduler } from './agyUsage';
 import { UsageLimits, engineEnv } from './usageLimits';
 import { limitsAnswer } from '../shared/limitsText';
@@ -787,7 +787,8 @@ const telemetry = new TelemetryCollector({
 // transcript: their newest sample, read from their own session files
 // (codexUsage.ts, agyUsage.ts), waits in engineUsage and answers when telemetry
 // has nothing for that agent.
-const engineUsage = new Map<string, AgentUsageSample>();
+const engineUsage = new Map<string, AgentUsageSample & Pick<CodexUsageTail, 'context'>>();
+const fleetCodexLimits = new Map<string, CodexRateLimitsTail>();
 const usageProvider: UsageProvider = {
   getAgentUsage: (agentId) => telemetry.getAgentUsage(agentId) ?? engineUsage.get(agentId) ?? null
 };
@@ -860,7 +861,10 @@ const codexUsage = new CodexUsageScheduler({
     return join(root, 'agents', agentId, '.codex');
   },
   ingest: (sample) => { engineUsage.set(sample.agentId, sample); },
-  limits: (agentId, tail) => usageLimits.noteCodexSession(agentId, tail)
+  limits: (agentId, tail) => {
+    if (tail.ts >= (fleetCodexLimits.get(agentId)?.ts ?? 0)) fleetCodexLimits.set(agentId, tail);
+    usageLimits.noteCodexSession(agentId, tail);
+  }
 });
 // An agy agent's tokens, from its conversation's transcript_full.jsonl
 // under ~/.gemini/antigravity-cli/brain, keyed by the hook's session_id. Read
@@ -955,7 +959,10 @@ function inboxWakeFor(agentId: string): string | null {
   return inboxNudgeText(mail, hive.inboxPath(agentId), opts);
 }
 hookServer.setUsageObserver(({ agentId, transcriptPath, sessionId, model }) => {
-  codexUsage.schedule(agentId, transcriptPath, sessionId, model);
+  const pty = ptyForAgent(agentId);
+  const opts = pty ? agentRuns.get(pty)?.opts : undefined;
+  const launchModel = modelFromArgs(opts?.args ?? []) ?? modelFromArgs(tokenizeCommand(opts?.command ?? ''));
+  codexUsage.schedule(agentId, transcriptPath, sessionId, model || launchModel || '');
   agyUsage.schedule(agentId, sessionId, model);
 });
 hookServer.setRateLimitsObserver((agentId, raw) => usageLimits.noteClaudeStatus(agentId, raw));
@@ -1510,6 +1517,7 @@ function teardownPty(id: string, reason: TeardownReason): void {
     // A replacement using this id needs a new usage counter, not the dead PTY's.
     try { telemetry.forgetAgent(agentId); } catch { /* best-effort */ }
     engineUsage.delete(agentId);
+    fleetCodexLimits.delete(agentId);
     try { codexUsage.forget(agentId); } catch { /* best-effort */ }
     try { agyUsage.forget(agentId); } catch { /* best-effort */ }
     // And the live count guard: the next run of this id starts fresh (liveCount.ts).
@@ -2733,7 +2741,8 @@ ipcMain.on('floor:state', (_evt, state: unknown) => {
 function writeFleetSnapshot(): void {
   // The body lives in src/core/fleet.ts; the window's
   // one contribution is the floor state.
-  writeFleet({ hive, telemetry, costTotals, breaker, hookHealth: () => hookServer.health(), contextFor: (id) => hookServer.contextFor(id), floor: () => floorState });
+  writeFleet({ hive, telemetry, costTotals, breaker, codexUsageFor: id => engineUsage.get(id),
+    codexLimitsFor: id => fleetCodexLimits.get(id), hookHealth: () => hookServer.health(), contextFor: (id) => hookServer.contextFor(id), floor: () => floorState });
 }
 
 /** Arm the heartbeat with an adaptive, self-rescheduling cadence (recursive

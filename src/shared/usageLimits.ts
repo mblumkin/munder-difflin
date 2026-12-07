@@ -197,7 +197,7 @@ export function parseCodexRateLimitsTail(text: string): { windows: LimitWindow[]
     if (event?.type !== 'event_msg' || payload?.type !== 'token_count') continue;
     const parsed = parseCodexRateLimits(payload.rate_limits);
     const ts = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
-    if (!parsed || !Number.isFinite(ts)) continue;
+    if (!parsed?.windows.length || !Number.isFinite(ts)) continue;
     return { ...parsed, ts };
   }
   return null;

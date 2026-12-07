@@ -13,11 +13,16 @@ import type { TelemetryCollector } from '../main/telemetry';
 import type { CostLedgerTotals } from '../main/costLifetime';
 import type { CircuitBreaker } from '../main/breaker';
 
+import type { CodexUsageTail, CodexRateLimitsTail } from '../main/codexUsage';
+import { codexFleetCost } from '../main/pricing';
+
 export interface FleetDeps {
   hive: HiveManager;
   telemetry: Pick<TelemetryCollector, 'snapshot'>;
   costTotals: Pick<CostLedgerTotals, 'refresh' | 'usdFor'>;
   breaker: Pick<CircuitBreaker, 'levelFor'>;
+  codexUsageFor: (id: string) => (CodexUsageTail & { model: string | null }) | undefined;
+  codexLimitsFor: (id: string) => CodexRateLimitsTail | undefined;
   /** The hook listener's own health, published as `hooks`. */
   hookHealth: () => unknown;
   /** An agent's context as its status line last said it (the hook listener's `contextFor`). */
@@ -43,16 +48,21 @@ export function writeFleet(d: FleetDeps): void {
     const agents = Object.entries(reg.agents)
       .filter(([, a]) => isLive(a) || a.sleeping)
       .map(([id, a]) => {
-        const u = usageById.get(id);
+        const codex = a.provider === 'codex' ? d.codexUsageFor(id) : undefined;
+        const u = codex ?? usageById.get(id);
         const spans = snap.spans[id] ?? [];
         const tokens = u ? u.input + u.output + u.cacheRead + u.cacheCreation : 0;
         // `usd` is LIFETIME (reset-corrected). Until the first fold completes we
         // fall back to the session figure rather than publishing a cold $0.
         const lifetime = costTotals.usdFor(id);
-        const sessionUsd = u ? Number(u.usd.toFixed(4)) : 0;
+        const estimate = codex && codexFleetCost(codex.model, { inputTokens: codex.input, outputTokens: codex.output,
+          cacheReadTokens: codex.cacheRead, cacheWriteTokens: codex.cacheCreation });
+        const dollars = codex ? estimate : usageById.get(id)?.usd;
+        const sessionUsd = dollars == null ? (a.provider === 'codex' ? null : 0) : Number(dollars.toFixed(4));
+        const limits = a.provider === 'codex' ? d.codexLimitsFor(id) : undefined;
         // The context fill god's roster shows as ctx NN%, so any
         // agent can watch it and ask for a compact (compact-requests/).
-        const ctx = d.contextFor(id);
+        const ctx = codex?.context ?? d.contextFor(id);
         return {
           id,
           sleeping: a.sleeping === true,
@@ -63,7 +73,16 @@ export function writeFleet(d: FleetDeps): void {
           isGod: !!a.isGod,
           breaker: breaker.levelFor(id),
           tokens,
-          usd: lifetime === null ? sessionUsd : Number(lifetime.toFixed(4)),
+          usd: lifetime === null || (codex && lifetime === 0) ? sessionUsd : Number(lifetime.toFixed(4)),
+          ...(a.provider === 'codex' ? {
+            sessionUsdSource: estimate != null ? 'standard-api-estimate' : null,
+            rate_limits: limits ? Object.fromEntries([
+              ['as_of', new Date(limits.ts).toISOString()],
+              ...limits.windows.filter(w => w.kind === 'weekly' || w.kind === '5h').map(w => [
+                w.kind, { used_percent: w.usedPercent, resets_at: w.resetsAt === null ? null : w.resetsAt / 1000 }
+              ])
+            ]) : null
+          } : {}),
           sessionUsd,
           lastTool: spans.length ? spans[spans.length - 1].tool : null,
           lastActiveSecAgo: u ? Math.round((now - u.ts) / 1000) : null,

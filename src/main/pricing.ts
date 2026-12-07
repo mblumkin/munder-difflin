@@ -40,6 +40,10 @@ const FABLE: ModelPrice = { inputPerM: 10, outputPerM: 50, cacheReadPerM: 0.25, 
  * https://platform.claude.com/docs/en/about-claude/pricing
  */
 const PER_ID: Record<string, ModelPrice> = {
+  // Standard short-context API equivalents, 30-minute cache writes (developers.openai.com/api/docs/pricing).
+  'gpt-6.2-astra': { inputPerM: 8, outputPerM: 40, cacheReadPerM: 0.4, cacheWritePerM: 10 },
+  'gpt-6.2-sol': { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5 },
+  'gpt-6-astra': { inputPerM: 10, outputPerM: 50, cacheReadPerM: 1, cacheWritePerM: 12.5 },
   'claude-opus-5-5': { inputPerM: 4, outputPerM: 20, cacheReadPerM: 0.2, cacheWritePerM: 5 },
 };
 // Sonnet 5.5 (28 Sep 2026) is priced below the Sonnet family row, so it gets
@@ -106,4 +110,11 @@ export function estimateCostUsd(model: string | undefined | null, tokens: TokenS
     (tokens.cacheReadTokens / 1_000_000) * p.cacheReadPerM +
     (tokens.cacheWriteTokens / 1_000_000) * p.cacheWritePerM
   );
+}
+
+/** A fleet estimate requires a known Codex rate. An unknown model has no dollar measurement. */
+export function codexFleetCost(model: string | null, tokens: TokenSplit): number | null {
+  const id = normalizeModel(model).toLowerCase();
+  if (!id.startsWith('gpt-') || (!Object.hasOwn(PER_ID, id) && id !== 'gpt-6.1-sol')) return null;
+  return estimateCostUsd(id, tokens);
 }

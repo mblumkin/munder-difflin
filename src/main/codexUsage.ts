@@ -22,6 +22,7 @@ export interface CodexUsageTail {
   output: number;
   cacheRead: number;
   cacheCreation: number;
+  context?: { tokens: number; limit: number };
   ts: number;
 }
 
@@ -44,7 +45,8 @@ export function parseCodexUsageTail(text: string): CodexUsageTail | null {
     if (event.type !== 'event_msg' || !event.payload || typeof event.payload !== 'object') continue;
     const payload = event.payload as { type?: unknown; info?: unknown };
     if (payload.type !== 'token_count' || !payload.info || typeof payload.info !== 'object') continue;
-    const usage = (payload.info as { total_token_usage?: unknown }).total_token_usage;
+    const info = payload.info as { total_token_usage?: unknown; last_token_usage?: { total_tokens?: unknown }; model_context_window?: unknown };
+    const usage = info.total_token_usage;
     if (!usage || typeof usage !== 'object') continue;
     const totals = usage as Record<string, unknown>;
     const inputTokens = totals.input_tokens;
@@ -53,9 +55,11 @@ export function parseCodexUsageTail(text: string): CodexUsageTail | null {
     const cacheWriteTokens = totals.cache_write_input_tokens ?? 0;
     const ts = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
     if (!tokenCount(inputTokens) || !tokenCount(cachedTokens) || !tokenCount(outputTokens)
-      || !tokenCount(cacheWriteTokens) || cachedTokens > inputTokens || !Number.isFinite(ts)) continue;
+      || !tokenCount(cacheWriteTokens) || cachedTokens + cacheWriteTokens > inputTokens || !Number.isFinite(ts)) continue;
     return {
-      input: inputTokens - cachedTokens,
+      ...(tokenCount(info.last_token_usage?.total_tokens) && tokenCount(info.model_context_window) && info.model_context_window > 0
+        ? { context: { tokens: info.last_token_usage.total_tokens, limit: info.model_context_window } } : {}),
+      input: inputTokens - cachedTokens - cacheWriteTokens,
       output: outputTokens,
       cacheRead: cachedTokens,
       cacheCreation: cacheWriteTokens,
