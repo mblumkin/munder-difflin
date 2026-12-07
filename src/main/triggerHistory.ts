@@ -19,8 +19,9 @@
  * (which carries `secret`) still gets only the ledger fields persisted.
  */
 import { officePaths } from '../core/paths';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readHistoryFile, writeHistoryFile, historyArray } from './historyFile';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
   TRIGGER_HISTORY_LIMIT,
@@ -48,24 +49,12 @@ function historyPath(): string {
  *  path (the UI re-reads it on every render of the Triggers tab) and the cap is
  *  enforced on every append, so keeping the file in display order makes both a
  *  slice instead of a sort. */
-function readAll(): TriggerHistoryEntry[] {
-  const p = historyPath();
-  if (!existsSync(p)) return [];
-  try {
-    const parsed = JSON.parse(readFileSync(p, 'utf8'));
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isEntry);
-  } catch {
-    return [];
-  }
+function readAll(): TriggerHistoryEntry[] | null {
+  return readHistoryFile(historyPath(), text => historyArray(text).filter(isEntry));
 }
 
 function writeAll(entries: TriggerHistoryEntry[]): void {
-  try {
-    const p = historyPath();
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify(entries, null, 2), 'utf8');
-  } catch { /* best-effort; a ledger write must never fail the event it records */ }
+  writeHistoryFile(historyPath(), JSON.stringify(entries, null, 2));
 }
 
 /** Structural guard for one persisted row. A hand-edited or partially-written
@@ -108,13 +97,14 @@ export function appendTriggerHistory(input: TriggerHistoryInput): TriggerHistory
     taskId: input.taskId,
     at: input.at ?? Date.now()
   };
-  writeAll([entry, ...readAll()].slice(0, TRIGGER_HISTORY_LIMIT));
+  const current = readAll();
+  if (current) writeAll([entry, ...current].slice(0, TRIGGER_HISTORY_LIMIT));
   return entry;
 }
 
 /** The whole ledger, newest first. */
 export function listTriggerHistory(): TriggerHistoryEntry[] {
-  return readAll();
+  return readAll() ?? [];
 }
 
 /**
@@ -129,6 +119,7 @@ export function updateTriggerHistory(
   patch: TriggerHistoryPatch
 ): TriggerHistoryEntry | null {
   const all = readAll();
+  if (!all) return null;
   const i = all.findIndex((e) => e.id === id);
   if (i < 0) return null;
   const next: TriggerHistoryEntry = { ...all[i] };
@@ -149,5 +140,6 @@ export function clearTriggerHistory(source?: 'webhook' | 'org'): void {
     try { rmSync(historyPath(), { force: true }); } catch { /* best-effort */ }
     return;
   }
-  writeAll(readAll().filter((e) => e.source !== source));
+  const current = readAll();
+  if (current) writeAll(current.filter((e) => e.source !== source));
 }

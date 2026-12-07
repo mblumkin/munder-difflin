@@ -15,8 +15,8 @@
  * `parseWorkerHistory` skips what does not parse; the test proves it).
  */
 import { officePaths } from '../core/paths';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readHistoryFile, writeHistoryFile } from './historyFile';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
   parseWorkerHistory, serializeWorkerHistory, withWorkerHistoryEntry, withWorktreeFate,
@@ -27,33 +27,33 @@ function historyPath(): string {
   return join(officePaths().userData(), 'worker-history.jsonl');
 }
 
-function readAll(): WorkerHistoryEntry[] {
-  const p = historyPath();
-  if (!existsSync(p)) return [];
-  try { return parseWorkerHistory(readFileSync(p, 'utf8')); } catch { return []; }
+function readAll(): WorkerHistoryEntry[] | null {
+  return readHistoryFile(historyPath(), text => {
+    const entries = parseWorkerHistory(text);
+    if (!entries.length && text.trim()) throw new Error('no readable worker history rows');
+    return entries;
+  });
 }
 
 function writeAll(entries: WorkerHistoryEntry[]): void {
-  try {
-    const p = historyPath();
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, serializeWorkerHistory(entries), 'utf8');
-  } catch { /* best-effort; a ledger write must never fail the teardown it records */ }
+  writeHistoryFile(historyPath(), serializeWorkerHistory(entries));
 }
 
 /** Newest first. */
 export function listWorkerHistory(): WorkerHistoryEntry[] {
-  return readAll();
+  return readAll() ?? [];
 }
 
 export function appendWorkerHistory(input: WorkerHistoryInput): WorkerHistoryEntry {
-  const { entry, next } = withWorkerHistoryEntry(readAll(), input, randomBytes(8).toString('hex'), Date.now());
-  writeAll(next);
+  const current = readAll();
+  const { entry, next } = withWorkerHistoryEntry(current ?? [], input, randomBytes(8).toString('hex'), Date.now());
+  if (current) writeAll(next);
   return entry;
 }
 
 /** Record what became of a worker's worktree once the async check has run. */
 export function setWorkerHistoryWorktree(workerId: string, fate: WorktreeFate): void {
-  writeAll(withWorktreeFate(readAll(), workerId, fate));
+  const current = readAll();
+  if (current) writeAll(withWorktreeFate(current, workerId, fate));
 }
 
