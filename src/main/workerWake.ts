@@ -89,6 +89,7 @@ export const WORKER_WAKE_REPORT_MS = 60_000;
  *  58 minutes, announced and therefore never retyped, while the stall rule read
  *  the rest of that same turn as work done on the mail. */
 export const WORKER_WAKE_ACK_MS = 10_000;
+const RENDERER_CLAIM_LIMIT_MS = 5 * 60_000;
 
 /** A hook event message that means "the agent needs the human" — permission /
  *  approve / confirm prompts (mirrors the renderer's needsHuman detection in
@@ -278,9 +279,8 @@ export class WorkerWakeWatchdog {
   /** agentId → inbox ids included in the last nudge. This turns the watchdog
    *  into an edge trigger: a worker is nudged again only when a new id appears. */
   private announcedInboxIds = new Map<string, Set<string>>();
-  /** A renderer queue delivery reserved before it starts typing. The expiry
-   *  releases a reservation if its renderer disappears mid-delivery. */
-  private rendererClaims = new Map<string, { token: number; ids: string[]; since: number; until: number }>();
+  /** A renderer queue delivery reserves the wake for a live sending frame, up to five minutes. */
+  private rendererClaims = new Map<string, { token: number; ids: string[]; since: number; ownerAlive: () => boolean }>();
   private nextRendererToken = 1;
   private announcedResumeSeq = new Map<string, number>();
   /** agentId → timestamp of the last needsHuman hook notification. */
@@ -304,7 +304,7 @@ export class WorkerWakeWatchdog {
   /** agentId → its latest UserPromptSubmit hook: the proof a typed wake was heard. */
   private lastPromptAt = new Map<string, number>();
   /** agentId → a typed wake awaiting its UserPromptSubmit (WORKER_WAKE_ACK_MS). */
-  private pendingAcks = new Map<string, { ids: Set<string>; since: number }>();
+  private pendingAcks = new Map<string, { ids: Set<string>; since: number; completedAt: number }>();
   /** agentId → when its last unacknowledged wake was released: both delivery
    *  paths wait a cooldown before typing again, so a CLI that keeps swallowing
    *  the Enter is not handed a growing draft every few seconds. */
@@ -324,7 +324,7 @@ export class WorkerWakeWatchdog {
     if (!agentId) return;
     this.questions.note(agentId, event, tool);
     this.hookSeenAt.set(agentId, at);
-    if (isTurnHook(event) && at > (this.lastTurnHookAt.get(agentId) ?? 0)) {
+    if (isTurnHook(event) && at >= (this.lastTurnHookAt.get(agentId) ?? 0)) {
       this.lastTurnHookAt.set(agentId, at);
       this.lastTurnHookEvent.set(agentId, event as string);
     }
@@ -423,7 +423,7 @@ export class WorkerWakeWatchdog {
     if (f.isGod && !newResume) return 'god';
     if (!f.ptyId) return 'no-pty';
     const claim = this.rendererClaims.get(f.agentId);
-    if (claim && claim.until > now) return 'renderer-claim';
+    if (claim && now - claim.since < RENDERER_CLAIM_LIMIT_MS && claim.ownerAlive()) return 'renderer-claim';
     if (f.autoDeliveryPaused) return 'delivery-paused';
     if (f.paused) return 'paused';
     if (f.halted) return 'halted';
@@ -446,7 +446,7 @@ export class WorkerWakeWatchdog {
     // A wake typed moments ago may still be answered; typing again now would
     // stack a second copy into the same input box.
     const pending = this.pendingAcks.get(f.agentId);
-    if (!newResume && pending && now - pending.since < WORKER_WAKE_ACK_MS
+    if (!newResume && pending && now - pending.completedAt < WORKER_WAKE_ACK_MS
       && !Array.from(inboxIds).some((id) => !pending.ids.has(id))) return 'awaiting-ack';
     const lastNudge = Math.max(this.lastNudgeAt.get(f.agentId) ?? 0, this.lastUnackedAt.get(f.agentId) ?? 0);
     if (lastNudge > 0 && now - lastNudge < WORKER_WAKE_COOLDOWN_MS) return 'cooldown';
@@ -483,7 +483,7 @@ export class WorkerWakeWatchdog {
    *  they are released (releaseUnacked). A worker that has never sent a hook
    *  cannot prove a prompt either way and is announced at once, as before: the
    *  #368 repeated-nudge loop otherwise comes back for every hook-less engine. */
-  submitted(agentId: string, inboxIds: readonly string[], resumeSeq?: number | null, since?: number): void {
+  submitted(agentId: string, inboxIds: readonly string[], resumeSeq?: number | null, since?: number, completedAt?: number): void {
     if (typeof resumeSeq === 'number' && resumeSeq > 0) {
       this.announcedResumeSeq.set(agentId, resumeSeq);
       return;
@@ -495,7 +495,7 @@ export class WorkerWakeWatchdog {
       this.announcedInboxIds.set(agentId, ids);
       return;
     }
-    this.pendingAcks.set(agentId, { ids, since: typedAt });
+    this.pendingAcks.set(agentId, { ids, since: typedAt, completedAt: completedAt ?? typedAt });
   }
 
   /** Release every wake whose UserPromptSubmit did not come within
@@ -503,11 +503,11 @@ export class WorkerWakeWatchdog {
    *  a retry after the cooldown) and it is queued for takeUnacked(). */
   private releaseUnacked(now: number): void {
     for (const [agentId, pending] of this.pendingAcks) {
-      if (now - pending.since < WORKER_WAKE_ACK_MS) continue;
+      if (now - pending.completedAt < WORKER_WAKE_ACK_MS) continue;
       this.pendingAcks.delete(agentId);
       // From the end of the ack window, not from now: the first beat after a
       // long turn is often the first to look, and must not then wait a cooldown.
-      this.lastUnackedAt.set(agentId, pending.since + WORKER_WAKE_ACK_MS);
+      this.lastUnackedAt.set(agentId, pending.completedAt + WORKER_WAKE_ACK_MS);
       this.unacked.push({ agentId, ids: Array.from(pending.ids), typedAt: pending.since });
     }
   }
@@ -522,7 +522,7 @@ export class WorkerWakeWatchdog {
   /** Reserve a worker's currently unread ids for the fast renderer queue.
    *  A watchdog attempt has already reserved the prompt for its 140ms Enter
    *  delay; the renderer retries on its next flush instead of typing twice. */
-  claimRendererInbox(agentId: string, inboxIds: readonly string[], now = Date.now()):
+  claimRendererInbox(agentId: string, inboxIds: readonly string[], now = Date.now(), ownerAlive = () => true):
     { status: 'claimed'; token: number } | { status: 'busy' } | { status: 'delivered' } {
     const ids = Array.from(new Set(inboxIds.filter((id) => typeof id === 'string' && id.length > 0)));
     if (!ids.length) return { status: 'delivered' };
@@ -536,12 +536,12 @@ export class WorkerWakeWatchdog {
     const unackedAt = this.lastUnackedAt.get(agentId) ?? 0;
     if (unackedAt > 0 && now - unackedAt < WORKER_WAKE_COOLDOWN_MS) return { status: 'busy' };
     const claim = this.rendererClaims.get(agentId);
-    if (claim && claim.until > now) return { status: 'busy' };
+    if (claim && now - claim.since < RENDERER_CLAIM_LIMIT_MS && claim.ownerAlive()) return { status: 'busy' };
     if (claim) this.rendererClaims.delete(agentId);
     const lastMainAttempt = this.lastNudgeAt.get(agentId) ?? 0;
     if (lastMainAttempt > 0 && now - lastMainAttempt < 1_000) return { status: 'busy' };
     const token = this.nextRendererToken++;
-    this.rendererClaims.set(agentId, { token, ids, since: now, until: now + 30_000 });
+    this.rendererClaims.set(agentId, { token, ids, since: now, ownerAlive });
     return { status: 'claimed', token };
   }
 
@@ -551,7 +551,7 @@ export class WorkerWakeWatchdog {
     const claim = this.rendererClaims.get(agentId);
     if (!claim || claim.token !== token) return;
     this.rendererClaims.delete(agentId);
-    if (sent && claim.until > now) this.submitted(agentId, claim.ids, null, claim.since);
+    if (sent) this.submitted(agentId, claim.ids, null, claim.since, now);
   }
 
   /** True once per WORKER_WAKE_COOLDOWN_MS per worker — the beat's log gate. */

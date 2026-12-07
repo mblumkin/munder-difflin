@@ -103,11 +103,11 @@ test('an unanswered wake holds both paths for the ack window and a cooldown, the
   const quiet = (now) => fact({ lastOutputAt: now - WORKER_WAKE_IDLE_MS - 1 });
   assert.equal(w.explain(quiet(at + 1_000), at + 1_000), 'awaiting-ack');
   assert.equal(w.claimRendererInbox('jim', ['mail-1'], at + 1_000).status, 'busy');
-  const released = at + ACK_MS + 1;
+  const released = at + 450 + ACK_MS + 1;
   assert.deepEqual(w.decide([quiet(released)], released), []);
   assert.equal(w.claimRendererInbox('jim', ['mail-1'], released + 1).status, 'busy',
     'no typing onto the unanswered draft inside the cooldown');
-  const free = at + ACK_MS + WORKER_WAKE_COOLDOWN_MS + 1;
+  const free = released + WORKER_WAKE_COOLDOWN_MS;
   assert.equal(w.claimRendererInbox('jim', ['mail-1'], free).status, 'claimed');
 });
 
