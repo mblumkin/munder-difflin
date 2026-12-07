@@ -233,6 +233,7 @@ export class IntegrationBroker {
 
   private static sendError(res: ServerResponse, status: number, code: string, message: string): void {
     if (res.headersSent) { try { res.end(); } catch { /* noop */ } return; }
+    if (status === 413) res.shouldKeepAlive = false;
     errorCodes.set(res, code);
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: message, code }));
@@ -493,11 +494,19 @@ function readBodyCapped(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<Buf
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (c: Buffer) => {
-      size += c.length;
-      if (size > max) { reject(new Error('too_large')); req.destroy(); return; }
-      chunks.push(c);
-    });
+    const onData = (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > max) {
+        // Leave the socket open long enough to flush the 413 response.
+        req.pause();
+        req.off('data', onData);
+        chunks.length = 0;
+        reject(new Error('too_large'));
+        return;
+      }
+      chunks.push(chunk);
+    };
+    req.on('data', onData);
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', (e) => reject(e));
   });
