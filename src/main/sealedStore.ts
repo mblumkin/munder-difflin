@@ -592,8 +592,21 @@ export function createSealedStore(deps: SealedStoreDeps) {
   /** A new file with these bytes, for the owner only; never over anything, never through a link. */
   function writeNew(file: string, bytes: Buffer): void {
     const fd = openSync(file, 'wx', 0o600);
-    try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
-    chmodSync(file, 0o600);
+    try {
+      try {
+        let offset = 0;
+        while (offset < bytes.length) {
+          const written = writeSync(fd, bytes, offset, bytes.length - offset);
+          if (written === 0) throw new Error('recovery copy write made no progress');
+          offset += written;
+        }
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      chmodSync(file, 0o600);
+    } catch (error) {
+      rmSync(file, { force: true });
+      throw error;
+    }
   }
 
   /**
