@@ -1,7 +1,7 @@
 import { officePaths } from '../core/paths';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { DamagedFiles, type DamagedFile } from './damagedFile';
 import { parseGraphicsMode, type GraphicsMode } from '../shared/graphicsMode';
@@ -1290,10 +1290,30 @@ export function ensureHarnessHome(path: string): { ok: boolean; error?: string }
   }
 }
 
+/** realpath resolves existing configs. When a link ends at a missing file,
+ * follow its link text as well so the atomic rename creates the target. */
+function claudeConfigTarget(path: string): string {
+  const seen = new Set<string>();
+  for (;;) {
+    try { return realpathSync.native(path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    let link: string;
+    try { link = readlinkSync(path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return path;
+      throw error;
+    }
+    if (seen.has(path)) throw new Error('cyclic Claude configuration symlink');
+    seen.add(path);
+    // Keep the link text intact: an intermediate symlink followed by '..'
+    // is resolved by the filesystem, and lexical path normalization changes it.
+    path = isAbsolute(link) ? link : `${dirname(path)}${sep}${link}`;
+  }
+}
+
 function writeClaudeConfig(path: string, value: Record<string, unknown>): void {
-  const existing = existsSync(path);
-  const target = existing ? realpathSync(path) : path;
-  const mode = existing ? statSync(target).mode & 0o777 : 0o600;
+  const target = claudeConfigTarget(path);
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
   const tmp = `${target}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 });

@@ -199,3 +199,26 @@ test('an interrupted setup write preserves both original files', (t) => {
     assert.equal(fs.readFileSync(file, 'utf8'), original);
   }
 });
+
+test('setup creates missing targets behind absolute and chained relative symlinks', (t) => {
+  fs.mkdirSync(settingsDir, { recursive: true });
+  const link = (target, file) => fs.symlinkSync(target, file, 'file');
+  try {
+    link('next.json', settingsPath);
+  } catch (e) {
+    if (process.platform === 'win32' && e.code === 'EPERM') return t.skip('creating symlinks requires permission');
+    throw e;
+  }
+  const next = path.join(settingsDir, 'next.json');
+  link('../missing-settings.json', next);
+  const projectTarget = path.join(home, 'missing-project.json');
+  link(projectTarget, projectConfigPath);
+
+  ensureClaudePermissionsAccepted(cwd);
+
+  assert.equal(fs.readlinkSync(settingsPath), 'next.json');
+  assert.equal(fs.readlinkSync(next), '../missing-settings.json');
+  assert.equal(fs.readlinkSync(projectConfigPath), projectTarget);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'missing-settings.json'))).skipAutoPermissionPrompt, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(projectTarget)).projects, trustedCwd());
+});
