@@ -1,4 +1,4 @@
-import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { openGuarded } from '../core/guardedFile';
 import { open } from 'node:fs/promises';
 import os from 'node:os';
@@ -83,20 +83,36 @@ export function seedSessionTranscript(cwd: string, sessionId: string): boolean {
     if (!sessionId || !VALID_SESSION_ID.test(sessionId)) return false;
     const target = path.join(projectDir(cwd), `${sessionId}.jsonl`);
     if (existsSync(target)) return true;
-    const projectsRoot = sessionFilesRoot();
-    if (!existsSync(projectsRoot)) return false;
-    for (const dir of readdirSync(projectsRoot)) {
-      const candidate = path.join(projectsRoot, dir, `${sessionId}.jsonl`);
-      if (existsSync(candidate)) {
+    for (const candidate of sessionCopies(sessionId)) {
+      try {
         mkdirSync(path.dirname(target), { recursive: true });
-        cpSync(candidate, target);
+        copyFileSync(candidate, target, constants.COPYFILE_EXCL);
         return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return true;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
     }
     return false;
   } catch {
     return false;
   }
+}
+
+/** Readable, nonempty regular files, newest first with a stable path tie-break. */
+function sessionCopies(sessionId: string): string[] {
+  const root = sessionFilesRoot();
+  const copies: { file: string; mtime: number }[] = [];
+  for (const dir of readdirSync(root).sort()) {
+    const file = path.join(root, dir, `${sessionId}.jsonl`);
+    try {
+      const st = statSync(file);
+      if (!st.isFile() || !st.size) continue;
+      accessSync(file, constants.R_OK);
+      copies.push({ file, mtime: st.mtimeMs });
+    } catch { /* absent or unreadable copy */ }
+  }
+  return copies.sort((a, b) => b.mtime - a.mtime).map(copy => copy.file);
 }
 
 /** Resolve a session id to the ORIGINAL working directory it ran in, for the Add
@@ -109,25 +125,17 @@ export function seedSessionTranscript(cwd: string, sessionId: string): boolean {
 export function resolveSessionCwd(sessionId: string): string | null {
   try {
     if (!sessionId || !VALID_SESSION_ID.test(sessionId)) return null;
-    const projectsRoot = sessionFilesRoot();
-    if (!existsSync(projectsRoot)) return null;
-    let best: { file: string; mtime: number } | null = null;
-    for (const dir of readdirSync(projectsRoot)) {
-      const candidate = path.join(projectsRoot, dir, `${sessionId}.jsonl`);
+    for (const file of sessionCopies(sessionId)) {
       try {
-        const st = statSync(candidate);
-        if (!best || st.mtimeMs > best.mtime) best = { file: candidate, mtime: st.mtimeMs };
-      } catch { /* not present in this project dir */ }
+        return firstLineMatch(file, (line) => {
+          try {
+            const rec = JSON.parse(line) as { cwd?: unknown };
+            return typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined;
+          } catch { return undefined; }
+        }) ?? null;
+      } catch { /* copy disappeared: try the next one */ }
     }
-    if (!best) return null;
-    // The FIRST record with a cwd, so a head read: a 276 MiB transcript used to
-    // be read whole for a line that sits in its first few KB.
-    return firstLineMatch(best.file, (line) => {
-      try {
-        const rec = JSON.parse(line) as { cwd?: unknown };
-        return typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined;
-      } catch { return undefined; /* skip a malformed line */ }
-    }) ?? null;
+    return null;
   } catch {
     return null;
   }
@@ -197,9 +205,9 @@ export interface ReadUsageOptions {
  *  queries it — `all` is the unfiltered sum, `perSession` breaks the same
  *  parsed data out per record's own sessionId so a filtered caller never
  *  triggers its own re-read/re-parse of a file another agent already primed. */
-interface FileUsageEntry {
-  size: number;
-  mtimeMs: number;
+type UsageStat = { size: number; mtimeMs: number; dev: number; ino: number };
+
+interface FileUsageEntry extends UsageStat {
   /** Bytes parsed so far — always ends on a newline boundary, so a torn
    *  trailing line is simply re-read once the writer completes it. */
   offset: number;
@@ -332,9 +340,10 @@ const pendingReads = new Map<string, PendingRead>();
 const PENDING = Symbol('pending');
 
 /** The entry a read of `st` starts from: a fresh one, or a copy of `base`. */
-function nextEntry(st: { size: number; mtimeMs: number }, base: FileUsageEntry | null): FileUsageEntry {
+function nextEntry(st: UsageStat, base: FileUsageEntry | null): FileUsageEntry {
   return base
     ? {
+        dev: st.dev, ino: st.ino,
         size: st.size,
         mtimeMs: st.mtimeMs,
         offset: base.offset,
@@ -342,7 +351,7 @@ function nextEntry(st: { size: number; mtimeMs: number }, base: FileUsageEntry |
         all: { ...base.all },
         perSession: new Map(Array.from(base.perSession, ([k, v]) => [k, { ...v }]))
       }
-    : { size: st.size, mtimeMs: st.mtimeMs, offset: 0, checkedAt: 0, all: zero(), perSession: new Map() };
+    : { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, offset: 0, checkedAt: 0, all: zero(), perSession: new Map() };
 }
 
 /** Read `full` from `entry.offset` to `entry.size` in chunks, yielding between
@@ -358,7 +367,7 @@ function startChunkedRead(key: string, full: string, entry: FileUsageEntry, base
         const len = Math.min(READ_CHUNK_BYTES, entry.size - pos);
         const chunk = Buffer.allocUnsafe(len);
         const { bytesRead } = await fh.read(chunk, 0, len, pos);
-        if (bytesRead === 0) break;
+        if (bytesRead === 0) throw new Error('Transcript shrank during read');
         pos += bytesRead;
         const buf = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
         // Only up to the last complete line; a torn line waits for the next chunk,
@@ -399,17 +408,18 @@ function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDI
   if (inFlight) return inFlight.base ?? PENDING;
   const full = path.join(dir, file);
   const statAt = Date.now();
-  let st: { size: number; mtimeMs: number };
+  let st: UsageStat;
   try { st = statSync(full); } catch { usageCache.delete(key); return null; }
   const cached = usageCache.get(key);
-  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+  const sameFile = cached && cached.dev === st.dev && cached.ino === st.ino;
+  if (sameFile && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
     cached.checkedAt = statAt;
     // Re-insert so Map order is least-recently-used first (see pruneUsageCache).
     usageCache.delete(key);
     usageCache.set(key, cached);
     return cached;
   }
-  const base = !cached || st.size < cached.offset ? null : cached;
+  const base = sameFile && st.size > cached.size ? cached : null;
   const entry = nextEntry(st, base);
   if (st.size - entry.offset > asyncReadBytes) {
     // A shrunk file's old totals describe bytes that are gone.
@@ -423,7 +433,12 @@ function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDI
       const len = st.size - entry.offset;
       if (len > 0) {
         const buf = Buffer.alloc(len);
-        const read = readSync(fd, buf, 0, len, entry.offset);
+        let read = 0;
+        while (read < len) {
+          const count = readSync(fd, buf, read, len - read, entry.offset + read);
+          if (!count) throw new Error('Transcript shrank during read');
+          read += count;
+        }
         // Consume only up to the last complete line; a torn trailing line
         // stays unparsed (offset holds at the newline) until the writer
         // finishes it — it is then counted exactly once.
@@ -435,7 +450,7 @@ function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDI
       }
     } finally { closeSync(fd); }
   } catch {
-    // Unreadable right now — keep what we have; totals refresh on the next call.
+    return cached ?? PENDING;
   }
   entry.checkedAt = statAt;
   usageCache.delete(key);
