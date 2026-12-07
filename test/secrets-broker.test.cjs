@@ -3,8 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { IntegrationBroker } = require('./load-ts.cjs')('src/main/integrationBroker.ts');
 
-async function start(t, secrets) {
-  const broker = new IntegrationBroker({ secrets });
+async function start(t, secrets, seatModel) {
+  const broker = new IntegrationBroker({ secrets, seatModel });
   t.after(() => broker.stop());
   const started = await broker.start();
   assert.equal(started.ok, true, started.error);
@@ -42,24 +42,22 @@ test('method and JSON errors refuse before calling the handler', async t => {
   assert.equal(calls, 0);
 });
 
-test('the broker accepts 4096 bytes and refuses 4097 before dispatch', async t => {
-  let calls = 0;
-  const request = await start(t, () => { calls++; return { status: 200, body: {} }; });
-  const send = size => request('/secrets/read', 'POST', JSON.stringify('x'.repeat(size - 2)));
-  const accepted = await send(4096);
-  assert.equal(accepted.status, 200);
-  await accepted.text();
-  try {
+for (const path of ['/secrets/read', '/seat-model']) {
+  test(path + ' accepts 4096 bytes and returns 413 for 4097 before dispatch', async t => {
+    let calls = 0;
+    const handle = () => { calls++; return { status: 200, body: {} }; };
+    const request = await start(t, handle, handle);
+    const send = size => request(path, 'POST', JSON.stringify('x'.repeat(size - 2)));
+    const accepted = await send(4096);
+    assert.equal(accepted.status, 200);
+    await accepted.text();
     const refused = await send(4097);
     assert.equal(refused.status, 413);
+    assert.equal(refused.headers.get('connection'), 'close');
     assert.equal((await refused.json()).code, 'payload_too_large');
-  } catch (error) {
-    // readBodyCapped may destroy the socket before the broker can send its 413.
-    assert.ok(['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code), String(error));
-    t.diagnostic("Oversize request closed the connection: " + error.cause.code);
-  }
-  assert.equal(calls, 1);
-});
+    assert.equal(calls, 1);
+  });
+}
 
 test('handler failure returns a generic error without its sensitive value', async t => {
   const marker = 'synthetic-handler-error-value';
