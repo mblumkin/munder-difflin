@@ -37,7 +37,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { API_AUTH_MODES, apiAuthPreview, validateApiAuth, type ApiAuth, type ApiAuthMode } from './apiAuthForm';
 import { apiAuthOf, authTypeNeedsSecret as needsSecret, resolveTemplate, testVerdict } from '@shared/integrations';
-import { integrationsClient, slugify, type IntegrationAuthType, type IntegrationKind, type IntegrationRecord, type IntegrationRecordView, type IntegrationTemplate, type TestResult } from '@/integrations/registryClient';
+import { integrationsClient, freeConnectionId, slugify, type IntegrationAuthType, type IntegrationKind, type IntegrationRecord, type IntegrationRecordView, type IntegrationTemplate, type TestResult } from '@/integrations/registryClient';
 import { PixelButton } from '../PixelButton';
 import { classicCodeBox, classicInput as inputStyle, classicLabel, classicMonoInput as monoInputStyle } from './classicBits';
 import { recordConnTest, useConnTests } from '../integrations/integrationsStore';
@@ -124,10 +124,7 @@ export function useConnectionDraft({ record, template, templates, records, onSav
    *  handle, so a collision hands the new record the old record's key. */
   const freeId = (seed: string): string => {
     const taken = new Set((records ?? []).map((r) => r.id));
-    const base = slugify(seed);
-    let id = base;
-    for (let n = 2; taken.has(id); n += 1) id = slugify(`${base}-${n}`);
-    return id;
+    return freeConnectionId(seed, taken);
   };
   const fromTemplate = (tpl: IntegrationTemplate): Draft => ({
     isNew: true, id: freeId(tpl.idSuggestion || tpl.label), label: isGitTemplate(tpl) ? t('pro.conn.kind.git') : blankCustom(tpl) ? t('integrations.screen.addSheet.customApi') : tpl.label, kind: tpl.kind,

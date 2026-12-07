@@ -167,8 +167,23 @@ export const integrationsClient: IntegrationsClient = {
 
 // ───────────────────────── small UI helper ─────────────────────────
 
+const CONNECTION_ID_LIMIT = 40;
+
 /** Best-effort slug from a label (server-side validateIntegrationRecord is authoritative). */
 export function slugify(label: string): string {
-  const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
+  const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, CONNECTION_ID_LIMIT).replace(/-+$/g, '');
   return base.length >= 2 ? base : `${base || 'api'}-x`;
+}
+
+/** At most taken.size of the distinct numbered candidates can be occupied. */
+export function freeConnectionId(seed: string, taken: ReadonlySet<string>): string {
+  const base = slugify(seed);
+  if (!taken.has(base)) return base;
+  for (let n = 2; n <= taken.size + 2; n++) {
+    const suffix = `-${n}`;
+    const prefix = base.slice(0, CONNECTION_ID_LIMIT - suffix.length).replace(/-+$/, '');
+    const id = prefix + suffix;
+    if (!taken.has(id)) return id;
+  }
+  throw new Error('Could not allocate a connection id');
 }
