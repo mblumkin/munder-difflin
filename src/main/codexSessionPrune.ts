@@ -227,7 +227,13 @@ async function walkDir(w: Walk, dir: string, rel: string[], depth: number): Prom
   // moment ago is honoured without re-reading the registry for every file.
   let k: KeepSet;
   try { k = keepSet(w.input.keep()); }
-  catch { return false; } // no keep list, no deleting
+  catch (error) {
+    const prefix = 'keep list unreadable: ';
+    if (!w.result.refused.some(reason => reason.startsWith(prefix))) {
+      w.result.refused.push(prefix + (error instanceof Error ? error.message : String(error)));
+    }
+    return false; // no keep list, no deleting
+  }
 
   let removedHere = false;
   for (const e of entries) {

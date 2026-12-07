@@ -8362,7 +8362,10 @@ function bootstrapHiveServices(): void {
         hive.appendLog({ kind: 'codex-sessions-pruned', files: r.files, bytes: r.bytes });
         console.log(`[codex-prune] removed ${r.files} old Codex conversation file(s), ${r.bytes} bytes, ${r.dirs} empty folder(s)`);
       }
-      if (r.refused.length) console.warn('[codex-prune]', r.refused.join('; '));
+      if (r.refused.length) {
+        console.warn('[codex-prune]', r.refused.join('; '));
+        hive.appendLog({ kind: 'codex-session-prune-refused', reasons: r.refused });
+      }
     }
   });
   startEphemeralWorkerWatcher(); // poll HIVE_ROOT/spawn-requests → ephemeral workers
