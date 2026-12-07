@@ -5565,6 +5565,10 @@ ipcMain.handle('config:changeHome', async (_evt, payload: unknown) => {
   const ensured = ensureHarnessHome(newHome);
   if (!ensured.ok) return ensured;
 
+  if (!(await memory.stop())) {
+    if (!allowQuit) memory.start();
+    return { ok: false, error: 'Memory mining is still stopping. Try changing home again.' };
+  }
   // Tear down everything bound to the OLD root before copying, so nothing writes
   // mid-copy — a live git commit into hive/.git would otherwise be copied as a
   // half-written object and corrupt the moved repo.
@@ -5578,7 +5582,6 @@ ipcMain.handle('config:changeHome', async (_evt, payload: unknown) => {
   try { hookServer.stop(); } catch (e) { console.error('[changeHome] hookServer.stop:', e); }
   try { stopSlackIngestion(); } catch (e) { console.error('[changeHome] slack.stop:', e); }
   try { stopWebhookServer(); } catch (e) { console.error('[changeHome] webhook.stop:', e); }
-  try { memory.stop(); } catch (e) { console.error('[changeHome] memory.stop:', e); }
   try { reflector.stop(); } catch (e) { console.error('[changeHome] reflector.stop:', e); }
   try { handoffJob.stop(); } catch (e) { console.error('[changeHome] handoffJob.stop:', e); }
   try { stopCodexSessionPrune(); } catch (e) { console.error('[changeHome] stopCodexSessionPrune:', e); }
@@ -5612,6 +5615,7 @@ ipcMain.handle('config:changeHome', async (_evt, payload: unknown) => {
     } catch (e) {
       // Copy failed: recover IN PLACE against the unchanged old home (config never
       // repointed) so the user loses nothing, and surface the error — no relaunch.
+      memory.start();
       bootstrapHiveServices();
       const cfg = readConfig();
       if (cfg.slackEnabled) void startSlackIngestion();
@@ -6262,7 +6266,7 @@ function teardownAndQuit(): void {
   try { telemetry.stop(); } catch (e) { console.error('[quit] telemetry.stop:', e); }
   try { stopSlackIngestion(); } catch (e) { console.error('[quit] slack.stop:', e); }
   try { stopWebhookServer(); } catch (e) { console.error('[quit] webhook.stop:', e); }
-  try { memory.stop(); } catch (e) { console.error('[quit] memory.stop:', e); }
+  void memory.stop().then(stopped => { if (!stopped) console.error('[quit] memory mining still stopping'); });
   try { reflector.stop(); } catch (e) { console.error('[quit] reflector.stop:', e); }
   try { handoffJob.stop(); } catch (e) { console.error('[quit] handoffJob.stop:', e); }
   try { stopCodexSessionPrune(); } catch (e) { console.error('[quit] stopCodexSessionPrune:', e); }
@@ -6333,6 +6337,10 @@ ipcMain.handle('app:cancelClosingTime', () => closingTime.cancel());
 
 // ─── IPC: full reset (wipe data + config, relaunch into onboarding) ──────────
 ipcMain.handle('app:resetAll', async () => {
+  if (!(await memory.stop())) {
+    if (!allowQuit) memory.start();
+    return { ok: false, error: 'Memory mining is still stopping. Try resetting again.' };
+  }
   allowQuit = true;
   // Tear everything down first so nothing writes back into the dirs we wipe.
   try { stopAutomationArming(); } catch (e) { console.error('[reset] stopAutomationArming:', e); }
@@ -6346,7 +6354,6 @@ ipcMain.handle('app:resetAll', async () => {
   try { hookServer.stop(); } catch (e) { console.error('[reset] hookServer.stop:', e); }
   try { telemetry.stop(); } catch (e) { console.error('[reset] telemetry.stop:', e); }
   try { stopSlackIngestion(); } catch (e) { console.error('[reset] slack.stop:', e); }
-  try { memory.stop(); } catch (e) { console.error('[reset] memory.stop:', e); }
   try { reflector.stop(); } catch (e) { console.error('[reset] reflector.stop:', e); }
   try { handoffJob.stop(); } catch (e) { console.error('[reset] handoffJob.stop:', e); }
   try { stopCodexSessionPrune(); } catch (e) { console.error('[reset] stopCodexSessionPrune:', e); }
