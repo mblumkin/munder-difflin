@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
-import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rmdir, stat, symlink, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
@@ -555,9 +555,13 @@ export async function createFileIn(root: string, rel: string): Promise<FsOpResul
 export async function renameIn(root: string, fromRel: string, toRel: string): Promise<FsOpResult> {
   const bad = badName(fromRel) ?? badName(toRel);
   if (bad) return { ok: false, error: bad };
-  const from = await safeResolve(root, fromRel);
-  const to = await safeResolve(root, toRel);
-  if (!from || !to) return { ok: false, error: 'path escapes root' };
+  // A move operates on directory entries, including dangling symlinks.
+  // Confine their parents and leave the final names unresolved.
+  const fromParent = await safeResolve(root, dirname(fromRel));
+  const toParent = await safeResolve(root, dirname(toRel));
+  if (!fromParent || !toParent) return { ok: false, error: 'path escapes root' };
+  const from = join(fromParent, basename(fromRel));
+  const to = join(toParent, basename(toRel));
   if (from === to) return { ok: true, path: to, rel: toRel };
   try {
     await stat(to);
@@ -573,10 +577,60 @@ export async function renameIn(root: string, fromRel: string, toRel: string): Pr
     return { ok: false, error: 'the folder above it does not exist' };
   }
   try {
-    await rename(from, to);
+    const source = await lstat(from);
+    if (!source.isDirectory()) {
+      // link publishes the new name exclusively, even if another writer won
+      // after stat. Remove the old name only once the new one is in place.
+      if (source.isSymbolicLink()) {
+        await symlink(await readlink(from), to);
+      } else {
+        try {
+          await link(from, to);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS'].includes(code)) throw error;
+          // Some volumes support ordinary rename but no hard links. Check
+          // the entry itself immediately before the nonexclusive fallback.
+          try {
+            await lstat(to);
+            return { ok: false, error: 'already exists' };
+          } catch (lookup) {
+            if ((lookup as NodeJS.ErrnoException).code !== 'ENOENT') throw lookup;
+          }
+          await rename(from, to);
+          return { ok: true, path: to, rel: toRel };
+        }
+      }
+      try {
+        const original = await lstat(from);
+        if (original.dev !== source.dev || original.ino !== source.ino) {
+          return { ok: false, error: 'created the destination but the original changed during the move' };
+        }
+        await unlink(from);
+      } catch (error) {
+        return { ok: false, error: `created the destination but could not remove the original: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    } else if (process.platform === 'win32') {
+      // Windows refuses a directory rename onto an existing directory.
+      await rename(from, to);
+    } else {
+      // POSIX rename replaces an empty directory. Claim that name first;
+      // another creator's directory, even an empty one, must survive.
+      await mkdir(to, { mode: 0o700 });
+      const reservation = await lstat(to);
+      try {
+        await rename(from, to);
+      } catch (error) {
+        // Never recursively remove contents another process may have added.
+        const current = await lstat(to).catch(() => undefined);
+        if (current?.dev === reservation.dev && current.ino === reservation.ino) await rmdir(to).catch(() => {});
+        throw error;
+      }
+    }
     return { ok: true, path: to, rel: toRel };
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
+    if (err.code === 'EEXIST' || err.code === 'ENOTEMPTY') return { ok: false, error: 'already exists' };
     if (err.code === 'ENOENT') return { ok: false, error: 'not found' };
     return { ok: false, error: err.message ?? String(e) };
   }
