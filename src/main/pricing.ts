@@ -115,6 +115,8 @@ export function estimateCostUsd(model: string | undefined | null, tokens: TokenS
 /** A fleet estimate requires a known Codex rate. An unknown model has no dollar measurement. */
 export function codexFleetCost(model: string | null, tokens: TokenSplit): number | null {
   const id = normalizeModel(model).toLowerCase();
+  // Rollouts observed so far report zero writes. The accounting overlap for a positive value is unknown.
+  if (tokens.cacheWriteTokens !== 0) return null;
   if (!id.startsWith('gpt-') || (!Object.hasOwn(PER_ID, id) && id !== 'gpt-6.1-sol')) return null;
   return estimateCostUsd(id, tokens);
 }

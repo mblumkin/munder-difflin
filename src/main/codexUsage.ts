@@ -55,11 +55,11 @@ export function parseCodexUsageTail(text: string): CodexUsageTail | null {
     const cacheWriteTokens = totals.cache_write_input_tokens ?? 0;
     const ts = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
     if (!tokenCount(inputTokens) || !tokenCount(cachedTokens) || !tokenCount(outputTokens)
-      || !tokenCount(cacheWriteTokens) || cachedTokens + cacheWriteTokens > inputTokens || !Number.isFinite(ts)) continue;
+      || !tokenCount(cacheWriteTokens) || cachedTokens > inputTokens || !Number.isFinite(ts)) continue;
     return {
       ...(tokenCount(info.last_token_usage?.total_tokens) && tokenCount(info.model_context_window) && info.model_context_window > 0
         ? { context: { tokens: info.last_token_usage.total_tokens, limit: info.model_context_window } } : {}),
-      input: inputTokens - cachedTokens - cacheWriteTokens,
+      input: inputTokens - cachedTokens,
       output: outputTokens,
       cacheRead: cachedTokens,
       cacheCreation: cacheWriteTokens,
