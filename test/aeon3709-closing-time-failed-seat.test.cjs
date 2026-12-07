@@ -21,7 +21,7 @@ const FAIL = "model_not_found: The 'gpt-x' model is not supported";
 
 function fixture(t, failing) {
   const sent = [];
-  const phases = [];
+  const events = [];
   const sinceSeen = [];
   let concluded = 0;
   const hive = {
@@ -34,7 +34,7 @@ function fixture(t, failing) {
   const controller = new ClosingTimeController(
     hive,
     () => ['god-1', 'w-ok', 'w-broken'],
-    () => ({ send: (_ch, ev) => phases.push(ev.phase) }),
+    () => ({ send: (_ch, ev) => events.push(ev) }),
     () => { concluded++; },
     undefined,
     undefined,
@@ -42,18 +42,81 @@ function fixture(t, failing) {
   );
   // a refused or completed run still holds its 6-minute timer or teardown grace
   t.after(() => controller.cancel());
-  const route = (from, subject, body = '') => controller.onRouted({ from, to: 'god-1', subject, body }, ['god-1']);
-  return { controller, sent, phases, sinceSeen, route, concluded: () => concluded };
+  const route = (from, subject, body = '', created_at) => controller.onRouted({ from, to: 'god-1', subject, body, created_at }, ['god-1']);
+  function subject(kind) {
+    const brief = sent.filter((message) => message.act === 'request').at(-1);
+    return brief.body.match(new RegExp(`"(CLOSING-TIME-${kind}[^"]*)"`))[1];
+  }
+  return { controller, sent, events, sinceSeen, route, subject, concluded: () => concluded };
 }
 
 const refusals = (sent) => sent.filter((m) => m.act === 'refuse');
+
+test('queued replies from a cancelled run cannot advance its replacement', (t) => {
+  const f = fixture(t, []);
+  f.controller.start();
+  const oldAck = f.subject('ACK');
+  const oldComplete = f.subject('COMPLETE');
+  f.controller.cancel();
+  f.controller.start();
+
+  f.route('w-ok', oldAck);
+  assert.deepEqual(f.events.at(-1), { phase: 'started', acked: 0, total: 2 });
+  f.route('w-ok', f.subject('ACK'));
+  f.route('w-broken', f.subject('ACK'));
+  assert.deepEqual(f.events.at(-1), { phase: 'progress', acked: 2, total: 2 });
+
+  f.route('god-1', oldComplete);
+  assert.equal(f.events.at(-1).phase, 'progress');
+  f.route('god-1', f.subject('COMPLETE'));
+  assert.equal(f.events.at(-1).phase, 'complete');
+});
+
+test('a fresh unnumbered ACK and COMPLETE count from the start of the run', (t) => {
+  const f = fixture(t, ['w-broken']);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.controller.start();
+  const stamped = new Date(now).toISOString();
+  f.route('w-ok', 'CLOSING-TIME-ACK', '', stamped);
+  assert.equal(f.events.at(-1).acked, 1);
+  f.route('god-1', 'CLOSING-TIME-COMPLETE', 'excusing w-broken', stamped);
+  assert.equal(f.events.at(-1).phase, 'complete');
+});
+
+test('an unnumbered ACK queued before restart stays uncounted', (t) => {
+  const f = fixture(t, []);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.controller.start();
+  const queued = new Date(now).toISOString();
+  f.controller.cancel();
+  now++;
+  f.controller.start();
+  f.route('w-ok', 'CLOSING-TIME-ACK', '', queued);
+  assert.equal(f.events.at(-1).acked, 0);
+});
+
+test('the run number allows trailing text and takes precedence over a fresh timestamp', (t) => {
+  const f = fixture(t, []);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  f.controller.start();
+  const ack = f.subject('ACK');
+  const stamp = new Date().toISOString();
+  f.route('w-ok', ack + '0 - saved', '', stamp);
+  f.route('w-ok', ack + '0 - retry', '', stamp);
+  assert.equal(f.events.at(-1).acked, 0);
+  assert.equal(warnings.mock.callCount(), 1);
+  f.route('w-ok', ack + ' - saved', '', stamp);
+  assert.equal(f.events.at(-1).acked, 1);
+});
 
 test('the refusal names a failing seat as unable to run, with its error', (t) => {
   const f = fixture(t, ['w-broken']);
   const before = Date.now();
   f.controller.start();
-  f.route('w-ok', 'CLOSING-TIME-ACK');
-  f.route('god-1', 'CLOSING-TIME-COMPLETE', 'all done');
+  f.route('w-ok', f.subject('ACK'));
+  f.route('god-1', f.subject('COMPLETE'), 'all done');
 
   const [refusal] = refusals(f.sent);
   assert.ok(refusal, 'an unnamed failing seat is still refused');
@@ -66,42 +129,42 @@ test('the refusal names a failing seat as unable to run, with its error', (t) =>
 test('a COMPLETE naming the failing seat closes the app', (t) => {
   const f = fixture(t, ['w-broken']);
   f.controller.start();
-  f.route('w-ok', 'CLOSING-TIME-ACK');
-  f.route('god-1', 'CLOSING-TIME-COMPLETE', 'Pam excused: w-broken fails every turn (model_not_found)');
+  f.route('w-ok', f.subject('ACK'));
+  f.route('god-1', f.subject('COMPLETE'), 'Pam excused: w-broken fails every turn (model_not_found)');
 
   assert.equal(refusals(f.sent).length, 0);
-  assert.equal(f.phases.at(-1), 'complete');
+  assert.equal(f.events.at(-1).phase, 'complete');
 });
 
 test('naming a longer id that starts with the failing id does not excuse it', (t) => {
   const f = fixture(t, ['w-broken']);
   f.controller.start();
-  f.route('w-ok', 'CLOSING-TIME-ACK');
-  f.route('god-1', 'CLOSING-TIME-COMPLETE', 'excusing w-broken2 and w-broken-old only');
+  f.route('w-ok', f.subject('ACK'));
+  f.route('god-1', f.subject('COMPLETE'), 'excusing w-broken2 and w-broken-old only');
 
   assert.equal(refusals(f.sent).length, 1, 'w-broken2 is another seat; w-broken is not named');
-  assert.notEqual(f.phases.at(-1), 'complete');
+  assert.notEqual(f.events.at(-1).phase, 'complete');
 });
 
 test('a whole id at the end of a sentence counts as named', (t) => {
   const f = fixture(t, ['w-broken']);
   f.controller.start();
-  f.route('w-ok', 'CLOSING-TIME-ACK');
-  f.route('god-1', 'CLOSING-TIME-COMPLETE', 'Nothing at risk for w-broken.');
+  f.route('w-ok', f.subject('ACK'));
+  f.route('god-1', f.subject('COMPLETE'), 'Nothing at risk for w-broken.');
 
   assert.equal(refusals(f.sent).length, 0);
-  assert.equal(f.phases.at(-1), 'complete');
+  assert.equal(f.events.at(-1).phase, 'complete');
 });
 
 test('a healthy straggler is still waited on even when named', (t) => {
   const f = fixture(t, ['w-broken']);
   f.controller.start();
-  f.route('god-1', 'CLOSING-TIME-COMPLETE', 'excusing w-ok and w-broken');
+  f.route('god-1', f.subject('COMPLETE'), 'excusing w-ok and w-broken');
 
   const [refusal] = refusals(f.sent);
   assert.ok(refusal, 'w-ok has not acked and its turns do not fail');
   assert.match(refusal.body, /missing a CLOSING-TIME-ACK from: Jim \(w-ok\)/);
-  assert.notEqual(f.phases.at(-1), 'complete');
+  assert.notEqual(f.events.at(-1).phase, 'complete');
 });
 
 test('codexLatestTurnFailure reads the latest turn of the seat thread', (t) => {

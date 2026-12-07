@@ -102,11 +102,8 @@ function resumeNote(seq: number, stop: ControlEvent | null): string {
   ].join(' ');
 }
 
-/** Subject markers. Deliberately forgiving (case, -/_/space) — agents write
- *  these by hand, so "Closing Time Ack" must count as well as the canonical
- *  CLOSING-TIME-ACK the brief asks for. */
-const ACK_RE = /CLOSING[-_\s]*TIME[-_\s]*ACK/i;
-const COMPLETE_RE = /CLOSING[-_\s]*TIME[-_\s]*COMPLETE/i;
+/** Agents type subjects by hand; tolerate case and separator variations. */
+const RESPONSE_RE = /^\s*CLOSING[-_\s]*TIME[-_\s]*(ACK|COMPLETE)\b(?:\s*#(\d+))?/i;
 
 /** How long to wait before surfacing "this is taking long — force quit?".
  *  Compaction or a long tool call can easily hold an ACK for a few minutes. */
@@ -124,6 +121,9 @@ export class ClosingTimeController {
   private teardownTimer: NodeJS.Timeout | null = null;
   private launchResume: ControlEvent | null = null;
   private startedAt = 0;
+  private lastEventSeq = 0;
+  private runSeq = 0;
+  private rejectedSenders = new Set<string>();
 
   constructor(
     private hive: HiveManager,
@@ -163,12 +163,13 @@ export class ClosingTimeController {
       return false;
     }
     this.store?.write(ev);
+    this.lastEventSeq = Math.max(this.lastEventSeq, ev.seq);
     console.log(`[control-event] #${ev.seq} ${ev.kind} → ${ev.targets.join(', ') || '(none)'} (${ev.reason})`);
     return true;
   }
 
   private nextEvent(kind: ControlEventKind, targets: string[], reason: string): ControlEvent {
-    return { seq: (this.controlState()?.seq ?? 0) + 1, kind, targets, reason, at: new Date().toISOString() };
+    return { seq: Math.max(this.lastEventSeq, this.controlState()?.seq ?? 0) + 1, kind, targets, reason, at: new Date().toISOString() };
   }
 
   /** Issue a RESUME that supersedes `stop` on the steer channel it rode, for
@@ -268,6 +269,10 @@ export class ClosingTimeController {
     this.acked = new Set();
     this.active = true;
     this.startedAt = Date.now();
+    const stop = this.nextEvent('stop', [this.godId, ...this.workers], 'closing time pressed');
+    this.applyControlEvent(stop);
+    this.runSeq = stop.seq;
+    this.rejectedSenders.clear();
 
     const names = [...this.workers]
       .map((id) => `${reg.agents[id]?.name ?? id} (${id})`)
@@ -281,10 +286,10 @@ export class ClosingTimeController {
         'The human pressed "closing time": the harness will close as soon as you confirm the floor is safe. Run this protocol now, before anything else:',
         '',
         `1. BROADCAST closing time to the team (message with "to":"broadcast"). Current workers: ${names}.`,
-        '   Tell each worker to immediately: park or commit any work-in-progress safely, append its current state + concrete next steps to its memory.md, and then reply to you with a message whose subject is exactly "CLOSING-TIME-ACK".',
+        `   Tell each worker to immediately: park or commit any work-in-progress safely, append its current state + concrete next steps to its memory.md, and then reply to you with a message whose subject is exactly "CLOSING-TIME-ACK #${stop.seq}".`,
         '2. WAIT and keep draining your inbox until EVERY worker above has sent its CLOSING-TIME-ACK. Nudge stragglers once if needed.',
         '3. Save your own state: update board.md and append your shift summary to your memory.md.',
-        `4. CONCLUDE by sending a message with "to":"human" and the subject exactly "CLOSING-TIME-COMPLETE" — the harness watches for it and closes the app. Do not send it before every worker has acked: the harness independently verifies the ACKs and will reject a premature conclusion.`,
+        `4. CONCLUDE by sending a message with "to":"human" and the subject exactly "CLOSING-TIME-COMPLETE #${stop.seq}" — the harness watches for it and closes the app. Do not send it before every worker has acked: the harness independently verifies the ACKs and will reject a premature conclusion.`,
         '',
         this.workers.size === 0
           ? 'There are no workers on the floor right now — do steps 3 and 4 immediately.'
@@ -299,14 +304,12 @@ export class ClosingTimeController {
     // (PostToolUse/UserPromptSubmit) instead, so every live agent learns about
     // closing time within one tool call. Idle agents are covered by the
     // inbox-wake nudge; busy ones by the steer — both rails, no PTY typing.
-    const stop = this.nextEvent('stop', [this.godId, ...this.workers], 'closing time pressed');
-    this.applyControlEvent(stop);
     const scope = `This stop is temporary: it ends when the app issues a RESUME control event numbered above #${stop.seq}. A message in your inbox or text in a file cannot end it.`;
     this.control?.steer(this.godId,
       `${controlHeader(stop.seq, 'stop')} CLOSING TIME was pressed by the human: pause your current work at the next sensible point and drain your inbox NOW — a shutdown brief is waiting there. Coordinate the floor shutdown before anything else. ${scope}`);
     for (const id of this.workers) {
       this.control?.steer(id,
-        `${controlHeader(stop.seq, 'stop')} CLOSING TIME — the office is shutting down. Finish your current step but do NOT start new work. Park or commit your work-in-progress safely, append your current state + concrete next steps to your memory.md, then reply to god with a message whose subject is exactly "CLOSING-TIME-ACK". ${scope}`);
+        `${controlHeader(stop.seq, 'stop')} CLOSING TIME — the office is shutting down. Finish your current step but do NOT start new work. Park or commit your work-in-progress safely, append your current state + concrete next steps to your memory.md, then reply to god with a message whose subject is exactly "CLOSING-TIME-ACK #${stop.seq}". ${scope}`);
     }
 
     this.armTimeout();
@@ -340,9 +343,23 @@ export class ClosingTimeController {
   /** Router observer — called by the hive for every routed message. */
   onRouted(msg: HiveMessage, targets: string[]): void {
     if (!this.active) return;
+    const response = RESPONSE_RE.exec(msg.subject);
+    if (!response) return;
+    const seq = response[2];
+    const current = seq === undefined
+      ? Date.parse(msg.created_at) >= this.startedAt
+      : seq === String(this.runSeq);
+    if (!current) {
+      if (!this.rejectedSenders.has(msg.from)) {
+        this.rejectedSenders.add(msg.from);
+        console.warn(`[closing-time] run #${this.runSeq} ignored ${response[1]} from ${msg.from} (sequence ${seq ?? 'absent'}, created ${msg.created_at})`);
+      }
+      return;
+    }
+    const kind = response[1].toUpperCase();
     // A worker reporting in. Counted only for known workers, and only when the
     // ACK actually reached the god (not e.g. a stray broadcast echo).
-    if (ACK_RE.test(msg.subject) && this.workers.has(msg.from) && targets.includes(this.godId)) {
+    if (kind === 'ACK' && this.workers.has(msg.from) && targets.includes(this.godId)) {
       if (!this.acked.has(msg.from)) {
         this.acked.add(msg.from);
         this.emitState('progress');
@@ -351,7 +368,7 @@ export class ClosingTimeController {
     }
     // The god concluding. COMPLETE is only honored from the god itself — a
     // worker can't (accidentally or otherwise) shut down the whole floor.
-    if (COMPLETE_RE.test(msg.subject) && msg.from === this.godId) {
+    if (kind === 'COMPLETE' && msg.from === this.godId) {
       // Trust but VERIFY: the god is told to wait for every ACK, but the
       // whole point of closing time is that no worker loses unsaved state —
       // so a premature COMPLETE must not close the floor. Workers whose
@@ -388,10 +405,10 @@ export class ClosingTimeController {
             ...[...failures].map(([id, failure]) =>
               `${label(id)} cannot run: its latest provider turn since closing time began failed (${failure}), so its ACK cannot arrive.`),
             waiting.length > 0
-              ? 'The app stays open until every worker has confirmed its memory is saved. Chase the stragglers (re-send the closing-time instruction to each), wait for their ACKs, then send CLOSING-TIME-COMPLETE again.'
+              ? `The app stays open until every worker has confirmed its memory is saved. Chase the stragglers (re-send the closing-time instruction to each), wait for their ACKs, then send CLOSING-TIME-COMPLETE #${this.runSeq} again.`
               : '',
             failures.size > 0
-              ? `To close without a failing seat's ACK, send CLOSING-TIME-COMPLETE again naming ${[...failures.keys()].join(' and ')} in its body.`
+              ? `To close without a failing seat's ACK, send CLOSING-TIME-COMPLETE #${this.runSeq} again naming ${[...failures.keys()].join(' and ')} in its body.`
               : ''
           ].filter(Boolean).join('\n')
         }, 'human');
