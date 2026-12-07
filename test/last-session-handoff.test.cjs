@@ -4,12 +4,13 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const tempDir = require('./temp-dir.cjs');
 const load = require('./load-ts.cjs');
 const { saveLastSessionAt } = load('src/core/lastSessionSave.ts');
 const { earlierTranscripts } = load('src/shared/lastSession.ts');
 
 function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'));
+  const dir = tempDir(path.join(os.tmpdir(), 'handoff-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const target = path.join(dir, 'last-session.md');
   const transcript = name => {

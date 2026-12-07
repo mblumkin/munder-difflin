@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const tempDir = require('./temp-dir.cjs');
 const { readLinesForward, readLinesBackward } = require('./load-ts.cjs')('src/main/historyTail.ts');
 for (const direction of ['forward', 'backward']) {
   test(direction + ' scan retries a truncation without returning stale buffer contents', t => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'history-tail-'));
+    const dir = tempDir(path.join(os.tmpdir(), 'history-tail-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const file = path.join(dir, 'chat.jsonl');
     fs.writeFileSync(file, 'a\nb\nc\nd\n');
@@ -25,7 +26,7 @@ for (const direction of ['forward', 'backward']) {
 
 test('the turn reader reevaluates the surviving prompt after a retry', t => {
   const { sessionTurnRead } = require('./load-ts.cjs')('src/main/sessionTurn.ts');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-turn-'));
+  const dir = tempDir(path.join(os.tmpdir(), 'session-turn-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'chat.jsonl');
   const prompt = '{"type":"user","message":{"content":"hello"}}\n';

@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const tempDir = require('./temp-dir.cjs');
 const { TokenUsage } = require('./load-ts.cjs')('src/main/tokenUsage.ts');
 
 function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-'));
+  const dir = tempDir(path.join(os.tmpdir(), 'token-usage-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return name => path.join(dir, name);
 }
