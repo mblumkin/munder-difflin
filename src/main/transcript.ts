@@ -227,11 +227,12 @@ interface FileUsageEntry extends UsageStat {
 }
 
 const MAX_READ_FAILURES = 3;
+const TRANSIENT_READ_ERRORS = new Set(['EMFILE', 'ENFILE', 'EAGAIN', 'EINTR', 'EBUSY']);
 const failedReads = new Map<string, { stat: UsageStat; attempts: number }>();
 
 function recordReadFailure(key: string, full: string, stat: UsageStat, err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | null)?.code;
-  if (code !== 'EACCES' && code !== 'EPERM') return false;
+  if (code && TRANSIENT_READ_ERRORS.has(code)) return false;
   const attempts = (failedReads.get(key)?.attempts ?? 0) + 1;
   failedReads.set(key, { stat, attempts });
   if (attempts === MAX_READ_FAILURES) console.warn(`Skipping unreadable transcript ${full} after ${attempts} attempts`);
