@@ -242,3 +242,42 @@ test('a mismatched Claude stop keeps its sibling safe but the silent child event
   now += 31 * 60_000;
   assert.equal(s.clearGate('worker'), 'go');
 });
+
+for (const [tool, field] of [['multi_agent_v1send_input', 'target'], ['send_input', 'target']]) {
+  test(tool + ' holds a known child for its follow-up turn', () => {
+    const { s, hook, gate } = fixture();
+    const child = { agentId: 'thread-X', agentType: 'explorer' };
+    const send = (event, id = child.agentId) => hook(event, 'current', { tool, toolInput: { [field]: id } });
+    hook('SessionStart');
+    s.noteTyped('worker', 'handoff', 'submitted');
+    hook('SubagentStart', 'current', child);
+    hook('SubagentStop', 'current', child);
+    send('PreToolUse', 'other');
+    send('PostToolUse', 'other');
+    assert.equal(gate(), 'go');
+    send('PreToolUse');
+    assert.equal(gate(), 'hold');
+    send('PreToolUse');
+    send('PostToolUseFailure');
+    assert.equal(gate(), 'hold');
+    send('PostToolUse');
+    hook('Stop');
+    assert.equal(gate(), 'hold');
+    hook('SubagentStop', 'current', child);
+    assert.equal(gate(), 'go');
+    send('PreToolUse');
+    hook('PreToolUse', 'current', child);
+    hook('SubagentStop', 'current', child);
+    send('PostToolUse');
+    assert.equal(gate(), 'go');
+    send('PostToolUse');
+    assert.equal(gate(), 'hold');
+    hook('SubagentStop', 'current', child);
+    send('PreToolUse');
+    send('PostToolUseFailure');
+    assert.equal(gate(), 'go');
+    send('PreToolUse');
+    hook('Stop');
+    assert.equal(gate(), 'go');
+  });
+}
