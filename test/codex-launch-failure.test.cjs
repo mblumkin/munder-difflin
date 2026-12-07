@@ -29,7 +29,8 @@ for (const fails of [true, false]) {
     await new Promise(resolve => setTimeout(resolve, 100));
     fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(file, row(started, { type: 'agent_message', message: code }) +
-      row(started + 1, { type: 'task_complete', error: fails ? error : null }));
+      row(started + 1, { type: 'task_complete', error: fails ? error : null }) +
+      ' '.repeat(70 * 1024) + '\n' + row(started + 2, { type: 'task_complete', error: fails ? null : error }));
     await watcher.finished;
     assert.equal(probes, Number(fails));
     assert.equal(logs.length, Number(fails));
@@ -62,4 +63,31 @@ test('a hook cannot report a catalog error from another seat’s rollout', { tim
   await watchCodexLaunch({ home: root, file, agentId: 'pam', started: 0,
     version: async () => '0.157.0', log: e => reports.push(e), send: m => reports.push(m) }).finished;
   assert.deepEqual(reports, []);
+});
+
+test('a telemetry tick reads usage and missing limits through one transcript open', { timeout: 5000 }, async t => {
+  const { CodexUsageScheduler } = require('./load-ts.cjs')('src/main/codexUsage.ts');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-tick-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'sessions'));
+  const file = path.join(home, 'sessions', 'rollout-test.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 5, cached_input_tokens: 1, output_tokens: 2 } } } }));
+  const open = t.mock.method(fs.promises, 'open');
+  const samples = [], limits = [];
+  const scheduler = new CodexUsageScheduler({ codexHomeFor: () => home, delayMs: 0,
+    ingest: sample => samples.push(sample), limits: (_, limit) => limits.push(limit) });
+  scheduler.schedule('pam', file, 'session', 'model');
+  for (let i = 0; i < 200 && !samples.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(samples[0].input, 4);
+  assert.deepEqual(limits, []);
+  fs.writeFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg',
+    payload: { type: 'token_count', rate_limits: { primary: { used_percent: 23, window_minutes: 300 } } } }));
+  scheduler.schedule('pam', file, 'session', 'model');
+  for (let i = 0; i < 200 && !limits.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(open.mock.callCount(), 2);
+  assert.equal(samples.length, 1);
+  assert.equal(limits[0].windows[0].usedPercent, 23);
 });

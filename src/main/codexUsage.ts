@@ -12,7 +12,8 @@
  * any other file. hive.ts links that sessions dir under ~/.codex/sessions;
  * realpath resolves both sides, so the check holds through the link.
  */
-import { open, realpath } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { open, realpath, type FileHandle } from 'node:fs/promises';
 import { READ_FLAGS, guardHolds } from '../core/guardedFile';
 import { basename, extname, isAbsolute, join, relative } from 'node:path';
 import { parseCodexRateLimitsTail } from '../shared/usageLimits';
@@ -86,6 +87,30 @@ export function readCodexRateLimits(path: string, agentCodexHome?: string): Prom
 
 /** The newest row `parse` finds in the final 1 MiB, confined to the agent's own sessions. */
 export async function readCodexTail<T>(path: string, agentCodexHome: string | undefined, parse: (text: string) => T | null): Promise<T | null> {
+  return withCodexTranscript(path, agentCodexHome, async (file, opened) => {
+    const size = opened.size;
+    const firstByte = Math.max(0, size - MAX_TAIL_BYTES);
+    let position = size;
+    let tail = Buffer.alloc(0);
+    while (position > firstByte) {
+      const length = Math.min(READ_BLOCK_BYTES, position - firstByte);
+      position -= length;
+      const block = Buffer.allocUnsafe(length);
+      const { bytesRead } = await file.read(block, 0, length, position);
+      if (!bytesRead) break;
+      tail = Buffer.concat([block.subarray(0, bytesRead), tail]);
+      const text = tail.toString('utf8');
+      const firstNewline = text.indexOf('\n');
+      const completeTail = position === 0 ? text : firstNewline === -1 ? '' : text.slice(firstNewline + 1);
+      const found = parse(completeTail);
+      if (found) return found;
+    }
+    return null;
+  });
+}
+
+export async function withCodexTranscript<T>(path: string, agentCodexHome: string | undefined,
+  read: (file: FileHandle, opened: Stats) => Promise<T | null>): Promise<T | null> {
   try {
     const resolvedPath = await realpath(path);
     if (extname(resolvedPath).toLowerCase() !== '.jsonl') return null;
@@ -100,24 +125,7 @@ export async function readCodexTail<T>(path: string, agentCodexHome: string | un
       const opened = await file.stat();
       // A regular file only, asked of the opened handle (src/core/guardedFile.ts).
       if (!guardHolds(path, opened)) return null;
-      const size = opened.size;
-      const firstByte = Math.max(0, size - MAX_TAIL_BYTES);
-      let position = size;
-      let tail = Buffer.alloc(0);
-      while (position > firstByte) {
-        const length = Math.min(READ_BLOCK_BYTES, position - firstByte);
-        position -= length;
-        const block = Buffer.allocUnsafe(length);
-        const { bytesRead } = await file.read(block, 0, length, position);
-        if (!bytesRead) break;
-        tail = Buffer.concat([block.subarray(0, bytesRead), tail]);
-        const text = tail.toString('utf8');
-        const firstNewline = text.indexOf('\n');
-        const completeTail = position === 0 ? text : firstNewline === -1 ? '' : text.slice(firstNewline + 1);
-        const found = parse(completeTail);
-        if (found) return found;
-      }
-      return null;
+      return await read(file, opened);
     } finally {
       await file.close();
     }
@@ -180,13 +188,22 @@ export class CodexUsageScheduler {
         const epoch = this.epochOf(agentId);
         const home = this.deps.codexHomeFor(agentId);
         if (!home) return;
-        const usage = await (this.deps.read ?? readCodexUsage)(transcriptPath, home);
-        // Forgotten while the read was in flight: this is the dead run's total.
+        let usage: CodexUsageTail | null = null;
+        let limits: CodexRateLimitsTail | null = null;
+        if (this.deps.read || this.deps.readLimits) {
+          usage = await (this.deps.read ?? readCodexUsage)(transcriptPath, home);
+          if (this.deps.limits && this.epochOf(agentId) === epoch)
+            limits = await (this.deps.readLimits ?? readCodexRateLimits)(transcriptPath, home);
+        } else {
+          await readCodexTail(transcriptPath, home, text => {
+            usage ??= parseCodexUsageTail(text);
+            if (this.deps.limits) limits ??= parseCodexRateLimitsTail(text);
+            return usage && (!this.deps.limits || limits) ? true : null;
+          });
+        }
         if (this.epochOf(agentId) !== epoch) return;
         if (usage) this.deps.ingest({ agentId, sessionId, model, usd: 0, ...usage });
-        if (!this.deps.limits) return;
-        const limits = await (this.deps.readLimits ?? readCodexRateLimits)(transcriptPath, home);
-        if (limits && this.epochOf(agentId) === epoch) this.deps.limits(agentId, limits);
+        if (limits && this.epochOf(agentId) === epoch) this.deps.limits?.(agentId, limits);
       })().catch(() => { /* usage telemetry must never affect hook handling */ });
     }, this.deps.delayMs ?? 2_000);
     this.pending.set(agentId, { timer, revision });
