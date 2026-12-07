@@ -24,7 +24,7 @@
  *     per crossing: not again until the board is back under the cap and
  *     crosses it again.
  */
-import { askClosed } from './humanAsk';
+import { askClosed, isDoneCard } from './humanAsk';
 
 export interface TaskHygieneConfig {
   /** Days a done card stays on the live ledger before it archives. */
@@ -108,6 +108,18 @@ export function cardId(card: HygieneCard): string | null {
   return typeof card.id === 'string' && card.id ? card.id : null;
 }
 
+function duplicateCardIds(cards: unknown[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const card of cards) {
+    const id = isHygieneCard(card) && cardId(card);
+    if (!id) continue;
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  return duplicates;
+}
+
 /** An ISO string or an epoch in ms → ms, else null. Nothing is invented. */
 export function toMs(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -124,6 +136,7 @@ function asks(card: HygieneCard): HygieneAsk[] {
 /** The card's open question: the newest entry with no answer and no
  *  dismissal. The same rule as the renderer's openQuestion (TasksKanban). */
 export function openAsk(card: HygieneCard): HygieneAsk | null {
+  if (isDoneCard(card)) return null;
   const list = asks(card);
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i];
@@ -206,6 +219,7 @@ export function archiveNote(reason: ArchiveReason, days: number): string {
 }
 
 export interface SweepPlan {
+  duplicateIds: string[];
   /** Cards leaving the live ledger, with why. */
   archive: { id: string; reason: ArchiveReason; note: string }[];
   /** Done cards with no done timestamp: stamp `doneAt` now so the clock starts. */
@@ -220,10 +234,11 @@ export interface SweepPlan {
  *  same `now` give the same plan, and a card without an id is left where it
  *  is because there is no key to move it by. */
 export function planSweep(cards: HygieneCard[], cfg: TaskHygieneConfig, now: number): SweepPlan {
-  const plan: SweepPlan = { archive: [], stampDone: [], stale: [], nags: [] };
+  const duplicates = duplicateCardIds(cards);
+  const plan: SweepPlan = { duplicateIds: [...duplicates], archive: [], stampDone: [], stale: [], nags: [] };
   for (const card of cards) {
     const id = cardId(card);
-    if (!id) continue;
+    if (!id || duplicates.has(id)) continue;
     const reason = archiveReasonFor(card, cfg, now);
     if (reason) {
       const since = reason === 'done' ? doneAt(card)! : lastTouchedAt(card)!;
@@ -249,6 +264,7 @@ export function applySweepPlan(
   plan: Pick<SweepPlan, 'archive' | 'stampDone'>,
   nowIso: string
 ): { live: unknown[]; archive: unknown[]; archived: number; stamped: number } {
+  const duplicates = duplicateCardIds(live);
   const reasons = new Map(plan.archive.map((a) => [a.id, a]));
   const stamps = new Set(plan.stampDone);
   const keep: unknown[] = [];
@@ -256,6 +272,7 @@ export function applySweepPlan(
   let stamped = 0;
   for (const card of live) {
     const id = isHygieneCard(card) ? cardId(card) : null;
+    if (id && duplicates.has(id)) { keep.push(card); continue; }
     const due = id ? reasons.get(id) : undefined;
     if (due) {
       moved.push({ ...(card as Record<string, unknown>), archivedAt: nowIso, archiveReason: due.reason, archiveNote: due.note });
