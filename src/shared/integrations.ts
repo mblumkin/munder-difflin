@@ -325,7 +325,7 @@ export function buildAuthRequest(
  * Three steps, most specific first, so a record written before templateId
  * existed still finds its provider:
  *   1. the stored templateId
- *   2. an exact baseUrl match inside the same kind
+ *   2. a baseUrl match inside the same kind, allowing an optional trailing slash
  *   3. the kind, but ONLY when one template claims it, never a guess
  */
 export function resolveTemplate(
@@ -337,7 +337,9 @@ export function resolveTemplate(
     if (byId) return byId;
   }
   const sameKind = templates.filter((x) => x.kind === rec.kind);
-  const byUrl = sameKind.find((x) => x.baseUrl !== '' && x.baseUrl === rec.baseUrl.trim());
+  const endpoint = (url: string): string => /[?#]/.test(url) ? url : url.replace(/\/$/, '');
+  const base = endpoint(rec.baseUrl.trim());
+  const byUrl = sameKind.find((x) => x.baseUrl !== '' && endpoint(x.baseUrl) === base);
   if (byUrl) return byUrl;
   return sameKind.length === 1 ? sameKind[0] : undefined;
 }
