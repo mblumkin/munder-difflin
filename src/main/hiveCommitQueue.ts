@@ -117,7 +117,8 @@ export function spawnHiveGit(baseArgs: string[]): HiveGit {
     if (opts?.signal?.aborted) return { ok: false, out: '', err: 'aborted' };
     const safe = await safeGit(root, [...baseArgs, ...args], { hive: true });
     if (!safe.ok) return { ok: false, out: '', err: safe.error };
-    const res = await runHiveGit(safe.program, safe.args, safe.env, safe.cwd, opts).finally(safe.done);
+    const res = await runHiveGit(safe.program, safe.args, safe.env, safe.cwd, opts)
+      .finally(safe.done).catch(error => ({ ok: false, out: '', err: String(error) }));
     return { ...res, out: safe.fix(res.out), err: safe.fix(res.err) };
   };
 }

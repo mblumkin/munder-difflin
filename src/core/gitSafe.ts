@@ -73,7 +73,9 @@
  * the copy.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { packedRefsSnapshot, publishPackedRefs } from '../shared/gitPackedRefs';
 import { devNull, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { GIT_CONFIG_ALLOW, gitConfigAllowed, gitConfigKeyKnown, parseConfigList, privateConfigText } from '../shared/gitConfigAllow';
@@ -508,6 +510,7 @@ function own(cwd: string, env: NodeJS.ProcessEnv, args: string[], timeoutMs: num
 
 /** What a private run needs. */
 export interface PrivateRepo {
+  initialPackedRefs: Buffer | null;
   /** The folder made for this run; removed when it is over. */
   base: string;
   /** The private common folder inside it (named as the real one is). */
@@ -613,6 +616,7 @@ export function makePrivateRepo(place: RepoPlace, configText: string, excludes: 
     writeFileSync(join(commonDir, 'info', 'exclude'), exclude, { mode: 0o600 });
     return {
       base, commonDir, configText,
+      initialPackedRefs: process.platform === 'win32' ? packedRefsSnapshot(fs, join(commonDir, 'packed-refs')) : null,
       env: gitSafeEnv(process.env, { GIT_DIR: place.gitDir, GIT_COMMON_DIR: commonDir, GIT_WORK_TREE: place.top })
     };
   } catch (e) {
@@ -1008,7 +1012,12 @@ export async function safeGit(cwd: string, args: string[], opts: SafeGitOptions 
       try { if (hive && sub === 'add') await dropGitlinks(p, place, timeoutMs); } catch { /* the run's own answer stands */ }
       let settings: SettingsCarried = 'not-carried';
       try { settings = await carryOver(p, place, timeoutMs); } catch { /* not carried: said to the caller */ }
-      try { if (process.platform === 'win32') copyBack(p, place); } catch { /* the run's own answer stands */ }
+      const mine = join(p.commonDir, 'packed-refs');
+      try {
+        const operation = publishPackedRefs(fs, process.platform, join(place.commonDir, 'packed-refs'), mine, p.initialPackedRefs, packedRefsSnapshot);
+        for (const delay of operation) await new Promise(resolve => setTimeout(resolve, delay));
+      }
+      catch (error) { throw new Error(`Could not commit packed-refs. Recovery copy in ${p.commonDir} may be cleaned up after 6 hours. ${String(error)}`); }
       remove();
       return { settings };
     }
@@ -1033,15 +1042,6 @@ export function mapPrivatePath(text: string, base: string, realParent: string, w
   const spellings = slashed === base ? [base] : [base, slashed];
   const found = new RegExp(spellings.map(escape).join('|'), 'gi');
   return text.replace(found, (m) => (m.includes('/') ? realParent.replace(/\\/g, '/') : realParent));
-}
-
-/** Windows only: `packed-refs` was a copy; if git rewrote it, put it back. */
-function copyBack(p: PrivateRepo, place: RepoPlace): void {
-  const mine = join(p.commonDir, 'packed-refs');
-  if (!isRealFile(mine)) return;
-  const tmp = join(place.commonDir, `packed-refs.md-${process.pid}`);
-  copyFileSync(mine, tmp);
-  renameSync(tmp, join(place.commonDir, 'packed-refs'));
 }
 
 /**

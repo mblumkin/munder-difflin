@@ -65,7 +65,7 @@ export async function listIssues(cwd: string): Promise<{ ok: boolean; issues?: G
         resolve({ ok: false, error: e instanceof Error ? e.message : String(e) });
       }
     });
-  }).finally(safe.done);
+  }).finally(safe.done).catch(error => ({ ok: false, error: String(error) }));
 }
 
 /** A CI (GitHub Actions) workflow run, normalized for the renderer. */
@@ -125,5 +125,5 @@ export async function listCIRuns(cwd: string): Promise<{ ok: boolean; runs?: CIR
         resolve({ ok: false, error: e instanceof Error ? e.message : String(e) });
       }
     });
-  }).finally(safe.done);
+  }).finally(safe.done).catch(error => ({ ok: false, error: String(error) }));
 }

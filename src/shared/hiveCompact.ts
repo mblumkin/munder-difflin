@@ -1,3 +1,4 @@
+import { packedRefsSnapshot, publishPackedRefs, finishPackedRefsSync } from './gitPackedRefs';
 import { GIT_CONFIG_ALLOW, parseConfigList, privateConfigText } from './gitConfigAllow';
 
 /**
@@ -56,6 +57,9 @@ const GO = process.argv.includes('--yes');
 const GIT_CONFIG_ALLOW = ${JSON.stringify(GIT_CONFIG_ALLOW)};
 const parseConfigList = ${parseConfigList.toString()};
 const privateConfigText = ${privateConfigText.toString()};
+const packedRefsSnapshot = ${packedRefsSnapshot.toString()};
+const publishPackedRefs = ${publishPackedRefs.toString()};
+const finishPackedRefsSync = ${finishPackedRefsSync.toString()};
 const SAFE_GIT = [['core.fsmonitor', 'false'], ['core.hooksPath', process.platform === 'win32' ? path.join(os.tmpdir(), 'md-no-hooks-' + process.pid + '-' + Date.now()) : '/dev/null'],
   ['log.showSignature', 'false'], ['submodule.recurse', 'false'], ['diff.ignoreSubmodules', 'all'], ['safe.bareRepository', 'explicit'], ['maintenance.auto', 'false'], ['gc.autoDetach', 'false'],
   ['core.pager', 'cat'], ['core.askPass', ''], ['credential.helper', ''], ['core.attributesFile', os.devNull]];
@@ -83,6 +87,7 @@ const GIT = findGit();
  * folder that holds it, made for this user alone. Not inside the hive and
  * not the system temp folder, which an agent may write. */
 let PRIVATE_ROOT = null;
+let preserveRecovery = false;
 function privateRoot() {
   if (PRIVATE_ROOT) return PRIVATE_ROOT;
   const dir = process.env.MD_GIT_PRIVATE_ROOT || path.resolve(ROOT, '..', '.md-git-private');
@@ -90,7 +95,7 @@ function privateRoot() {
   if (!fs.lstatSync(dir).isDirectory()) die('The private folder is not a folder: ' + dir);
   if (process.platform !== 'win32') fs.chmodSync(dir, 0o700);
   PRIVATE_ROOT = fs.mkdtempSync(path.join(fs.realpathSync(dir), 'md-git-'));
-  process.on('exit', () => { try { fs.rmSync(PRIVATE_ROOT, { recursive: true, force: true }); } catch (e) { /* a temp folder */ } });
+  process.on('exit', () => { if (preserveRecovery) return; try { fs.rmSync(PRIVATE_ROOT, { recursive: true, force: true }); } catch (e) { /* a temp folder */ } });
   return PRIVATE_ROOT;
 }
 function safeGitEnv(more) {
@@ -160,10 +165,7 @@ function privateGitEnv() {
   fs.mkdirSync(path.join(common, 'info'));
   fs.writeFileSync(path.join(common, 'info', 'exclude'), excludeRules(path.join(REAL_GIT, 'info', 'exclude')), { mode: 0o600 });
   PRIVATE = { base, common, env: safeGitEnv({ GIT_DIR: REAL_GIT, GIT_COMMON_DIR: common, GIT_WORK_TREE: ROOT }) };
-  process.on('exit', () => {
-    // Windows: packed-refs was a copy. If git rewrote it, it goes back.
-    if (win) { try { fs.copyFileSync(path.join(common, 'packed-refs'), path.join(REAL_GIT, 'packed-refs')); } catch (e) { /* none */ } }
-  });
+  PRIVATE.initialPackedRefs = win ? packedRefsSnapshot(fs, path.join(common, 'packed-refs')) : null;
   return PRIVATE.env;
 }
 
@@ -173,6 +175,13 @@ function git(args, opts) {
     input: opts && opts.input, stdio: opts && opts.inherit ? 'inherit' : 'pipe',
     env: privateGitEnv()
   });
+  try {
+    PRIVATE.initialPackedRefs = finishPackedRefsSync(publishPackedRefs(fs, process.platform, path.join(REAL_GIT, 'packed-refs'),
+      path.join(PRIVATE.common, 'packed-refs'), PRIVATE.initialPackedRefs, packedRefsSnapshot));
+  } catch (error) {
+    preserveRecovery = true;
+    die('Could not commit packed-refs. Recovery copy in ' + PRIVATE.common + '. ' + error);
+  }
   return { ok: res.status === 0, out: res.stdout || '', err: res.stderr || '' };
 }
 
