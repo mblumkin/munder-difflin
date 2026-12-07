@@ -293,7 +293,7 @@ export async function handleInboundSlack(m: SlackInbound, deps: SlackInboundDeps
       createdAt,
       slack
     });
-  } catch { /* the card is bookkeeping; the temp still runs */ }
+  } catch (error) { console.error('[slack] creating tracking card failed', taskId, error); }
 
   if (deps.ack) { try { await deps.ack(m); } catch { /* the post is best effort */ } }
 
@@ -322,5 +322,5 @@ export function onTempFinished(
     ? { status: 'done', result: outcome.body.trim() || undefined, doneAt: at, updatedAt: at }
     : { status: 'blocked', result: `The temp ended before it finished: ${outcome.reason.trim() || 'no reason given'}`, updatedAt: at };
   try { return deps.hive.patchTask(taskId, patch); }
-  catch { return false; }
+  catch (error) { console.error('[slack] updating tracking card failed', taskId, error); return false; }
 }

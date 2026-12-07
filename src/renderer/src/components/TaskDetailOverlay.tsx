@@ -1,3 +1,4 @@
+import { showToast } from '@/components/toast';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '@/store/store';
 import { TaskDetail, parseTasks, type HiveTask } from './TasksKanban';
@@ -52,7 +53,7 @@ export function TaskDetailOverlay() {
     try {
       const result = await window.cth.hivePatchTask(task.id, { status });
       if (!result.ok) void refresh();
-    } catch { void refresh(); }
+    } catch (err) { showToast(String(err), { tone: 'bad' }); void refresh(); }
   };
 
   const assign = () => {

@@ -60,6 +60,7 @@ function renderKanbanWithTasks(rawTasks) {
   };
   Module._load = function (request, parent, isMain) {
     if (parent?.filename === componentPath) {
+      if (request === '@/components/toast') return loadTs('src/renderer/src/components/toast.ts');
       if (request === '@shared/taskStatus') return loadTs('src/shared/taskStatus.ts');
       if (request === '@shared/humanAsk') return loadTs('src/shared/humanAsk.ts');   // 0.6.0 import
       if (request === '@/store/store') return { useStore: (selector) => selector(store) };
