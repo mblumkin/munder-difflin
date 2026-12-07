@@ -16,24 +16,41 @@ export function tailLines(path: string, n: number): string[] {
   let fd: number;
   try { fd = openSync(path, 'r'); } catch { return []; }
   try {
-    const size = fstatSync(fd).size;
-    let pos = size;
-    let parts: Buffer[] = [];
-    let newlines = 0;
-    // n lines need n+1 newlines to be sure the first one is whole (a trailing
-    // newline at the end of the file is one more).
-    while (pos > 0 && newlines <= n + 1) {
+    let pos = fstatSync(fd).size;
+    const lines: string[] = [];
+    // A line may span several chunks, even in the middle of a UTF-8 character.
+    const fragments: Buffer[] = [];
+    function finishLine(first: Buffer): void {
+      if (!first.length && !fragments.length) return;
+      const line = fragments.length
+        ? Buffer.concat([first, ...fragments.reverse()]).toString('utf8')
+        : first.toString('utf8');
+      fragments.length = 0;
+      if (line.trim()) lines.push(line);
+    }
+    while (pos > 0 && lines.length < n) {
       const len = Math.min(CHUNK, pos);
       pos -= len;
-      const buf = Buffer.alloc(len);
-      readSync(fd, buf, 0, len, pos);
-      for (let i = 0; i < len; i++) if (buf[i] === 10) newlines++;
-      parts = [buf, ...parts];
+      const buf = Buffer.allocUnsafe(len);
+      let got = 0;
+      while (got < len) {
+        const count = readSync(fd, buf, got, len - got, pos + got);
+        if (!count) return [];
+        got += count;
+      }
+      let end = len;
+      while (end > 0 && lines.length < n) {
+        const newline = buf.lastIndexOf(10, end - 1);
+        if (newline < 0) {
+          fragments.push(buf.subarray(0, end));
+          break;
+        }
+        finishLine(buf.subarray(newline + 1, end));
+        end = newline;
+      }
     }
-    let text = Buffer.concat(parts).toString('utf8');
-    // Started mid file: the first piece may be a cut line (or a cut character).
-    if (pos > 0) text = text.slice(text.indexOf('\n') + 1);
-    return text.split('\n').filter((l) => l.trim().length > 0).slice(-n);
+    if (pos === 0 && lines.length < n) finishLine(Buffer.alloc(0));
+    return lines.reverse();
   } catch {
     return [];
   } finally {
