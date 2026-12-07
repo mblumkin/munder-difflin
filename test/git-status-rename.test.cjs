@@ -31,7 +31,7 @@ const os = require('node:os');
 const path = require('node:path');
 const loadTs = require('./load-ts.cjs');
 
-const { getStatus } = loadTs('src/main/git.ts');
+const { getStatus, getLog, getBranches } = loadTs('src/main/git.ts');
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
@@ -167,4 +167,24 @@ test('an unstaged rename (delete + untracked) is unaffected', () =>
     assert.ok(status.unstaged.some((e) => e.path === 'a.txt' && e.worktree === 'D'),
       `the deletion must stay unstaged: ${JSON.stringify(status.unstaged)}`);
     assert.ok(status.untracked.includes('b.txt'), `the new file must be untracked: ${JSON.stringify(status.untracked)}`);
+  }));
+
+test('every history row carries the Git commit id and its seven-character prefix', () =>
+  withRepo(async (repo) => {
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'second');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'third');
+    const expected = git(repo, 'rev-list', '--all').trim().split('\n');
+    const rows = await getLog(repo, 10);
+    assert.deepEqual(rows.map(row => row.sha), expected);
+    assert.deepEqual(rows.map(row => row.shortSha), expected.map(id => id.slice(0, 7)));
+  }));
+
+test('local and remote branches are classified by their full namespace', () =>
+  withRepo(async (repo) => {
+    git(repo, 'branch', 'remotes/local-only');
+    git(repo, 'update-ref', 'refs/remotes/origin/feature', 'HEAD');
+    const expected = { local: ['main', 'remotes/local-only'], remote: ['origin/feature'], current: 'main' };
+    assert.deepEqual(await getBranches(repo), expected);
+    git(repo, 'checkout', '-q', '--detach');
+    assert.deepEqual(await getBranches(repo), { ...expected, current: null });
   }));
