@@ -507,12 +507,25 @@ test('a hook fires with NO node on PATH, and its payload reaches HIVE_SOCK', { s
     tool_response: { agentId: 'child-A', prompt: 'omitted' }
   });
   assert.equal(result.code, 0);
+  const sent = await run(settings.hooks.PreToolUse[0].hooks[0].command, env, {
+    hook_event_name: 'PreToolUse', tool_name: 'multi_agent_v1send_input',
+    tool_input: { target: 'child-A', message: 'x'.repeat(220 * 1024) }
+  });
+  assert.equal(sent.code, 0);
+  const invalid = await run(settings.hooks.PreToolUse[0].hooks[0].command, env, {
+    hook_event_name: 'PreToolUse', tool_name: 'multi_agent_v1send_input',
+    tool_input: { target: 'x'.repeat(257), message: 'x'.repeat(220 * 1024) }
+  });
+  assert.equal(invalid.code, 0);
+
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.ok(received.length > 0, 'nothing arrived at HIVE_SOCK');
   assert.match(received[0], /"hook_event_name"\s*:\s*"Stop"/);
   const post = received.map(raw => JSON.parse(raw)).find(p => p.hook_event_name === 'PostToolUse');
   assert.deepEqual(post.tool_response, { agentId: 'child-A' });
   assert.deepEqual(post.tool_input, { run_in_background: true });
+  const inputs = received.map(raw => JSON.parse(raw)).filter(p => p.tool_name === 'multi_agent_v1send_input');
+  assert.deepEqual(inputs.map(p => p.tool_input), [{ target: 'child-A' }, undefined]);
 });
 
 test('generated Claude settings forward failed tool calls through the same hook as successes', async t => {

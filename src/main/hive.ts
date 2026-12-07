@@ -5865,7 +5865,11 @@ process.stdin.on('end', () => {
     }
     if (Buffer.byteLength(JSON.stringify(payload)) > HOOK_FRAME_ROOM) {
       if (agentTool && payload.tool_input?.run_in_background === true) payload.tool_input = { run_in_background: true };
-      else delete payload.tool_input;
+      else if (['multi_agent_v1send_input', 'send_input'].includes(payload.tool_name)) {
+        const target = payload.tool_input?.target;
+        if (typeof target === 'string' && target.length > 0 && target.length <= 256) payload.tool_input = { target };
+        else delete payload.tool_input;
+      } else delete payload.tool_input;
       if (typeof payload.prompt === 'string') payload.prompt = payload.prompt.slice(-4096);
       if (typeof payload.last_assistant_message === 'string') payload.last_assistant_message = payload.last_assistant_message.slice(-4096);
     }
@@ -5911,7 +5915,7 @@ process.stdin.on('end', () => {
 `;
 
 // ─── the frame fit every other engine's script carries ─────────────
-// The same rule as HOOK_SHIM's, set into the Gemini, Antigravity, Grok, Pi and proxy scripts: what a tool
+// Gemini, Antigravity, Grok, Pi and the proxy scripts discard tool results: what a tool
 // gave back is never read by the app and goes nowhere; a payload still over HOOK_FRAME_ROOM drops what the tool was
 // asked and keeps the last 4096 characters of the prompt, the reply and the message; one still over it keeps only
 // the fields the listener reads (core/hookServer.ts HookPayload), each string at most its last 4096 characters. So
