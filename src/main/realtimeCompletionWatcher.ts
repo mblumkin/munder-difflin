@@ -17,10 +17,12 @@
  *
  * Completion signal (see {@link detectCompletion}) is EITHER:
  *   (a) the dispatched task's card flips to `done` in tasks.json, OR
- *   (b) an inbox done-msg arrives from the assignee (a reply to the dispatch, after it).
+ *   (b) a done or inform message arrives from the assignee (a reply to the dispatch, after it).
  *
  * Branch feat/realtime-michael. See board.md "🎙 REALTIME MICHAEL".
  */
+
+import { doneAt } from '../shared/taskHygiene';
 
 /** A unit of work voice-Michael dispatched and is now awaiting completion of. */
 export interface PendingDispatch {
@@ -47,6 +49,8 @@ export interface TaskCard {
   assignee?: string | null;
   owner?: string | null;
   title?: string;
+  doneAt?: string | number;
+  completedAt?: string | number;
 }
 
 /** Minimal inbox-message shape we scan for done-signals (extra fields ignored). */
@@ -145,6 +149,10 @@ function neutralizeForVoice(text: string): string {
   return out.replace(/\s+/g, ' ').trim().slice(0, 100);
 }
 
+function isCompletionAct(act: string | undefined): boolean {
+  return act === 'done' || act === 'inform';
+}
+
 function isDoneStatus(status: string | undefined): boolean {
   return (status ?? '').trim().toLowerCase() === 'done';
 }
@@ -190,31 +198,29 @@ export function detectCompletion(pending: PendingDispatch, ctx: CompletionContex
     // By key, or by the id it was dispatched with before the harness keyed it.
     const card = ctx.tasks.find((t) => t.id === pending.taskId) ?? ctx.tasks.find((t) => (t as { alias?: string }).alias === pending.taskId);
     if (card && isDoneStatus(card.status)) {
-      return { done: true, via: 'card-done', at: pending.dispatchedAt, summary: summarize(pending, 'card-done') };
+      return { done: true, via: 'card-done', at: doneAt(card) ?? undefined, summary: summarize(pending, 'card-done') };
     }
   }
 
-  // (b) The assignee sent a done-msg back. Prefer an explicit in_reply_to; otherwise accept
-  //     a non-system message from the assignee that post-dates the dispatch.
-  let best: { msg: InboxMessage; at: number } | null = null;
+  // A threaded completion report belongs only to its dispatch. The watcher removes ambiguous
+  // unthreaded messages from the snapshot before calling this predicate.
+  let best: { msg: InboxMessage; at: number | null } | null = null;
   for (const m of ctx.inbox) {
-    if (m.from !== pending.targetAgentId) continue;
-    if (isSystemSender(m.from)) continue;
-    const replyMatch = !!pending.dispatchMessageId && m.in_reply_to === pending.dispatchMessageId;
+    if (!isCompletionAct(m.act) || m.from !== pending.targetAgentId || isSystemSender(m.from)) continue;
     const at = parseTs(m.created_at);
-    const postDates = at === null ? false : at >= pending.dispatchedAt;
-    if (replyMatch || postDates) {
-      const effAt = at ?? pending.dispatchedAt;
-      if (!best || effAt >= best.at) best = { msg: m, at: effAt };
-      // An explicit reply match is authoritative — take it immediately.
-      if (replyMatch) break;
+    if (at !== null && at < pending.dispatchedAt) continue;
+    if (m.in_reply_to) {
+      if (m.in_reply_to !== pending.dispatchMessageId) continue;
+      best = { msg: m, at };
+      break;
     }
+    if (at !== null && (!best || at >= (best.at ?? 0))) best = { msg: m, at };
   }
   if (best) {
     return {
       done: true,
       via: 'inbox-reply',
-      at: best.at,
+      at: best.at ?? undefined,
       messageId: best.msg.id,
       summary: summarize(pending, 'inbox-reply')
     };
@@ -242,6 +248,7 @@ export class RealtimeCompletionWatcher {
   private readonly pollMs: number;
 
   private readonly pending = new Map<string, PendingDispatch>();
+  private ambiguousReplies = new Set<string>();
   private readonly listeners = new Set<CompletionListener>();
   private readonly waiters = new Set<Waiter>();
   /** Completions detected while no session was live — drained at warm-start. */
@@ -279,11 +286,11 @@ export class RealtimeCompletionWatcher {
    */
   waitFor(taskId: string, timeoutMs: number): Promise<RealtimeCompletion | { timedOut: true; taskId: string }> {
     // Already complete? Resolve synchronously off the current snapshot.
-    const immediate = this.checkOne(this.pendingForTask(taskId) ?? this.syntheticPending(taskId));
+    const immediate = this.checkOne(this.pendingForTask(taskId) ?? this.syntheticPending(taskId), this.snapshot());
     if (immediate) return Promise.resolve(immediate);
 
     return new Promise((resolve) => {
-      const waiter: Waiter = { taskId, resolve: (e) => resolve(e) };
+      const waiter: Waiter = { taskId, resolve: (e) => { clearTimeout(timer); resolve(e); } };
       this.waiters.add(waiter);
       const timer = setTimeout(() => {
         this.waiters.delete(waiter);
@@ -332,11 +339,19 @@ export class RealtimeCompletionWatcher {
   poll(): void {
     if (this.pending.size === 0 && this.waiters.size === 0) return;
     this.prunePending();
+    const ctx = this.snapshot();
     for (const record of [...this.pending.values()]) {
-      const event = this.checkOne(record);
+      const event = this.checkOne(record, ctx);
       if (event) {
         this.pending.delete(record.correlationId);
         this.route(event);
+      }
+    }
+    for (const waiter of this.waiters) {
+      const event = this.checkOne(this.syntheticPending(waiter.taskId), ctx);
+      if (event) {
+        this.waiters.delete(waiter);
+        waiter.resolve(event);
       }
     }
   }
@@ -363,11 +378,27 @@ export class RealtimeCompletionWatcher {
   // --- internals ---
 
   private snapshot(): CompletionContext {
-    return { tasks: safeRead(this.deps.readTasks), inbox: safeRead(this.deps.readInbox) };
+    // An unthreaded report that matched two jobs stays ambiguous even after one
+    // finishes. Keep its ID only while the message remains in the inbox.
+    const ambiguous = new Set<string>();
+    const pending = [...this.pending.values()];
+    const inbox = safeRead(this.deps.readInbox).filter(msg => {
+      if (!isCompletionAct(msg.act) || msg.in_reply_to) return true;
+      const at = parseTs(msg.created_at);
+      if (at === null) return false;
+      if (this.ambiguousReplies.has(msg.id) ||
+          pending.filter(p => p.targetAgentId === msg.from && p.dispatchedAt <= at).length > 1) {
+        ambiguous.add(msg.id);
+        return false;
+      }
+      return true;
+    });
+    this.ambiguousReplies = ambiguous;
+    return { tasks: safeRead(this.deps.readTasks), inbox };
   }
 
-  private checkOne(record: PendingDispatch): RealtimeCompletion | null {
-    const res = detectCompletion(record, this.snapshot());
+  private checkOne(record: PendingDispatch, ctx: CompletionContext): RealtimeCompletion | null {
+    const res = detectCompletion(record, ctx);
     if (!res.done) return null;
     return {
       correlationId: record.correlationId,
