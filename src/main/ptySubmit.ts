@@ -129,6 +129,11 @@ export const CODEX_HOLD_ALERT_MS = 5 * 60_000;
  *  start, then it is typed as before: a Codex with no launch prompt, or whose hooks do not reach us, would wait for good. */
 export const CODEX_LAUNCH_WAIT_MS = 120_000;
 
+type CheckedWrite = (data: string) => ReturnType<PtySubmitDeps['write']>;
+class SubmitInterrupted extends Error {
+  constructor(readonly outcome: 'held' | 'gone') { super(outcome); }
+}
+
 export class PtySubmitter {
   private chains = new Map<string, Promise<unknown>>();
   private readyPids = new Map<string, number>();
@@ -199,8 +204,13 @@ export class PtySubmitter {
   submit(req: PtySubmitRequest): Promise<SubmitResult> {
     const ref = req.ref;
     if (ref) this.flying.set(ref, req);
+    const generation = this.deps.info(req.ptyId);
     const prev = this.chains.get(req.ptyId) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(() => this.run(req)).finally(() => {
+    const next = prev.catch(() => undefined).then(() => this.run(req, generation)).catch((err) => {
+      if (!(err instanceof SubmitInterrupted)) throw err;
+      if (err.outcome === 'held') return this.withdrawnEnd(req);
+      return { outcome: 'gone', proof: 'none', presses: 0, ms: 0 } satisfies SubmitResult;
+    }).finally(() => {
       if (ref && this.flying.get(ref) === req) { this.flying.delete(ref); this.withdrawnRefs.delete(ref); }
     });
     this.chains.set(req.ptyId, next);
@@ -256,7 +266,7 @@ export class PtySubmitter {
     return repeat;
   }
 
-  private async run(req: PtySubmitRequest): Promise<SubmitResult> {
+  private async run(req: PtySubmitRequest, generation: PtyInfo | null): Promise<SubmitResult> {
     // Crossed out while it waited on this terminal's chain.
     if (this.isWithdrawn(req)) return this.withdrawnEnd(req);
     const originalText = req.text;
@@ -279,7 +289,20 @@ export class PtySubmitter {
         return { outcome: 'gone', proof: 'none', presses: 0, ms: 0 };
       }
     }
+    const checkGeneration = () => {
+      const live = this.deps.info(req.ptyId);
+      if (!live || !generation || live.pid !== generation.pid || live.startedAt !== generation.startedAt) {
+        throw new SubmitInterrupted('gone');
+      }
+    };
+    const write: CheckedWrite = (data) => {
+      if (this.isWithdrawn(req)) throw new SubmitInterrupted('held');
+      checkGeneration();
+      return this.deps.write(req.ptyId, data);
+    };
+    checkGeneration();
     const readiness = await this.waitReady(req);
+    checkGeneration();
     // Crossed out while it waited for the agent to be ready.
     if (this.isWithdrawn(req)) return this.withdrawnEnd(req);
     const info = this.deps.info(req.ptyId);
@@ -327,13 +350,13 @@ export class PtySubmitter {
       return { outcome: 'held', proof: 'none', presses: 0, ms: 0 };
     }
     this.launchLogged.delete(req.ptyId);
-    if (req.provider === 'claude' && !req.pressOnly && req.source !== 'remote-control') await this.leaveLateMenu(req, grid);
+    if (req.provider === 'claude' && !req.pressOnly && req.source !== 'remote-control') await this.leaveLateMenu(req, grid, write);
     const noBox = needsBox(req) && !req.pressOnly ? await this.boxBeforeTyping(req, grid) : null;
     if (noBox) {
       if (!this.heldRepeat(req.ptyId, noBox)) this.deps.log({ kind: 'pty-submit', agentId: agentId ?? null, ptyId: req.ptyId, provider: req.provider, source: req.source, chars: req.text.length, readiness, presses: 0, proof: 'none', outcome: 'held', reason: noBox, ms: 0 });
       return { outcome: 'held', proof: 'none', presses: 0, ms: 0, ...(noBox === 'prompt-pending' ? { reason: noBox } : {}) };
     }
-    if (!req.pressOnly && !(await this.earlierSendClear(req, info, grid))) {
+    if (!req.pressOnly && !(await this.earlierSendClear(req, info, grid, write))) {
       if (!this.heldRepeat(req.ptyId, 'earlier-in-box')) this.deps.log({ kind: 'pty-submit', agentId: agentId ?? null, ptyId: req.ptyId, provider: req.provider, source: req.source, chars: req.text.length, readiness, presses: 0, proof: 'none', outcome: 'held', reason: 'earlier-in-box', ms: 0 });
       return { outcome: 'held', proof: 'none', presses: 0, ms: 0, behind: true };
     }
@@ -349,9 +372,9 @@ export class PtySubmitter {
     };
     const io: SubmitIo = {
       write: async (data) => {
-        if (!began) { began = true; try { this.deps.began?.(req); } catch { /* the receipt's word only */ } }
-        const res = this.deps.write(req.ptyId, data);
+        const res = write(data);
         if (!res.ok) throw new Error(res.error ?? `pty write failed: ${req.ptyId}`);
+        if (!began) { began = true; try { this.deps.began?.(req); } catch { /* the receipt's word only */ } }
       },
       screen: async () => (await probe())?.lines ?? null,
       sleep: this.sleep,
@@ -405,7 +428,11 @@ export class PtySubmitter {
     // any text that ends as one (the renderer's idle nudge goes as 'queue').
     const ids = wakeIds(originalText);
     const wake = req.source === 'nudge' || ids.filed.length > 0 || ids.yours.length > 0;
-    const result = await typeAndSubmit(io, { text: req.text, encoding, idle, pressOnly: req.pressOnly, wake });
+    const typedAt = this.now();
+    const result: SubmitResult = await typeAndSubmit(io, { text: req.text, encoding, idle, pressOnly: req.pressOnly, wake }).catch((err) => {
+      if (!(err instanceof SubmitInterrupted) || err.outcome !== 'held') throw err;
+      return { outcome: 'held', proof: 'none', presses: 0, ms: this.now() - typedAt } satisfies SubmitResult;
+    });
     // Crossed out while main had it. Not typed (safeToType said so): it ends here. Typed before the cross, or
     // a press only pass on words already there: no Enter from here again, and the next send waits while they are in
     // the box. Unless the CLI took it before the cross reached here: then it went, and the outcome says so.
@@ -453,7 +480,12 @@ export class PtySubmitter {
       ...(inBox ? { inBox: true } : {}),
       ms: result.ms
     });
-    if (req.source === 'remote-control' && result.outcome !== 'held') await this.leaveRemoteMenu(req, grid);
+    if (req.source === 'remote-control' && result.outcome !== 'held') {
+      // A cancelled cleanup or an exited process cannot undo the submission.
+      await this.leaveRemoteMenu(req, grid, write).catch((err) => {
+        if (!(err instanceof SubmitInterrupted)) throw err;
+      });
+    }
     if (req.settleMs && result.outcome !== 'held') await this.sleep(req.settleMs);
     // A hold says why, as the log does.
     return result.outcome === 'held' ? { ...result, reason: heldWhy } : result;
@@ -494,7 +526,7 @@ export class PtySubmitter {
    * it, and the queue tries again on its next pass. A screen that cannot be
    * read, or a box without it, types as before.
    */
-  private async earlierSendClear(req: PtySubmitRequest, info: PtyInfo, grid: { cols: number; rows: number }): Promise<boolean> {
+  private async earlierSendClear(req: PtySubmitRequest, info: PtyInfo, grid: { cols: number; rows: number }, write: CheckedWrite): Promise<boolean> {
     const left = this.unproved.get(req.ptyId);
     if (!left) return true;
     if (left.pid !== info.pid) { this.unproved.delete(req.ptyId); return true; }
@@ -515,7 +547,8 @@ export class PtySubmitter {
     if (left.pressed || left.withdrawn || this.deps.inputHeld?.(req.agentId)) return false;
     const p = await this.deps.probe(req.ptyId, grid).catch(() => null);
     if (p && !p.safe) return false;
-    const res = this.deps.write(req.ptyId, left.key);
+    if (left.withdrawn) return false;
+    const res = write(left.key);
     if (!res.ok) return false;
     left.pressed = true;
     const pressedAt = this.now();
@@ -671,7 +704,7 @@ export class PtySubmitter {
    * message would be pasted into it and lost. One Esc, once the menu is up: pressed before that it does nothing, and
    * a second one at an empty box opens Claude's rewind. A session it connects just now opens no menu.
    */
-  private async leaveRemoteMenu(req: PtySubmitRequest, grid: { cols: number; rows: number }): Promise<void> {
+  private async leaveRemoteMenu(req: PtySubmitRequest, grid: { cols: number; rows: number }, write: CheckedWrite): Promise<void> {
     const started = this.now();
     let readable = false;
     while (this.now() - started < REMOTE_MENU_WAIT_MS) {
@@ -682,14 +715,14 @@ export class PtySubmitter {
       const lines = p?.lines;
       if (lines) readable = true;
       if (lines?.some((l) => REMOTE_MENU_RE.test(l))) {
-        this.deps.write(req.ptyId, '\x1b');
+        write('\x1b');
         this.deps.log({ kind: 'remote-control-menu', agentId: req.agentId ?? null, ptyId: req.ptyId, ms: this.now() - started });
         return;
       }
       await this.sleep(READY_POLL_MS);
     }
     // Nothing could be read: Esc in the dark, which at an empty box does nothing.
-    if (!readable) this.deps.write(req.ptyId, '\x1b');
+    if (!readable) write('\x1b');
   }
 
   /**
@@ -698,11 +731,11 @@ export class PtySubmitter {
    * typed checks first: the menu on screen gets one Esc, and the text waits
    * until it has closed. No menu, nothing is pressed.
    */
-  private async leaveLateMenu(req: PtySubmitRequest, grid: { cols: number; rows: number }): Promise<void> {
+  private async leaveLateMenu(req: PtySubmitRequest, grid: { cols: number; rows: number }, write: CheckedWrite): Promise<void> {
     const lines = (await this.deps.probe(req.ptyId, grid).catch(() => null))?.lines;
     if (!lines?.some((l) => REMOTE_MENU_RE.test(l))) return;
     const started = this.now();
-    this.deps.write(req.ptyId, '\x1b');
+    write('\x1b');
     this.deps.log({ kind: 'remote-control-menu', agentId: req.agentId ?? null, ptyId: req.ptyId, late: true, source: req.source });
     while (this.now() - started < REMOTE_MENU_WAIT_MS) {
       await this.sleep(READY_POLL_MS);
