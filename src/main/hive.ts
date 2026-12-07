@@ -3811,6 +3811,28 @@ export class HiveManager {
       return [];
     }
 
+    // Filed directories change when messages are filed or removed. Live files
+    // can also change in place; include their identities in the query stamp.
+    const identity: unknown[] = [root, owners, onlyAgent, wantId, opts.limit, includeArchived];
+    let cacheable = true;
+    for (const owner of owners) {
+      for (const box of ['inbox', 'outbox']) {
+        const dir = join(this.agentDir(owner), box);
+        if (includeArchived) identity.push(fileIdentity(join(dir, box === 'inbox' ? '.done' : '.sent')));
+        if (!existsSync(dir)) continue;
+        try {
+          for (const file of readdirSync(dir).filter(name => name.endsWith('.json')).sort()) {
+            const id = fileIdentity(join(dir, file));
+            if (!id) cacheable = false;
+            identity.push(owner, box, file, id);
+            yield;
+          }
+        } catch { cacheable = false; }
+      }
+    }
+    const stamp = JSON.stringify(identity);
+    if (cacheable && this.lastVoiceScan?.stamp === stamp) return this.lastVoiceScan.rows.map(row => ({ ...row }));
+    const errors = this.mailReadErrors;
     const seen = new Set<string>();
     const out: VoiceMessage[] = [];
     for (const owner of owners) {
@@ -3858,7 +3880,9 @@ export class HiveManager {
     // mail is minutes old, and the person's own messages scrolled out of their thread. Theirs stay, as many again.
     if (!onlyAgent && !wantId && lim >= 200) cut.push(...out.slice(lim).filter((m) => m.from === 'human' || m.to === 'human').slice(0, lim));
     // SECURITY: every row that leaves this function is redacted, main-side.
-    return cut.map((m) => ({ ...m, subject: redactSecrets(m.subject), body: redactSecrets(m.body) }));
+    const rows = cut.map((m) => ({ ...m, subject: redactSecrets(m.subject), body: redactSecrets(m.body) }));
+    if (cacheable && errors === this.mailReadErrors) this.lastVoiceScan = { stamp, rows };
+    return rows.map(row => ({ ...row }));
   }
   /** Count undrained inbox messages for an agent (cheap — for the fleet snapshot). */
   inboxBacklog(id: string): number {
@@ -4565,6 +4589,9 @@ export class HiveManager {
    *  God and Memory screens) walks every inbox, outbox, .done and .sent folder: 5,790 files and
    *  15.7 MB on the founder's floor, re-read and re-parsed on every call.
    *  Archived messages never change, so a repeat call is readdir + stat. */
+  private lastVoiceScan?: { stamp: string; rows: VoiceMessage[] };
+  private mailReadErrors = 0;
+  private filedFolders = new Map<string, { stamp: string; rows: HiveMessage[] }>();
   private messageCache = new Map<string, Map<string, { size: number; mtimeMs: number; msg: HiveMessage | null }>>();
 
   private listMessages(dir: string): HiveMessage[] {
@@ -4594,9 +4621,14 @@ export class HiveManager {
   /** listMessages() as steps: one step per file, so a background scan can
    *  give the app a turn in the middle of a folder of 500. */
   private *listMessagesSteps(dir: string): Generator<void, HiveMessage[]> {
-    if (!existsSync(dir)) { this.messageCache.delete(dir); return []; }
+    const filed = ['.done', '.sent'].includes(basename(dir));
+    const stamp = filed ? fileIdentity(dir) : null;
+    const snapshot = this.filedFolders.get(dir);
+    if (stamp && snapshot?.stamp === stamp) return snapshot.rows;
+    if (!existsSync(dir)) { this.messageCache.delete(dir); this.filedFolders.delete(dir); return []; }
+    const errors = this.mailReadErrors;
     let files: string[];
-    try { files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return []; }
+    try { files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { this.mailReadErrors++; return []; }
     const prev = this.messageCache.get(dir);
     // Rebuilt from the current listing, so a moved or deleted file drops out.
     const next = new Map<string, { size: number; mtimeMs: number; msg: HiveMessage | null }>();
@@ -4604,11 +4636,11 @@ export class HiveManager {
     for (const f of files) {
       const full = join(dir, f);
       let st: { size: number; mtimeMs: number };
-      try { st = statSync(full); } catch { continue; }
+      try { st = statSync(full); } catch { this.mailReadErrors++; continue; }
       let hit = prev?.get(f);
-      if (!hit || hit.size !== st.size || hit.mtimeMs !== st.mtimeMs) {
+      if (!hit?.msg || hit.size !== st.size || hit.mtimeMs !== st.mtimeMs) {
         let msg: HiveMessage | null = null;
-        try { msg = JSON.parse(readFileSync(full, 'utf8')) as HiveMessage; } catch { /* torn or not JSON: skipped, retried when it changes */ }
+        try { msg = JSON.parse(readFileSync(full, 'utf8')) as HiveMessage; } catch { this.mailReadErrors++; }
         // A raw draft (a quarantined bad-* file, or one whose archive rewrite
         // failed) keeps whatever time its agent wrote, or none: the file's own
         // time stands in, so no reader gets a created_at that is not a date.
@@ -4620,6 +4652,7 @@ export class HiveManager {
       if (hit.msg !== null) out.push({ ...hit.msg });
       yield;
     }
+    if (stamp && errors === this.mailReadErrors) this.filedFolders.set(dir, { stamp, rows: out });
     this.messageCache.set(dir, next);
     return out;
   }

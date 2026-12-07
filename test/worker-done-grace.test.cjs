@@ -43,6 +43,7 @@ function harness(t) {
   const liveWorkers = new Map([[id, rec]]);
   const calls = { kill: [], teardown: [], notices: [], nudges: [] };
   const context = {
+    workerMailSummary: dir => require('./load-ts.cjs')('src/main/workerMailSummary.ts').workerMailSummary(dir),
     adoptRestoredWorkers: async () => {},   // AEON-3764 restart adoption: covered by worker-restart-adopt.test.cjs
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: clock, GC_SWEEP_MS: 60_000,
     process, Date: FakeDate, Set, Math, JSON,
