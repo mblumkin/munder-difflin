@@ -504,3 +504,15 @@ test('a hook fires with NO node on PATH, and its payload reaches HIVE_SOCK', { s
   assert.ok(received.length > 0, 'nothing arrived at HIVE_SOCK');
   assert.match(received[0], /"hook_event_name"\s*:\s*"Stop"/);
 });
+
+test('generated Claude settings forward failed tool calls through the same hook as successes', async t => {
+  const { harness, registerHive } = isolatedHomes(t, 'md-claude-failure-hook-');
+  const hive = new HiveManager(() => harness);
+  registerHive(hive);
+  const agent = await hive.ensureAgent({ id: 'worker', name: 'Worker', provider: 'claude', cwd: harness });
+  const settingsArg = agent.args.indexOf('--settings');
+  assert.ok(settingsArg >= 0);
+  const { hooks } = JSON.parse(fs.readFileSync(agent.args[settingsArg + 1], 'utf8'));
+  assert.ok(hooks.PostToolUse?.[0].hooks.length);
+  assert.deepEqual(hooks.PostToolUseFailure, hooks.PostToolUse);
+});
