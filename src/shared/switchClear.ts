@@ -225,6 +225,11 @@ function inBackground(toolInput: unknown): boolean {
 }
 
 interface Counts {
+  sessionId?: string;
+  /** Background launches with a PreToolUse but no tool result yet. */
+  pendingBackground: number;
+  /** Largest number of confirmed children that could still be running. */
+  confirmedBackground: number;
   /** Sub agent tool calls the agent is blocked on right now. */
   calls: number;
   /** Of those, the ones whose sub agent has not stopped yet. */
@@ -263,7 +268,7 @@ export class BackgroundWork {
 
   private of(agentId: string): Counts {
     let c = this.counts.get(agentId);
-    if (!c) { c = { calls: 0, awaiting: 0, running: 0, startHook: false }; this.counts.set(agentId, c); }
+    if (!c) { c = { calls: 0, awaiting: 0, running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false }; this.counts.set(agentId, c); }
     return c;
   }
 
@@ -273,26 +278,67 @@ export class BackgroundWork {
       const agentId = (h.sessionId ? this.owner.get(h.sessionId) : undefined) ?? (h.agentType ? undefined : h.agentId);
       if (!agentId) return;
       const c = this.of(agentId);
+      if (h.sessionId && c.sessionId && h.sessionId !== c.sessionId) return;
       if (c.awaiting > 0) c.awaiting -= 1;
-      else c.running = Math.max(0, c.running - 1);
+      else {
+        c.running = Math.max(0, c.running - 1);
+        c.confirmedBackground = Math.min(c.confirmedBackground, c.running);
+      }
       return;
     }
     // Everything else counts only from the agent's own payloads.
     if (!h.agentId || h.agentType) return;
-    if (h.sessionId) this.owner.set(h.sessionId, h.agentId);
+    if (h.event === 'SessionStart' && h.source !== 'compact') this.forget(h.agentId);
     const c = this.of(h.agentId);
-    if (h.event === 'SubagentStart') { c.startHook = true; c.running += 1; return; }
-    if (h.event === 'SessionStart') {
-      if (h.source !== 'compact') { c.calls = 0; c.awaiting = 0; c.running = 0; }
+    if (h.sessionId) {
+      if (c.sessionId && c.sessionId !== h.sessionId && h.event !== 'SessionStart') return;
+      if (c.sessionId && c.sessionId !== h.sessionId) this.owner.delete(c.sessionId);
+      c.sessionId = h.sessionId;
+      this.owner.set(h.sessionId, h.agentId);
+    }
+    if (h.event === 'SubagentStart') {
+      if (!c.startHook) {
+        // This engine reports child lifetimes directly. Its first start can
+        // arrive after a tool pre-hook already provisionally counted it.
+        c.startHook = true;
+        c.calls = 0;
+        c.awaiting = 0;
+        c.pendingBackground = 0;
+        c.confirmedBackground = 0;
+        c.running = 0;
+      }
+      c.running += 1;
       return;
     }
-    if (h.event === 'Stop') { c.calls = 0; c.awaiting = 0; return; }
+    if (h.event === 'Stop') {
+      c.calls = 0;
+      c.awaiting = 0;
+      // Every launching tool call has returned. Drop reservations whose
+      // result was lost, retaining confirmed children and native starts.
+      if (!c.startHook) c.running = c.confirmedBackground;
+      c.pendingBackground = 0;
+      return;
+    }
     if (c.startHook || !h.tool || !SUBAGENT_TOOLS.includes(h.tool)) return;
     const background = inBackground(h.toolInput);
-    if (h.event === 'PreToolUse' && !background) { c.calls += 1; c.awaiting += 1; }
-    if (h.event === 'PostToolUse') {
-      if (background) c.running += 1;
-      else { c.calls = Math.max(0, c.calls - 1); c.awaiting = Math.min(c.awaiting, c.calls); }
+    if (h.event === 'PreToolUse') {
+      if (background) { c.pendingBackground += 1; c.running += 1; }
+      else { c.calls += 1; c.awaiting += 1; }
+    }
+    if (h.event === 'PostToolUse' || h.event === 'PostToolUseFailure') {
+      if (background) {
+        if (c.pendingBackground > 0) {
+          c.pendingBackground -= 1;
+          if (h.event === 'PostToolUseFailure') c.running = Math.max(0, c.running - 1);
+        } else if (h.event === 'PostToolUse') {
+          c.running += 1; // Some hook streams provide only the tool result.
+        }
+        if (h.event === 'PostToolUse') c.confirmedBackground += 1;
+        c.confirmedBackground = Math.min(c.confirmedBackground, c.running);
+      } else {
+        c.calls = Math.max(0, c.calls - 1);
+        c.awaiting = Math.min(c.awaiting, c.calls);
+      }
     }
   }
 
@@ -363,6 +409,7 @@ export class SwitchClear {
 
   /** The agent's terminal started: a session starts now, on no work yet. */
   noteSpawn(agentId: string): void {
+    this.background.forget(agentId);
     this.agents.set(agentId, { sessionStartedAt: this.now(), phase: 'none' });
   }
 

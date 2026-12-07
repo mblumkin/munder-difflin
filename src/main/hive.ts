@@ -2527,6 +2527,7 @@ export class HiveManager {
         SubagentStop: [entry()],
         PreToolUse: [entry('*')],
         PostToolUse: [entry('*')],
+        PostToolUseFailure: [entry('*')],
         UserPromptSubmit: [httpHook ? { hooks: [{ ...httpHook, timeout: PROMPT_HOOK_TIMEOUT_S }] } : entry()],
         Notification: [entry()],
         SessionStart: [entry(undefined, true)],
