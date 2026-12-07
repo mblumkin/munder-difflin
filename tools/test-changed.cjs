@@ -2,13 +2,12 @@
 const fs = require('node:fs');
 const path = require('node:path').posix;
 const { execFileSync, spawnSync } = require('node:child_process');
-const ts = require('typescript');
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 const paths = (...args) => git(...args).split('\0').filter(Boolean);
 const isTest = file => /^test\/[^/]+\.test\.cjs$/.test(file);
 
-function select(changed, files, tests) {
+function select(changed, untracked, tests) {
   const sources = new Set(changed.filter(file => file.startsWith('src/')));
   const selected = new Set(changed.filter(isTest));
   const reasons = new Map([...selected].map(test => [test, new Set(['changed test'])]));
@@ -17,10 +16,12 @@ function select(changed, files, tests) {
     if (!reasons.has(test)) reasons.set(test, new Set());
     reasons.get(test).add(reason);
   }
-  const shared = changed.find(file => !files.has(file) || (!sources.has(file) && !isTest(file)));
+  const shared = changed.find(file => isTest(file) ? !tests.includes(file) : !sources.has(file) || !fs.existsSync(file));
   if (shared) return { tests, reason: 'shared or removed file ' + shared };
   if (!sources.size) return { tests: [...selected].sort(), reasons };
 
+  const ts = require('typescript');
+  const files = new Set([...paths('ls-files', '-z'), ...untracked].filter(file => fs.existsSync(file)));
   const matched = new Set();
   const edges = new Map();
   function resolve(from, spec) {
@@ -129,9 +130,11 @@ function main(args) {
     : git('merge-base', 'HEAD', 'fork/main').trim();
   const untracked = paths('ls-files', '--others', '--exclude-standard', '-z');
   const changed = [...new Set([...paths('diff', '--no-renames', '--name-only', '-z', base, '--'), ...untracked])];
-  const files = new Set([...paths('ls-files', '-z'), ...untracked].filter(file => fs.existsSync(file)));
-  const all = [...files].filter(isTest).sort();
-  const result = select(changed, files, all);
+  const testGlob = ':(top,glob)test/*.test.cjs';
+  const deleted = new Set(paths('ls-files', '--deleted', '-z', '--', testGlob));
+  const trackedTests = paths('ls-files', '-z', '--', testGlob).filter(file => !deleted.has(file));
+  const all = [...new Set([...trackedTests, ...untracked.filter(isTest)])].sort();
+  const result = select(changed, untracked, all);
   if (result.reason) console.log('Running full suite because of ' + result.reason);
   console.log('Selected ' + result.tests.length + ' of ' + all.length + ' test files');
   for (const file of result.tests) {

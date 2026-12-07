@@ -64,3 +64,33 @@ test('changed tests follow nested and aliased imports, handle shared files and p
   assert.match(unmapped.stdout, /full suite because of no mapped test for src\/new.ts/);
   assert.match(unmapped.stdout, /Selected 6 of 6/);
 });
+
+test('clean and test-only diffs avoid probing tracked source paths', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'changed-fast-path-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cwd = path.join(dir, 'repo');
+  fs.mkdirSync(path.join(cwd, 'test'), { recursive: true });
+  fs.mkdirSync(path.join(cwd, 'src'));
+  fs.writeFileSync(path.join(cwd, 'src/sentinel.ts'), '');
+  fs.writeFileSync(path.join(cwd, 'test/a.test.cjs'), '');
+  const git = (...args) => execFileSync('git', args, { cwd });
+  git('init', '-q');
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+  const probe = path.join(dir, 'probe.cjs');
+  fs.writeFileSync(probe, `
+    const fs = require('node:fs');
+    const exists = fs.existsSync;
+    fs.existsSync = file => {
+      if (require('node:path').basename(file) === 'sentinel.ts') throw Error('walked unchanged source');
+      return exists(file);
+    };
+  `);
+  const preview = () => execFileSync(process.execPath, ['--require', probe, selector, '--list', '--why', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.match(preview(), /Selected 0 of 1/);
+  fs.writeFileSync(path.join(cwd, 'test/b.test.cjs'), '');
+  assert.match(preview(), /Selected 1 of 2 test files\ntest\/b.test.cjs\n  changed test/);
+  fs.unlinkSync(path.join(cwd, 'test/a.test.cjs'));
+  assert.match(preview(), /shared or removed file test\/a.test.cjs\nSelected 1 of 1/);
+});
