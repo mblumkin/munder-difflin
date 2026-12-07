@@ -529,19 +529,6 @@ export interface GitFileChange {
   oldPath?: string;
 }
 
-/** Real token usage + estimated USD cost summed from an agent's Claude Code
- *  transcripts under ~/.claude/projects. Reconciler/fallback path — now priced
- *  PER MODEL (not Sonnet-for-everyone). The live path uses AgentUsageSample. */
-export interface AgentUsage {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  estimatedCostUsd: number;
-  /** Most-recently-seen model id (normalized), if any priced record was found. */
-  model?: string;
-}
-
 /** Live cumulative cost/token snapshot from the OTel collector (the locked
  *  cross-lane seam). PII-free by construction. Mirrors telemetry.ts. */
 export interface AgentUsageSample {
@@ -1485,10 +1472,6 @@ const api = {
   resetAll: (): Promise<void> => ipcRenderer.invoke('app:resetAll'),
 
   // ─── Token telemetry (real usage + est. cost from CC transcripts) ──────────
-  /** Sum input/output/cache tokens + estimated USD cost for an agent from its
-   *  Claude Code transcripts (reconciler/fallback). Returns null for an invalid cwd. */
-  agentUsage: (cwd: string): Promise<AgentUsage | null> =>
-    ipcRenderer.invoke('hive:agentUsage', cwd),
   /** Current context size (tokens) of an agent's live session, read from the
    *  last assistant message of its transcript. Null until the agent's hooks
    *  have fired at least once (the transcript path is learned from them). */
