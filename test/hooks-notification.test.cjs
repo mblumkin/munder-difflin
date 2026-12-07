@@ -120,3 +120,12 @@ test('the host wires the hook server\'s toasts to Electron (0.6.0 setNotifier)',
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8');
   assert.match(src, /hookServer\.setNotifier\(\(title, body\) => \{\s*if \(!Notification\.isSupported\(\)\) return;\s*new Notification\(\{ title, body \}\)\.show\(\);/);
 });
+
+test('a Claude Agent result exposes its child id to the switch-clear observer', async t => {
+  const { server, fire } = await floor(t);
+  let facts;
+  server.setFactsObserver(value => { facts = value; });
+  await fire({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_input: { run_in_background: true },
+    tool_response: { status: 'async_launched', agentId: 'child-A' } });
+  assert.equal(facts.launchedChildId, 'child-A');
+});
