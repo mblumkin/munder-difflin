@@ -154,9 +154,19 @@ function slotOf(n: WeeklySchedule, fromMs: number, offset: number): { day: numbe
   }
   const today = new Date(wallClockMs(n.zone, fromMs));
   const wall = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + offset, Math.floor(n.minute / 60), n.minute % 60);
-  // The zone's offset at the slot, read at the slot: it can differ from today's across a clock change.
-  const guess = wall - (wallClockMs(n.zone, wall) - wall);
-  return { day: new Date(wall).getUTCDay(), ms: wall - (wallClockMs(n.zone, guess) - guess) };
+  // Start with the offset before any transition near this wall time. For a
+  // repeated time this picks its first occurrence, as the local constructor does.
+  const before = wall - 36 * 3600_000;
+  const candidate = wall - (wallClockMs(n.zone, before) - before);
+  const observed = wallClockMs(n.zone, candidate);
+  let ms = candidate;
+  if (observed !== wall) {
+    const adjusted = candidate + (wall - observed);
+    // A real slot after the transition uses the new offset. In a gap neither
+    // offset maps back to the requested time: keep the rolled-forward candidate.
+    if (wallClockMs(n.zone, adjusted) === wall) ms = adjusted;
+  }
+  return { day: new Date(wall).getUTCDay(), ms };
 }
 
 /** The first matching slot STRICTLY after `nowMs`, or null if there are no days.

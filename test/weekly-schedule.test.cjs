@@ -118,3 +118,23 @@ test('the clocks moving does not move the appointment', () => {
     if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
   }
 });
+
+test('a saved zone advances a missing spring time by the size of the clock change', () => {
+  const ny = { days: [0], minute: 150, zone: 'America/New_York' };
+  const rolled = Date.parse('2026-03-08T07:30Z'); // 03:30 EDT
+  assert.equal(nextWeeklyFireMs(ny, Date.parse('2026-03-08T05:00Z')), rolled);
+  assert.equal(previousWeeklyFireMs(ny, rolled), rolled);
+  const halfHour = { days: [0], minute: 135, zone: 'Australia/Lord_Howe' };
+  assert.equal(nextWeeklyFireMs(halfHour, Date.parse('2026-10-03T14:00Z')), Date.parse('2026-10-03T15:45Z')); // 02:45
+});
+
+test('a repeated saved-zone time fires only at its first occurrence', () => {
+  const ny = { days: [0], minute: 90, zone: 'America/New_York' };
+  const first = Date.parse('2026-11-01T05:30Z');
+  const second = Date.parse('2026-11-01T06:30Z');
+  const following = Date.parse('2026-11-08T06:30Z');
+  assert.equal(nextWeeklyFireMs(ny, first - 1), first);
+  assert.equal(nextWeeklyFireMs(ny, first), following);
+  assert.equal(previousWeeklyFireMs(ny, second), first);
+  assert.equal(weeklyDelayMs(ny, second, first), following - second);
+});
