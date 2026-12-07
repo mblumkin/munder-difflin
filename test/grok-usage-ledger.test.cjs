@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * #535 — Grok agents run fine but never reach the cost ledger.
@@ -24,7 +25,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+const FAKE_HOME = makeTempDir(path.join(os.tmpdir(), 'home-'));
 process.env.HOME = FAKE_HOME;
 process.env.USERPROFILE = FAKE_HOME;
 

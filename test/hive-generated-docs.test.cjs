@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Generated hive documents are refreshed during hive-service bootstrap, not as a
@@ -23,7 +24,7 @@ const GENERATED_DOCS = [
 ];
 
 function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-generated-docs-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-generated-docs-'));
   // The fork queues hive commits; drain them before deleting the hive under them.
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);

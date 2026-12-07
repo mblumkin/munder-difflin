@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,13 +9,13 @@ const path = require('node:path');
 const load = require('./load-ts.cjs');
 
 function home(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classic-parity-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'classic-parity-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
 async function floor(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classic-parity-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'classic-parity-'));
   const { HiveManager } = load('src/main/hive.ts');
   const hive = new HiveManager(() => dir);
   // Drain the hive git queue before removing the home: an in-flight commit makes rmdir throw ENOTEMPTY.

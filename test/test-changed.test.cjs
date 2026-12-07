@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const selector = path.resolve(__dirname, '../tools/test-changed.cjs');
 
 test('changed tests follow nested and aliased imports, handle shared files and propagate failures', t => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'changed-tests-'));
+  const cwd = makeTempDir(path.join(os.tmpdir(), 'changed-tests-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const write = (file, data) => {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
@@ -66,7 +67,7 @@ test('changed tests follow nested and aliased imports, handle shared files and p
 });
 
 test('clean and test-only diffs avoid probing tracked source paths', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'changed-fast-path-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'changed-fast-path-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cwd = path.join(dir, 'repo');
   fs.mkdirSync(path.join(cwd, 'test'), { recursive: true });

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * AEON-1596: the opencode and pi bridges posted PostToolUse with a tool name and NO tool_input,
  * so the breaker hashed every call to the same key and read varied sessions as "Nx identical".
@@ -22,7 +23,7 @@ const grab = (name) => {
   return m[1].replace(/\\\\/g, '\\');
 };
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
+const dir = makeTempDir(path.join(os.tmpdir(), 'bridge-'));
 const sock = path.join(dir, 's.sock');
 const got = [];
 const server = net.createServer((c) => {

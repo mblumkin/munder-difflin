@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Issue #140 — the onboarding harness-home field is typed by hand as often as it
@@ -24,7 +25,7 @@ const seat = require('./seat-env.cjs');
 
 // config.ts pulls app.getPath('userData') from electron; outside Electron that
 // resolve gives a path string, so seed the cache with a temp userData dir.
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'md-config-'));
+const userData = makeTempDir(path.join(os.tmpdir(), 'md-config-'));
 const electron = require.resolve('electron');
 require.cache[electron] = {
   id: electron,

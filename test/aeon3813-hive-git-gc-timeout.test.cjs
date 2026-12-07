@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3813: every hive git call ran under an 8 s timeout with
 // gc.autoDetach=false, so a commit's inline `gc --auto` and the every-500-commits
 // maintenance gc were killed partway on a large hive (two 199 MiB tmp_pack files).
@@ -33,7 +34,7 @@ process.exit(r.status ?? 1);
 }
 
 test('a commit never starts inline gc, and the maintenance gc outlives the per-call git timeout', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-3813-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-3813-'));
   const log = path.join(home, 'git-calls.log');
   process.env.AEON3813_LOG = log;
   process.env.GC_DELAY_MS = '1200';

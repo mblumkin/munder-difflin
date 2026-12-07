@@ -1,8 +1,9 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, readFileSync, writeFileSync, rmSync } = require('node:fs');
+const { readFileSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const loadTs = require('./load-ts.cjs');
@@ -12,7 +13,7 @@ const { readHireManifestFiles } = loadTs('src/main/hire.ts');
 const manifest = (name) => ({ spec: 'munder-difflin/hire@1', name });
 
 test('batch import keeps every valid manifest and reports invalid files independently', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'munder-hire-import-'));
+  const dir = makeTempDir(join(tmpdir(), 'munder-hire-import-'));
   try {
     const jim = join(dir, '01-jim.json');
     const brokenJson = join(dir, '02-broken.json');

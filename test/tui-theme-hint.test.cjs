@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // Crush and OpenCode paint their own (dark) backgrounds regardless of the app
 // theme. The spawn now hands every agent a COLORFGBG hint and writes a theme
@@ -14,7 +15,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-tui-theme-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-tui-theme-'));
 }
 
 /**

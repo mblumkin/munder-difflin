@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1523 re-verification: found live, not theorized, while stress-testing
@@ -60,7 +61,7 @@ process.exit(r.status ?? 1);
 }
 
 test('doCommit retries (not "gave up") on a real "nothing added to commit" race, and eventually lands', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-commit-retry-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-commit-retry-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
   const hive = new HiveManager(() => home);

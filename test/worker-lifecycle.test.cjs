@@ -1,3 +1,4 @@
+const makeTempDir = require('./temp-dir.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,7 +28,7 @@ test('a descendant queue waiter protects an idle worker; an unrelated waiter doe
 
 test('reap releases only the old worker queue ticket', () => {
   const { releaseWorkerQueueTickets, workerQueueOwners } = loadTs('src/main/workerProcesses.ts');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2184-queue-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2184-queue-'));
   const dir = path.join(root, 'locks', 'gate-queue');
   fs.mkdirSync(dir, { recursive: true });
   const now = Date.parse('2026-10-20T05:00:00Z');
@@ -53,7 +54,7 @@ test('custom worker name finds its ticket and releases only its captured owner',
   assert.equal(workerTicketName('worker-pam', 'Pam', {
     'worker-pam': { name: 'Pam' }, 'worker-other': { name: 'Pam' }
   }), 'worker-pam');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2423-queue-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2423-queue-'));
   const dir = path.join(root, 'locks', 'gate-queue');
   fs.mkdirSync(dir, { recursive: true });
   const now = Date.parse('2026-10-20T05:00:00Z');
@@ -89,7 +90,7 @@ test('captured children are terminated leaf first without touching unrelated pro
 
 test('worker scratch cleanup preserves tracked evidence and archives uncited scratch', () => {
   const { archiveWorkerScratchIfSafe } = loadTs('src/main/workerScratch.ts');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2422-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2422-'));
   try {
     assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
     const tracked = path.join(root, 'agents', 'worker-one', 'wip', 'evidence.md');
@@ -128,7 +129,7 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
   }).outputText;
   const { shouldReapIdleWorker } = loadTs('src/main/workerHold.ts');
   const { workerTicketName, workerQueueOwners, releaseWorkerQueueTickets, describeUnpushed, unpushedWorkerBranches } = loadTs('src/main/workerProcesses.ts');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2444-live-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2444-live-'));
   const workerId = 'worker-fixture';
   const now = Date.now();
   const spawnedAt = now - 120_000;

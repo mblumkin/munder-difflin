@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2498: an agent's sandbox cannot write the shared repo config, and `git checkout -b X origin/Y`
@@ -18,7 +19,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 async function agentEnv(t, id) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-git-no-track-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-git-no-track-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const inj = await hive.ensureAgent({ id, name: 'Creed', provider: 'claude', cwd: home }, {});

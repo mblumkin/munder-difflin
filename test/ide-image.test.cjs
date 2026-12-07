@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Images in the IDE.
@@ -132,7 +133,7 @@ const ONE_PIXEL_PNG = Buffer.from(
 );
 
 function makeWorkspace() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cth-img-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'cth-img-'));
   const root = path.join(dir, 'workspace');
   fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(root, 'docs', 'shot.png'), ONE_PIXEL_PNG);

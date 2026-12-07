@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,7 +11,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 test('writeJson leaves a complete old or new target when an in-place write is interrupted', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-atomic-hive-json-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-atomic-hive-json-'));
   const target = path.join(dir, 'registry.json');
   const oldText = '{\n  "old": true\n}';
   const next = { agents: { pam: { cwd: '/tmp/pam' } } };
@@ -52,7 +53,7 @@ test('writeJson leaves a complete old or new target when an in-place write is in
 });
 
 test('atomicWriteJson removes a partial temporary file when its write fails', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-atomic-hive-temp-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-atomic-hive-temp-'));
   const target = path.join(dir, 'registry.json');
   const oldText = '{\n  "old": true\n}';
   fs.writeFileSync(target, oldText, 'utf8');

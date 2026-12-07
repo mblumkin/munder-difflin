@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-2594: the generated cth-hook.cjs feeds each status payload to ~/.claude/statusline.sh,
 // the writer of usage-window.json (the hive's 95% weekly park rule reads it). The hive added the
 // feed by hand (AEON-2541) and ensureHive rewrote the file without it, so it lives here now.
@@ -38,7 +39,7 @@ async function waitFor(file, ms = 10_000) {
 }
 
 function setup(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'md-status-feed-'));
+  const base = makeTempDir(path.join(os.tmpdir(), 'md-status-feed-'));
   const hive = new HiveManager(() => path.join(base, 'harness'));
   t.after(async () => {
     await hive.flushGit();

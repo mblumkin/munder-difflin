@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3709: a seat whose provider fails every turn can never send its
@@ -106,7 +107,7 @@ test('a healthy straggler is still waited on even when named', (t) => {
 test('codexLatestTurnFailure reads the latest turn of the seat thread', (t) => {
   const { codexLatestTurnFailure } = loadTs('src/main/providerTurn.ts');
   const Database = require('better-sqlite3');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-aeon3709-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-aeon3709-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, '.codex'));
   const db = new Database(path.join(dir, '.codex', 'thread_history_1.sqlite'));

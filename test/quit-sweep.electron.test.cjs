@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Regression test for TWO Windows quit bugs, exercised through the app's real
  * quit flow (see test/fixtures/quit-sweep-main.cjs for the full story):
@@ -46,7 +47,7 @@ const electronBin = require('electron');
 assert.strictEqual(typeof electronBin, 'string', 'expected electron package to export the binary path');
 
 const fixture = path.join(__dirname, 'fixtures', 'quit-sweep-main.cjs');
-const pidFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'quit-sweep-')), 'pids.json');
+const pidFile = path.join(makeTempDir(path.join(os.tmpdir(), 'quit-sweep-')), 'pids.json');
 
 function isAlive(pid) {
   const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8' });

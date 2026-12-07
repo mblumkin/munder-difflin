@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,7 +19,7 @@ function row(agent, session, usd) {
 }
 
 function ledgerWith(lines) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-cost-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-cost-'));
   const p = path.join(dir, 'cost-ledger.jsonl');
   fs.writeFileSync(p, lines.length ? `${lines.join('\n')}\n` : '');
   return p;
@@ -142,7 +143,7 @@ test('truncation rebuilds from scratch instead of going negative', async () => {
 });
 
 test('monthly archives fold before the active ledger without losing a reset across the boundary', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-cost-archives-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-cost-archives-'));
   const active = path.join(dir, 'cost-ledger.jsonl');
   fs.writeFileSync(path.join(dir, 'cost-ledger.2026-10-31.jsonl'), `${row('a', 's1', 8)}\n${row('a', 's1', 20)}\n`);
   fs.writeFileSync(active, `${row('a', 's1', 0)}\n${row('a', 's1', 3)}\n`);
@@ -155,7 +156,7 @@ test('monthly archives fold before the active ledger without losing a reset acro
 });
 
 test('an already-folded active ledger is not double counted when it becomes an archive', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-cost-rotate-read-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-cost-rotate-read-'));
   const active = path.join(dir, 'cost-ledger.jsonl');
   fs.writeFileSync(active, `${row('a', 's1', 8)}\n${row('a', 's1', 20)}\n`);
   const t = new CostLedgerTotals();
@@ -167,7 +168,7 @@ test('an already-folded active ledger is not double counted when it becomes an a
 });
 
 test('a large archive is folded over multiple capped passes before the active tail', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-cost-large-archive-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-cost-large-archive-'));
   const active = path.join(dir, 'cost-ledger.jsonl');
   const archive = path.join(dir, 'cost-ledger.2026-11-09.jsonl');
   const line = row('a', 's1', 7);

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * An agent killed by its provider crashing used to leave NO durable cause.
@@ -29,7 +30,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-exit-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-exit-'));
 }
 
 function readLog(home) {

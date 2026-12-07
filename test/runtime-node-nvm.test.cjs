@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3716: bin/runtime/node (APPENDED to every seat PATH) used to be Electron
 // as node unconditionally, so a seat started with the bare system PATH ran the
 // app's Electron node (v24) instead of the repo's nvm node. The shim now prefers
@@ -19,7 +20,7 @@ const POSIX = process.platform !== 'win32';
 const BARE = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 async function setup(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-nvm-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-nvm-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   await hive.ensureAgent({ id: 'a1', name: 'A', provider: 'claude', cwd: home });

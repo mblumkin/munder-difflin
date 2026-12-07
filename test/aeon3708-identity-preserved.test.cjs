@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3708: every spawn (so every app start) rewrote agents/<id>/identity.md
@@ -19,7 +20,7 @@ const { HiveManager } = loadTs('src/main/hive.ts');
 // AEON-3715: codex agents resolve the user's Codex home via os.homedir(); keep it off the real ~/.codex.
 const realHome = process.env.HOME;
 const realProfile = process.env.USERPROFILE;
-process.env.HOME = process.env.USERPROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'md-aeon3708-home-'));
+process.env.HOME = process.env.USERPROFILE = makeTempDir(path.join(os.tmpdir(), 'md-aeon3708-home-'));
 assert.equal(os.homedir(), process.env.HOME, 'home redirect failed; aborting before touching the real home');
 test.after(() => {
   if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
@@ -27,7 +28,7 @@ test.after(() => {
 });
 
 function setup(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-aeon3708-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-aeon3708-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   return { home, hive, idPath: (id) => path.join(home, 'hive', 'agents', id, 'identity.md') };

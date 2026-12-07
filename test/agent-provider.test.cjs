@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Agent-provider registry tests. Self-contained, no test framework — run with
  * `node test/agent-provider.test.cjs` (mirrors test/kg-core.test.cjs). The
@@ -17,7 +18,7 @@ const path = require('node:path');
 const ts = require('typescript');
 
 const SHARED = path.join(__dirname, '..', 'src', 'shared');
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'agentprov-'));
+const out = makeTempDir(path.join(os.tmpdir(), 'agentprov-'));
 for (const name of ['claudeCommands', 'codexCommands', 'grokCommands', 'agentProvider']) {
   const src = fs.readFileSync(path.join(SHARED, `${name}.ts`), 'utf8');
   const js = ts.transpileModule(src, {

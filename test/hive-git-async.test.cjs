@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1510: `HiveManager.git()`/`commit()` used to be fully synchronous
@@ -40,7 +41,7 @@ function git(cwd, args) {
 }
 
 test('many rapid unawaited commit() calls: no data lost, tree ends clean, no index.lock failures', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-git-async-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-async-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
@@ -74,7 +75,7 @@ test('many rapid unawaited commit() calls: no data lost, tree ends clean, no ind
 });
 
 test('a caller that awaits flushGit() between writes gets one distinct commit per write', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-git-async-distinct-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-async-distinct-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
@@ -96,7 +97,7 @@ test('a caller that awaits flushGit() between writes gets one distinct commit pe
 });
 
 test('flushGit() actually waits — a read right after resolves against the finished commit', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-git-async-flush-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-async-flush-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
@@ -113,7 +114,7 @@ test('flushGit() actually waits — a read right after resolves against the fini
 });
 
 test('flushGit() resolves immediately (no hang) when nothing was ever queued', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-git-async-idle-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-async-idle-'));
   const hive = new HiveManager(() => home);
   try {
     await hive.flushGit(); // must not hang — no queued work, no repo, nothing to wait on

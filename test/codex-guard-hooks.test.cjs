@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // AEON-1705: a codex worker gets the same PreToolUse guards a claude worker gets.
 // installCodexHooks mirrors every Bash-matching PreToolUse hook from the user's Claude
@@ -14,7 +15,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-codexguard-'));
+const home = makeTempDir(path.join(os.tmpdir(), 'md-codexguard-'));
 const realHome = process.env.HOME;
 process.env.HOME = home; // installCodexHooks reads ~/.claude and ~/.codex via homedir()
 const loadTs = require('./load-ts.cjs');
@@ -57,7 +58,7 @@ test('Bash groups mirror as Bash, Write/Edit groups as apply_patch, deduplicated
 test('installCodexHooks writes the mirrored guards into the worker config', () => {
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify(settings));
-  const agentDir = fs.mkdtempSync(path.join(home, 'agent-'));
+  const agentDir = makeTempDir(path.join(home, 'agent-'));
   const hive = new HiveManager(() => home);
   const codexHome = hive.installCodexHooks(agentDir, 'a1').home;   // 0.6.0 returns { home, rootsInConfig }
   const toml = fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
@@ -71,13 +72,13 @@ test('installCodexHooks writes the mirrored guards into the worker config', () =
 });
 
 test('CLAUDE_CONFIG_DIR is honoured the way Claude Code honours it', () => {
-  const alt = fs.mkdtempSync(path.join(home, 'claudecfg-'));
+  const alt = makeTempDir(path.join(home, 'claudecfg-'));
   fs.writeFileSync(path.join(alt, 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [
     { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo from-config-dir' }] }] } }));
   process.env.CLAUDE_CONFIG_DIR = alt;
   try {
     const hive = new HiveManager(() => home);
-    const toml = fs.readFileSync(path.join(hive.installCodexHooks(fs.mkdtempSync(path.join(home, 'agent-')), 'a2').home, 'config.toml'), 'utf8');
+    const toml = fs.readFileSync(path.join(hive.installCodexHooks(makeTempDir(path.join(home, 'agent-')), 'a2').home, 'config.toml'), 'utf8');
     assert.ok(toml.includes('from-config-dir'));
   } finally {
     delete process.env.CLAUDE_CONFIG_DIR;
@@ -87,8 +88,8 @@ test('CLAUDE_CONFIG_DIR is honoured the way Claude Code honours it', () => {
 const codexBin = spawnSync('sh', ['-c', 'command -v codex'], { env: { ...process.env, HOME: realHome } }).stdout.toString().trim();
 
 test('live codex: a denied command never runs and the reason reaches the model', { skip: (!codexBin && 'codex CLI not installed') || require('./seat-env.cjs').nestedSandbox() }, async () => {
-  const agentDir = fs.mkdtempSync(path.join(home, 'agent-'));
-  const work = fs.mkdtempSync(path.join(home, 'work-'));
+  const agentDir = makeTempDir(path.join(home, 'agent-'));
+  const work = makeTempDir(path.join(home, 'work-'));
   const hive = new HiveManager(() => home);
   const codexHome = hive.installCodexHooks(agentDir, 'a3').home;
 

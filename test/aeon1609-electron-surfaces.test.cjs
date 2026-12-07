@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * AEON-1609: the Electron-runtime harness AEON-1607 needs.
  *
@@ -45,7 +46,7 @@ if (!fs.existsSync(electronBin)) {
 check('the Electron binary exists and is executable', (fs.statSync(electronBin).mode & 0o111) !== 0, electronBin);
 
 const fixture = path.join(__dirname, 'fixtures', 'aeon1609-surface-probe.cjs');
-const outFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aeon1609-')), 'probe.json');
+const outFile = path.join(makeTempDir(path.join(os.tmpdir(), 'aeon1609-')), 'probe.json');
 
 (async () => {
   const env = { ...process.env };

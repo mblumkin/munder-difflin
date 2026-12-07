@@ -1,3 +1,4 @@
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Auto mode keeps the OS sandbox ON.
  *
@@ -25,7 +26,7 @@ require.cache[electron] = {
 const { HiveManager } = loadTs('src/main/hive.ts');
 const { autoModeFlagForProvider } = loadTs('src/shared/agentProvider.ts');
 
-function tmpHome() { return fs.mkdtempSync(path.join(os.tmpdir(), 'md-sandbox-')); }
+function tmpHome() { return makeTempDir(path.join(os.tmpdir(), 'md-sandbox-')); }
 
 // AEON-3715: codex agents resolve the user's Codex home via os.homedir(), not the
 // HiveManager home, so without this the run mkdirs under the real ~/.codex.
@@ -72,7 +73,7 @@ test('a Claude agent gets a native sandbox that still allows its agent dir and t
 // folder, and the project stays writable as an extra root. The recorded cwd is not rewritten.
 test('a Codex worker starts in its agent folder and keeps its project writable', async () => {
   const home = tmpHome();
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'md-project-'));
+  const project = makeTempDir(path.join(os.tmpdir(), 'md-project-'));
   const hive = new HiveManager(() => home);
   const inj = await hive.ensureAgent({ id: 'pam-1', name: 'Pam', provider: 'codex', cwd: project }, {});
   const agentDir = path.join(home, 'hive', 'agents', 'pam-1');
@@ -102,7 +103,7 @@ test('a Codex god and a Claude worker keep starting in their own cwd', async () 
 // provisioned into its private CODEX_HOME, and a guide removed from the seat leaves no stale copy.
 test('a Codex worker records where its session starts and carries its seat guide', async () => {
   const home = tmpHome();
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'md-project-'));
+  const project = makeTempDir(path.join(os.tmpdir(), 'md-project-'));
   const hive = new HiveManager(() => home);
   const agentDir = path.join(home, 'hive', 'agents', 'pam-1');
   fs.mkdirSync(agentDir, { recursive: true });
@@ -145,7 +146,7 @@ function guideCopies(inj, guide, startDir) {
 test('a Codex seat in the hive repo reads its guide once; a Codex god starting in its project still gets it', async () => {
   const home = tmpHome();
   fs.mkdirSync(path.join(home, 'hive', '.git'), { recursive: true });
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'md-project-'));
+  const project = makeTempDir(path.join(os.tmpdir(), 'md-project-'));
   const hive = new HiveManager(() => home);
   const guide = '# Seat guide\n';
   for (const id of ['pam-1', 'god']) {

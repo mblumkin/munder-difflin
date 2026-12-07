@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Knowledge Graph core + agent-CLI tests. Self-contained, no test framework —
  * run with `node test/kg-core.test.cjs` (mirrors test/slack.test.cjs).
@@ -23,7 +24,7 @@ function test(name, fn) {
 }
 
 function tmpRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'kg-test-'));
+  return makeTempDir(path.join(os.tmpdir(), 'kg-test-'));
 }
 function writeFixture(dir, name, content) {
   const p = path.join(dir, name);

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,7 +11,7 @@ const loadTs = require('./load-ts.cjs');
 // config.ts resolves its file through Electron's app.getPath(). Point that one
 // dependency at a throwaway userData root so this test never touches the real
 // application config.
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'md-config-notify-'));
+const userData = makeTempDir(path.join(os.tmpdir(), 'md-config-notify-'));
 const electron = require.resolve('electron');
 require.cache[electron] = {
   id: electron,

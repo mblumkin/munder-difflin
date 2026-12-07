@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // message_sent (v0.4.7) — the end of the activation funnel: a COUNT of the
 // messages a HUMAN sends to an agent, and nothing else.
@@ -47,7 +48,7 @@ const telemetryDoc = read('TELEMETRY.md');
 function bootedAnalytics(opts = {}) {
   const a = new Analytics();
   a.init({
-    stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'md-msg-count-')),
+    stateDir: makeTempDir(path.join(os.tmpdir(), 'md-msg-count-')),
     appVersion: '0.4.7',
     enabled: opts.enabled !== false
   });

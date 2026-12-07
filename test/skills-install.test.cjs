@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Install/uninstall guards.
@@ -20,7 +21,7 @@ const { parseGitHubSourceUrl, resolveRepoRootSkillDir, safeSkillDirName, uninsta
   loadTs('src/main/skills.ts');
 
 const tmpdir = (t) => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'md-skill-'));
+  const d = makeTempDir(path.join(os.tmpdir(), 'md-skill-'));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   return d;
 };

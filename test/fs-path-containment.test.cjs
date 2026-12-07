@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * The workspace root is the confinement boundary for the file IPC: the renderer
@@ -38,7 +39,7 @@ const SECRET = 'external-secret-contents\n';
  * touches a real file outside its own temp dir.
  */
 function makeWorkspace() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'path-containment-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'path-containment-'));
   const root = path.join(dir, 'workspace');
   const outside = path.join(dir, 'outside');
   fs.mkdirSync(path.join(root, 'docs'), { recursive: true });

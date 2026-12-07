@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Data-loss guarantee for hive/tasks.json.
@@ -124,7 +125,7 @@ test('patching one card leaves its neighbours byte-identical', () => {
 // ── end to end through the real persistence path ─────────────────────────────
 
 test('answering a question through hive.writeTasks preserves the whole board', (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-task-ledger-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-task-ledger-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);
   const ledger = () => JSON.parse(fs.readFileSync(path.join(home, 'hive', 'tasks.json'), 'utf8')).tasks;
@@ -158,7 +159,7 @@ test('answering a question through hive.writeTasks preserves the whole board', (
 });
 
 test('hive.writeTasks can still empty the ledger', (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-task-ledger-del-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-task-ledger-del-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);
   const ledger = () => JSON.parse(fs.readFileSync(path.join(home, 'hive', 'tasks.json'), 'utf8')).tasks;

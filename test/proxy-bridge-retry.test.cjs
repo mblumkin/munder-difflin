@@ -1,3 +1,4 @@
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * A transient proxy-bridge bind failure must not degrade a proxy-tier agent
  * (Crush) for its whole session. hive.ts gates installCrushConfig behind
@@ -14,7 +15,7 @@ const loadTs = require('./load-ts.cjs');
 
 const { HiveManager } = loadTs('src/main/hive.ts');
 
-function tmpHome() { return fs.mkdtempSync(path.join(os.tmpdir(), 'md-proxy-retry-')); }
+function tmpHome() { return makeTempDir(path.join(os.tmpdir(), 'md-proxy-retry-')); }
 
 function spawnCrush(hive) {
   return hive.ensureAgent({ id: 'crush-1', name: 'Crush Worker', provider: 'crush', cwd: hive.root() });

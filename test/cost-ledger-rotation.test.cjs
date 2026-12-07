@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,7 +12,7 @@ const { HiveManager } = loadTs('src/main/hive.ts');
 const { CostLedgerTotals } = loadTs('src/main/costLifetime.ts');
 
 test('appendCostLedger rotates before threshold and writes the next row to a fresh active file', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-cost-writer-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-cost-writer-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const hiveRoot = path.join(home, 'hive');
   fs.mkdirSync(hiveRoot);
@@ -41,7 +42,7 @@ test('appendCostLedger rotates before threshold and writes the next row to a fre
 });
 
 test('fresh hives ignore both the active ledger and dated archive files', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-cost-ignore-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-cost-ignore-'));
   const hive = new HiveManager(() => home);
   t.after(async () => {
     await hive.flushGit();

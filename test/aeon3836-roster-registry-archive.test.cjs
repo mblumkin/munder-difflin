@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3836: an archive in the app reaches registry.json and log.jsonl, and a
 // released worker the registry archived never comes back as a live or
 // restorable roster row (11-27: five finished workers reappeared "starting up").
@@ -13,7 +14,7 @@ const { HiveManager } = loadTs('src/main/hive.ts');
 const { RosterStore, reconcileRosterWithRegistry } = loadTs('src/main/roster.ts');
 
 async function floor(t, ids) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-3836-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-3836-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   await hive.ensureAgent({ id: 'god-1', name: 'Michael', provider: 'claude', cwd: home, isGod: true });

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * #140 — onboarding died on `ENOENT: mkdir '~/HarnessAgents'`: the wizard lets
@@ -20,7 +21,7 @@ const seat = require('./seat-env.cjs');
 // config.ts pulls `app` from electron for its userData path; outside Electron
 // that resolve gives a path string, so seed the cache with the surface it
 // touches — pointed at a temp dir this test owns.
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'md-tilde-'));
+const userData = makeTempDir(path.join(os.tmpdir(), 'md-tilde-'));
 const electron = require.resolve('electron');
 require.cache[electron] = {
   id: electron,
@@ -65,7 +66,7 @@ test('ensureHarnessHome expands ~ before mkdir (issue #140)', { skip: seat.homeW
 
 test('a failing mkdir still reports ok:false with the error', () => {
   // A path THROUGH a regular file cannot be created.
-  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'md-home-'));
+  const target = makeTempDir(path.join(os.tmpdir(), 'md-home-'));
   const file = path.join(target, 'plain-file');
   fs.writeFileSync(file, 'x');
   try {

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * THE APP KEY GUARD in the secrets move (commit 11faccc7, "put the app key
@@ -165,7 +166,7 @@ const KEY_JSON = JSON.stringify({ sk: Buffer.from('ciphertext-stand-in').toStrin
  * directory is touched, and no real key is written — `sk` is a stand-in string.
  */
 function makeDataDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-key-guard-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'app-key-guard-'));
   fs.mkdirSync(path.join(dir, 'one-down'));
   fs.mkdirSync(path.join(dir, 'one-down', 'two-down'), { recursive: true });
 
@@ -199,7 +200,7 @@ test('appKeyFilesIn: a JSON file that cannot be read is listed, so the move stop
     t.skip('running as root: a mode 000 file is still readable');
     return;
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-key-guard-unreadable-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'app-key-guard-unreadable-'));
   const locked = path.join(dir, 'locked.json');
   fs.writeFileSync(locked, KEY_JSON);
   fs.chmodSync(locked, 0o000);

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('../temp-dir.cjs');
 
 // Repro for: persistConfig writes config.json non-atomically; a crash mid-write
 // truncates it, and readConfig silently resets the entire config to defaults.
@@ -67,7 +68,7 @@ const loadTs = require(path.join(__dirname, '..', 'load-ts.cjs'));
 // config.ts resolves its file through Electron's app.getPath('userData'). Point
 // that one dependency at a throwaway root (same trick the repo's own
 // config-write-notify.test.cjs uses) so this repro never touches a real config.
-const ROOTS = { userData: fs.mkdtempSync(path.join(os.tmpdir(), 'md-bug17-userdata-')) };
+const ROOTS = { userData: makeTempDir(path.join(os.tmpdir(), 'md-bug17-userdata-')) };
 const electron = require.resolve('electron');
 require.cache[electron] = {
   id: electron,
@@ -86,7 +87,7 @@ const PREFIX_BYTES = 40;
 
 // The hive home an established install points at (a real directory, as the app
 // creates one), and the secrets only config.json holds.
-const HIVE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'md-bug17-hive-'));
+const HIVE_HOME = makeTempDir(path.join(os.tmpdir(), 'md-bug17-hive-'));
 const SLACK_SIGNING_SECRET = 'whsec-slack-signing-bug17-0f3a9c';
 const SLACK_BOT_TOKEN = 'xoxb-1701-bug17-bot-token';
 const GROQ_API_KEY = 'gsk_bug17_groq_key_9d2f';
@@ -238,7 +239,7 @@ test('precondition: an established install keeps its config on disk and reads it
 // --- 1. Control: the repo's own temp+rename policy survives this crash -------
 
 test('control: the same simulated crash under temp+rename (roster.ts:158 policy) keeps the old file', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-bug17-atomic-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-bug17-atomic-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const live = path.join(dir, 'config.json');
   const body = JSON.stringify(

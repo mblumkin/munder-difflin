@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3682: addWorktree ran `git worktree add` under runGit's 8 s default timeout. On the hive (30k+ tracked files)
@@ -19,7 +20,7 @@ const { addWorktree } = loadTs('src/main/git.ts');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 test('a worktree add that outlives 8 s completes and leaves no initializing lock', { timeout: 60_000 }, async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3682-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'aeon3682-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const repo = path.join(home, 'repo');
   fs.mkdirSync(repo);
@@ -43,7 +44,7 @@ test('a worktree add that outlives 8 s completes and leaves no initializing lock
 });
 
 test('an add killed by its timeout is cleaned up, not left locked', { timeout: 60_000 }, async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3682-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'aeon3682-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const repo = path.join(home, 'repo');
   fs.mkdirSync(repo);

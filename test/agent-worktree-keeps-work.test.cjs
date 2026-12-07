@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3843: a normal agent's isolated worktree keeps uncommitted work when the agent
@@ -20,7 +21,7 @@ const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' 
 const root = path.resolve(__dirname, '..');
 
 async function agentTree(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3843-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'aeon3843-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const repo = path.join(home, 'repo');
   fs.mkdirSync(repo);

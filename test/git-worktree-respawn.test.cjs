@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3757: a respawn of a worker id whose agent/<id> branch survived (a timed-out or failed add, or a kept tree)
@@ -19,7 +20,7 @@ const { addWorktree } = loadTs('src/main/git.ts');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 function repoWithLeftover(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3757-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'aeon3757-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const repo = path.join(home, 'repo');
   fs.mkdirSync(repo);

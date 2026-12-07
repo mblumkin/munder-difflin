@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // AEON-2675: the LIVE ROSTER read a working Codex seat as "a fresh harness, no
 // activity yet" with 0 tokens. fleet.json took lastActiveSecAgo from Claude
@@ -39,7 +40,7 @@ test('a seat with neither signal still reads as no activity', () => {
 });
 
 test('the roster shows a hook-only seat as active and drops the placeholder role', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-fleet-activity-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-fleet-activity-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   await hive.ensureAgent({ id: 'god-1', name: 'Michael', provider: 'claude', cwd: home, isGod: true });

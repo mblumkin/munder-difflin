@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./load-ts.cjs');
@@ -78,14 +79,14 @@ test('broker uses its bearer identity even when the body claims to be god', asyn
 });
 
 test('generated md-seat-model POSTs to the real broker and saves a restorable roster', async t => {
-  const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+  const { writeFileSync, rmSync } = require('node:fs');
   const { tmpdir } = require('node:os');
   const { join } = require('node:path');
   const exec = require('node:util').promisify(require('node:child_process').execFile);
   const { MD_SEAT_MODEL_SCRIPT } = load('src/shared/mdLimitsScript.ts');
   const { IntegrationBroker } = load('src/main/integrationBroker.ts');
   const { RosterStore } = load('src/main/roster.ts');
-  const home = mkdtempSync(join(tmpdir(), 'seat-model-'));
+  const home = makeTempDir(join(tmpdir(), 'seat-model-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const store = new RosterStore(() => home);
   const { d } = fixture();

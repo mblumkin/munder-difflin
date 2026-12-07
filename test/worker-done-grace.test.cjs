@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2494: a worker's act:done archived it at once, so god's follow-up a few seconds later bounced with "no one is
@@ -30,7 +31,7 @@ function liveBodies() {
 }
 
 function harness(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2494-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2494-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const id = 'worker-wcov';
   const dirs = ['outbox', 'outbox/.sent', 'inbox', 'inbox/.done'].map((d) => path.join(root, 'agents', id, d));

@@ -1,3 +1,4 @@
+const makeTempDir = require('./temp-dir.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,7 +13,7 @@ const workerId = 'worker-w2105b';
 const idleMs = 25 * 60_000;
 const timeoutMs = 20 * 60_000;
 function fixture(record) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2184-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2184-'));
   const dir = path.join(root, 'agents', workerId);
   fs.mkdirSync(dir, { recursive: true });
   if (record !== null) fs.writeFileSync(path.join(dir, 'parked.json'), JSON.stringify(record));

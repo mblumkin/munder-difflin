@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,7 +13,7 @@ const loadTs = require('./load-ts.cjs');
 // user's real Claude configuration.
 const realHome = process.env.HOME;
 const realUserProfile = process.env.USERPROFILE;
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-claude-config-'));
+const home = makeTempDir(path.join(os.tmpdir(), 'md-claude-config-'));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 assert.equal(os.homedir(), home, 'home redirect failed; refusing to run against the real home');

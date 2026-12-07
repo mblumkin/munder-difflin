@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3764: liveWorkers lived in memory only, so after an app restart a worker whose card the renderer restored was a
@@ -35,7 +36,7 @@ function liveBodies() {
 }
 
 function harness(t, { idleMs = 0, used = 0, registry } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3764-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon3764-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let clock = Date.parse('2026-11-22T19:00:00Z');
   const FakeDate = class extends Date { static now() { return clock; } };

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1510 round 2 (Pam's CHANGES-REQUIRED, 2026-09-14): `git()`'s 8s timeout
@@ -102,7 +103,7 @@ function parseLog(logPath) {
 }
 
 test('a queued git op that ignores SIGTERM does not let the next queued op start while it is still doing work', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-git-timeout-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-timeout-'));
   const logPath = path.join(dir, 'fake-git.log');
   const heartbeatFile = path.join(dir, 'heartbeat.txt');
   fs.writeFileSync(logPath, '', 'utf8');
@@ -165,7 +166,7 @@ test('a queued git op that ignores SIGTERM does not let the next queued op start
 });
 
 test('git() reports a timeout error (not a false success) when escalation was needed', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-git-timeout-result-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-timeout-result-'));
   const logPath = path.join(dir, 'fake-git.log');
   fs.writeFileSync(logPath, '', 'utf8');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

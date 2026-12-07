@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Regression for the inoperative HOP_CAP loop guard. routeMessage() checked
@@ -32,7 +33,7 @@ const HOP_CAP = 12;
 const RELAYS = 30;
 
 async function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-hop-cap-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hop-cap-'));
   // The fork queues hive commits; drain them before deleting the hive under them.
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);

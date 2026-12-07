@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // Mail to an ARCHIVED agent is filed, and its sender is told nobody is there.
 //
 // An archived agent (terminal gone) keeps its inbox, so a message to it lands
@@ -19,7 +20,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 async function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-archived-to-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-archived-to-'));
   // The fork queues hive commits; drain them before deleting the hive under them.
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);

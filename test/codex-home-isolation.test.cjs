@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3715: a HiveManager built on a temp home still resolves the user's Codex
 // home through os.homedir(), so a test that creates a codex agent without also
 // redirecting HOME writes into the real ~/.codex (exposeCodexDataDirs mkdirs
@@ -24,7 +25,7 @@ test('the scan finds the codex-agent test files', () => {
 
 for (const f of codexAgentTests) {
   test(`${f} leaves the caller's HOME/.codex untouched`, () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3715-home-'));
+    const home = makeTempDir(path.join(os.tmpdir(), 'aeon3715-home-'));
     try {
       const env = { ...process.env, HOME: home, USERPROFILE: home };
       delete env.NODE_TEST_CONTEXT; // inherited, it makes the child runner report upward and run nothing here

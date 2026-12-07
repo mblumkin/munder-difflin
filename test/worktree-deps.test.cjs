@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,7 +15,7 @@ const { removeWorktree } = loadTs('src/main/git.ts');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 function makeHarness() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-worktree-deps-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-worktree-deps-'));
   const repo = path.join(home, 'repo');
   fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

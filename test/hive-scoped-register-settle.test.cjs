@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2495: `hive: register <id>` (every spawn) and `hive: settle inbox of <id>` committed with a bare
@@ -19,7 +20,7 @@ const { HiveManager } = loadTs('src/main/hive.ts');
 const git = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' }).stdout;
 
 async function hiveWithStrays(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2495-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'aeon2495-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   hive.ensureHive();

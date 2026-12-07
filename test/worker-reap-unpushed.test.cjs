@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2473: worker-w2443 was reaped with two committed, unpushed branches, and god found them only by looking.
@@ -23,7 +24,7 @@ function scan(root, id) {
 }
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2473-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2473-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const remote = path.join(root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);

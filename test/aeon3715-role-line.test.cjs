@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3715: an operator role edit (floor editor -> patchAgentRole) changes only
 // the "- Role: " line of identity.md. A file with no Role line gets one inserted
 // under its title; the rest of the authored file survives either way.
@@ -12,7 +13,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 async function seat(t, authored) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-aeon3715-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-aeon3715-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   await hive.ensureAgent({ id: 'a1', name: 'Pam', provider: 'claude', cwd: home, role: 'agent' });

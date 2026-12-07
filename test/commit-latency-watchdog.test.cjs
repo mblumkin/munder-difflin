@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1487: commit() now measures queue-entry-to-settle latency and warns + samples on a
@@ -22,7 +23,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-commit-latency-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-commit-latency-'));
 }
 
 function captureWarn(fn) {

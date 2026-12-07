@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // AEON-1703: PROTOCOL.md and COMMANDS.md are read by every agent, whatever engine it runs
 // on. They used to say every agent was Claude and that permission prompts arrive through
@@ -14,7 +15,7 @@ const loadTs = require('./load-ts.cjs');
 
 const { HiveManager } = loadTs('src/main/hive.ts');
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-protocol-'));
+const home = makeTempDir(path.join(os.tmpdir(), 'md-protocol-'));
 const hive = new HiveManager(() => home);
 hive.ensureHive();
 const root = hive.root();

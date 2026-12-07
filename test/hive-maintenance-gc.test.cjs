@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1493-for-0.5.2 / AEON-1507. Once the hive repo crosses git's gc.auto
@@ -38,7 +39,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-maintgc-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-hive-maintgc-'));
 }
 
 /** A "git" stand-in. Logs `gc <ts>` to LOG_FILE whenever invoked with `gc`,
