@@ -614,7 +614,7 @@ export class HookServer {
     } catch { /* the log never affects the reply */ }
     this.onEvent?.(agentId, event, p.message, p.tool_name, p.source);
     try {
-      this.onFacts?.({ agentId, event, tool: p.tool_name, toolInput: p.tool_input, sessionId: p.session_id, agentType: p.agent_type, source: p.source });
+      this.onFacts?.({ transcriptPath: p.transcript_path, agentId, event, tool: p.tool_name, toolInput: p.tool_input, sessionId: p.session_id, agentType: p.agent_type, source: p.source });
     } catch { /* an observer must never affect the hook reply */ }
     if (agentId && typeof p.transcript_path === 'string' && p.transcript_path) {
       this.transcriptPaths.set(agentId, p.transcript_path);

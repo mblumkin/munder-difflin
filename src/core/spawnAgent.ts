@@ -27,6 +27,7 @@ import { withCodexFolder } from '../shared/codexRemote';
 import { pickResumableSession } from '../shared/resumeKey';
 import { chooseResumeSession, providerSessionStore, sessionIdFits, type DirLister, type StoreContext } from '../shared/resumeStore';
 import { slowSpawnDelayMs } from '../shared/restoreSlow';
+import { codexCliVersion } from '../main/codexLaunchFailure';
 import { takeModelArg } from '../shared/liveModel';
 import { argsWithAutoModeFlag, inferAgentProvider, isClaudeProvider, nonInteractiveEnvForProvider, providerPreset, installInfoForProvider } from '../shared/agentProvider';
 import { buildMissingCliScript, chooseInstallRung, describeMissingCli } from '../main/cliInstall';
@@ -55,6 +56,7 @@ export interface AgentRun<O extends PtyOwner> {
   opts: AgentSpawnOptions;
   owner: O | null;
   provider: AgentProvider;
+  codexLaunch?: { home: string; version: () => Promise<string | null>; model?: string };
   printMode: boolean;
   startedAt: number;
   /** This run really attached a resume (SpawnResult.resumed), so an
@@ -822,7 +824,13 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
       // Started again in the SAME folder: a worktree made above is reused, not
       // made twice (the renderer's revive does the same, isolate off).
       const wt = worktreePaths.get(opts.id);
+      const codexHome = provider === 'codex' && opts.hive && opts.env?.CODEX_HOME;
+      const codexBin = codexHome ? ptyManager.commandForProbe(opts.command) : null;
+      const cwd = ptyCwd || opts.cwd;
+      const versionEnv = codexHome ? ptyManager.childEnv(opts.env) : {};
       agentRuns.set(opts.id, {
+        ...(codexHome ? { codexLaunch: { home: codexHome, model: takeModelArg(opts.args ?? []).model,
+          version: () => codexCliVersion(codexBin, cwd, versionEnv) } } : {}),
         opts: { ...asGiven, ...(wt ? { cwd: wt, isolate: false } : {}), installNow: undefined, guidedSetup: undefined },
         owner, provider, printMode: isPrintModeRun(provider, opts.args ?? []), startedAt: Date.now(),
         ...(didResume ? { resumed: true } : {}),

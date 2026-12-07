@@ -85,7 +85,7 @@ export function readCodexRateLimits(path: string, agentCodexHome?: string): Prom
 }
 
 /** The newest row `parse` finds in the final 1 MiB, confined to the agent's own sessions. */
-async function readCodexTail<T>(path: string, agentCodexHome: string | undefined, parse: (text: string) => T | null): Promise<T | null> {
+export async function readCodexTail<T>(path: string, agentCodexHome: string | undefined, parse: (text: string) => T | null): Promise<T | null> {
   try {
     const resolvedPath = await realpath(path);
     if (extname(resolvedPath).toLowerCase() !== '.jsonl') return null;

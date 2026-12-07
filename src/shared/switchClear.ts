@@ -205,6 +205,7 @@ export function shouldSwitch(f: SwitchFacts): boolean {
 
 /** What one hook payload says, for this file. Main fills it from the payload. */
 export interface HookFacts {
+  transcriptPath?: string;
   agentId?: string;
   event: string;
   tool?: string;

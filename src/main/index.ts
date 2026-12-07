@@ -114,6 +114,7 @@ import { adoptArchiveSide } from '../core/archiveSide';
 import { initCompletionWatcher } from './realtimeCompletionWatcher';
 import type { TaskCard, InboxMessage } from './realtimeCompletionWatcher';
 import { TelemetryCollector } from './telemetry';
+import { watchCodexLaunch } from './codexLaunchFailure';
 import { CodexUsageScheduler, type CodexUsageTail, type CodexRateLimitsTail } from './codexUsage';
 import { AgyUsageScheduler } from './agyUsage';
 import { UsageLimits, engineEnv } from './usageLimits';
@@ -916,7 +917,23 @@ const wakeFiling = new WakeFiling({
 // agents, all in memory here: a window reload keeps them, an app restart does
 // not (every agent is spawned again then, on no work, with a new session).
 const switchClear = new SwitchClear();
-hookServer.setFactsObserver((facts) => switchClear.noteHook(facts));
+const codexLaunchWatches = new Map<string, ReturnType<typeof watchCodexLaunch>>();
+hookServer.setFactsObserver((facts) => {
+  switchClear.noteHook(facts);
+  if ((facts.event !== 'UserPromptSubmit' && facts.event !== 'SessionStart') || facts.agentType || !facts.agentId || !facts.transcriptPath) return;
+  const id = ptyForAgent(facts.agentId);
+  const run = id ? agentRuns.get(id) : undefined;
+  if (!id || !run?.codexLaunch || codexLaunchWatches.has(id)) return;
+  const watch = watchCodexLaunch({
+    ...run.codexLaunch, agentId: facts.agentId, started: run.startedAt, file: facts.transcriptPath,
+    log: e => hive.appendLog(e), send: m => hive.send(m, 'system')
+  });
+  codexLaunchWatches.set(id, watch);
+  void watch.finished.then(() => {
+    if (codexLaunchWatches.get(id) === watch) codexLaunchWatches.delete(id);
+    delete run.codexLaunch;
+  });
+});
 /** The agent's handoff.md, absolute. */
 function handoffPathFor(agentId: string): string {
   return handoffPathOf(hive.inboxPath(agentId));
@@ -1472,6 +1489,8 @@ const worktreeFinalizing = new Map<string, Promise<unknown>>();
 // person keep force removing uncommitted work after the fix that was meant to
 // stop it. Leaving the reason out is a compile error.
 function teardownPty(id: string, reason: TeardownReason): void {
+  codexLaunchWatches.get(id)?.stop();
+  codexLaunchWatches.delete(id);
   ptyAutomationBlockedUntil.delete(id);
   loginWatcher.forget(id); ptyOwners.delete(id); // I2 part 2: nothing to read from a dead pty
   // Ephemeral-worker flag, read BEFORE the cleanup below deletes the entry. All
