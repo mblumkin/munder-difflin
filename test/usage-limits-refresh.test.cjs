@@ -45,3 +45,29 @@ test('OpenCode keeps the account after a failed query and clears it after an emp
   clock += LIMITS_COOLDOWN_MS;
   assert.equal((await view()).apiKey, false);
 });
+
+for (const scenario of ['aligned window', 'short read']) {
+  test('Grok reads the credits row after a ' + scenario, async (t) => {
+    const home = tempDir(join(tmpdir(), 'md-grok-tail-'));
+    await fs.mkdir(join(home, 'logs'));
+    const path = join(home, 'logs', 'unified.jsonl');
+    const row = JSON.stringify({ msg: 'billing: fetched credits config', ts: '2026-01-01',
+      ctx: { config: { creditUsagePercent: 17, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: '2026-01-08' } } } });
+    if (scenario === 'aligned window') {
+      await fs.writeFile(path, 'older\n' + row + '\n'.repeat(1024 * 1024 - Buffer.byteLength(row)));
+    } else {
+      await fs.writeFile(path, row);
+      const open = fs.open;
+      t.mock.method(fs, 'open', async (...args) => {
+        const handle = await open(...args);
+        const read = handle.read.bind(handle);
+        handle.read = (buf, off, len, pos) => read(buf, off, Math.min(16, len), pos);
+        return handle;
+      });
+    }
+    const limits = new UsageLimits({ env: () => ({ GROK_HOME: home }), cwd: () => home,
+      commandPath: name => name === 'grok' ? name : null });
+    const view = (await limits.read()).engines.find(e => e.engine === 'grok');
+    assert.equal(view.windows[0]?.usedPercent, 17);
+  });
+}
