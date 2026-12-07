@@ -94,6 +94,11 @@ export const slackApi: SlackApi = (method, token, params) => new Promise<SlackAp
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) body.set(k, String(v));
   const data = body.toString();
+  let deadline: ReturnType<typeof setTimeout>;
+  const finish = (result: SlackApiResult): void => {
+    clearTimeout(deadline);
+    resolve(result);
+  };
   const req = httpsRequest({
     method: 'POST',
     hostname: 'slack.com',
@@ -104,6 +109,9 @@ export const slackApi: SlackApi = (method, token, params) => new Promise<SlackAp
       authorization: `Bearer ${token}`
     }
   }, (res) => {
+    res.on('aborted', () => finish({ ok: false, error: 'Slack response aborted' }));
+    res.on('error', (error) => finish({ ok: false, error: error.message }));
+    res.on('close', () => finish({ ok: false, error: 'Slack response closed' }));
     const chunks: Buffer[] = [];
     res.on('data', (c: Buffer) => chunks.push(c));
     res.on('end', () => {
@@ -115,16 +123,21 @@ export const slackApi: SlackApi = (method, token, params) => new Promise<SlackAp
         ? rawScopes.split(',').map((s) => s.trim()).filter(Boolean)
         : undefined;
       if (status === 429) {
-        resolve({ ok: false, error: 'ratelimited', status, retryAfterMs: core.retryAfterFromHeader(res.headers['retry-after']) });
+        finish({ ok: false, error: 'ratelimited', status, retryAfterMs: core.retryAfterFromHeader(res.headers['retry-after']) });
         return;
       }
       try {
         const json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { ok?: boolean; error?: string };
-        resolve({ ok: json.ok === true, error: json.ok === true ? undefined : (json.error ?? `http ${status}`), status, json, ...(scopes ? { scopes } : {}) });
-      } catch { resolve({ ok: false, error: 'bad response from Slack', status, ...(scopes ? { scopes } : {}) }); }
+        finish({ ok: json.ok === true, error: json.ok === true ? undefined : (json.error ?? `http ${status}`), status, json, ...(scopes ? { scopes } : {}) });
+      } catch { finish({ ok: false, error: 'bad response from Slack', status, ...(scopes ? { scopes } : {}) }); }
     });
   });
-  req.on('error', (e) => resolve({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+  req.on('error', (e) => finish({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+  deadline = setTimeout(() => {
+    finish({ ok: false, error: 'Slack request timed out' });
+    req.destroy();
+  }, 12000);
+  deadline.unref();
   req.write(data);
   req.end();
 });
@@ -160,13 +173,14 @@ export async function slackAuthTest(botToken: string, api: SlackApi = slackApi):
 export async function slackListChannels(
   botToken: string,
   api: SlackApi = slackApi
-): Promise<{ ok: true; channels: { id: string; name: string; isPrivate: boolean }[] } | { ok: false; error: string; needsScope: boolean }> {
+): Promise<{ ok: true; channels: { id: string; name: string; isPrivate: boolean }[] } | { ok: false; error: string; needsScope: boolean; retryAfterMs?: number }> {
   const r = await api('users.conversations', botToken, {
     types: 'public_channel,private_channel',
     exclude_archived: true,
     limit: 200
   });
   if (!r.ok) {
+    if (r.status === 429) return { ok: false, error: 'ratelimited', needsScope: false, retryAfterMs: r.retryAfterMs ?? 60000 };
     const error = r.error ?? 'users.conversations failed';
     return { ok: false, error, needsScope: error === 'missing_scope' || error === 'not_allowed_token_type' };
   }
@@ -251,6 +265,7 @@ export class SlackPoller {
   private botUserId: string | null = null;
   private team?: string;
   private botName?: string;
+  private generation = 0;
   private running = false;
   private sweeping = false;
   private timer: unknown = null;
@@ -274,6 +289,7 @@ export class SlackPoller {
 
   /** The conversation this poller reads. */
   get channelId(): string { return this.opts.channelId; }
+  get kind(): SlackConversationKind { return this.opts.channelType ?? 'channel'; }
 
   /** auth.test, load the state file, arm the timer. Fails closed: a bad
    *  token or channel returns the error and nothing is armed. */
@@ -281,7 +297,9 @@ export class SlackPoller {
     if (this.running) return { ok: false, error: 'already running' };
     if (!this.opts.botToken) return { ok: false, error: 'missing bot token' };
     if (!this.opts.channelId) return { ok: false, error: 'missing channel' };
+    const generation = ++this.generation;
     const who = this.opts.identity ? { ok: true as const, error: undefined, ...this.opts.identity } : await slackAuthTest(this.opts.botToken, this.api);
+    if (generation !== this.generation) return { ok: false, error: 'superseded' };
     if (!who.ok) { this.lastError = who.error; return { ok: false, error: who.error }; }
     this.team = who.team;
     this.botName = who.botName;
@@ -298,6 +316,7 @@ export class SlackPoller {
   }
 
   stop(): void {
+    this.generation++;
     this.running = false;
     if (this.timer !== null) { this.timers.clearTimeout(this.timer); this.timer = null; }
     this.nextPollAt = undefined;
@@ -336,7 +355,7 @@ export class SlackPoller {
 
   /** One pass: history after the cursor, then the hot threads. Safe to call
    *  while a timer is armed; overlapping calls are refused, not queued. */
-  async sweepNow(): Promise<{ ok: boolean; delivered: number; error?: string }> {
+  async sweepNow(): Promise<{ ok: boolean; delivered: number; error?: string; retryAfterMs?: number }> {
     if (this.sweeping) return { ok: false, delivered: 0, error: 'sweep in progress' };
     if (!this.opts.botToken) return { ok: false, delivered: 0, error: 'missing bot token' };
     this.sweeping = true;
@@ -350,7 +369,7 @@ export class SlackPoller {
       if (!this.stateLoaded && !this.loadState()) return { ok: false, delivered, error: this.lastError };
       const hist = await this.readHistory(channel);
       if (!hist.ok) {
-        if (hist.status === 429) { limited = true; this.onLimited(hist.retryAfterMs); return { ok: false, delivered, error: 'ratelimited' }; }
+        if (hist.status === 429) { limited = true; this.onLimited(hist.retryAfterMs); return { ok: false, delivered, error: 'ratelimited', retryAfterMs: hist.retryAfterMs }; }
         return this.fail(hist.error ?? 'history failed', delivered);
       }
       const hj = (hist.json ?? {}) as { messages?: SlackMessage[] };
@@ -375,7 +394,7 @@ export class SlackPoller {
           channel, ts: thread, oldest: t.lastReplyTs, limit: core.REPLIES_LIMIT, inclusive: false
         });
         if (!rep.ok) {
-          if (rep.status === 429) { limited = true; this.onLimited(rep.retryAfterMs); return { ok: false, delivered, error: 'ratelimited' }; }
+          if (rep.status === 429) { limited = true; this.onLimited(rep.retryAfterMs); return { ok: false, delivered, error: 'ratelimited', retryAfterMs: rep.retryAfterMs }; }
           if (core.isTerminalError(rep.error)) return this.fail(rep.error as string, delivered);
           // A thread that vanished (thread_not_found) just stops being checked.
           this.log(`slack poll: replies for a thread failed (${rep.error ?? 'unknown'})`);
@@ -582,9 +601,10 @@ export async function slackListConversations(
   botToken: string,
   types: 'public_channel,private_channel' | 'im' | 'mpim',
   api: SlackApi = slackApi
-): Promise<{ ok: true; conversations: SlackConversation[] } | { ok: false; error: string; needsScope: boolean }> {
+): Promise<{ ok: true; conversations: SlackConversation[] } | { ok: false; error: string; needsScope: boolean; retryAfterMs?: number }> {
   const r = await api('users.conversations', botToken, { types, exclude_archived: true, limit: 200 });
   if (!r.ok) {
+    if (r.status === 429) return { ok: false, error: 'ratelimited', needsScope: false, retryAfterMs: r.retryAfterMs ?? 60000 };
     const error = r.error ?? 'users.conversations failed';
     return { ok: false, error, needsScope: error === 'missing_scope' || error === 'not_allowed_token_type' };
   }
@@ -637,12 +657,14 @@ export class SlackPollerSet {
   /** Kinds the token may not list: asked once, then left alone. */
   private readonly noScope = new Set<string>();
   private identity: SlackIdentity = {};
+  private generation = 0;
   private running = false;
   private sweeping = false;
   private timer: unknown = null;
+  private retryAt = 0;
   private factor = 1;
   private offset = 0;
-  private lastDiscoverAt = 0;
+  private lastDiscoverAt = -Infinity;
   private lastPollAt?: number;
   private nextPollAt?: number;
   private lastError?: string;
@@ -670,11 +692,14 @@ export class SlackPollerSet {
   async start(): Promise<{ ok: boolean; error?: string; team?: string; botName?: string }> {
     if (this.running) return { ok: false, error: 'already running' };
     if (!this.opts.botToken) return { ok: false, error: 'missing bot token' };
+    const generation = ++this.generation;
     const who = await slackAuthTest(this.opts.botToken, this.api);
+    if (generation !== this.generation) return { ok: false, error: 'superseded' };
     if (!who.ok) { this.lastError = who.error; return { ok: false, error: who.error }; }
     this.identity = { team: who.team, botName: who.botName, botUserId: who.botUserId };
-    const found = await this.discover();
-    if (!found.ok) { this.stopChildren(); this.lastError = found.error; return { ok: false, error: found.error }; }
+    const found = await this.discover(generation);
+    if (generation !== this.generation) return { ok: false, error: 'superseded' };
+    if (!found.ok && found.error !== 'ratelimited') { this.stopChildren(); this.lastError = found.error; return { ok: false, error: found.error }; }
     this.running = true;
     this.lastError = undefined;
     if (this.cadenceMs > 0) this.arm(0);
@@ -682,6 +707,7 @@ export class SlackPollerSet {
   }
 
   stop(): void {
+    this.generation++;
     this.running = false;
     if (this.timer !== null) { this.timers.clearTimeout(this.timer); this.timer = null; }
     this.nextPollAt = undefined;
@@ -736,13 +762,22 @@ export class SlackPollerSet {
   async sweepNow(): Promise<{ ok: boolean; delivered: number; error?: string }> {
     if (this.sweeping) return { ok: false, delivered: 0, error: 'sweep in progress' };
     if (!this.opts.botToken) return { ok: false, delivered: 0, error: 'missing bot token' };
+    if (this.now() < this.retryAt) return { ok: false, delivered: 0, error: 'ratelimited' };
+    const generation = this.generation;
     this.sweeping = true;
     let delivered = 0;
     let limited = false;
     try {
       const nowMs = this.now();
       this.lastPollAt = nowMs;
-      if (nowMs - this.lastDiscoverAt >= DISCOVER_EVERY_MS) await this.discover();
+      if (nowMs - this.lastDiscoverAt >= DISCOVER_EVERY_MS) {
+        const discovery = await this.discover(generation);
+        if (discovery.error === 'ratelimited') {
+          limited = true;
+          return { ok: false, delivered, error: discovery.error };
+        }
+      }
+      if (generation !== this.generation) return { ok: false, delivered, error: 'superseded' };
       const ids = [...this.pollers.keys()];
       for (let i = 0; i < ids.length; i += 1) {
         const at = (this.offset + i) % ids.length;
@@ -751,8 +786,14 @@ export class SlackPollerSet {
         if (!p) continue;
         const r = await p.sweepNow();
         delivered += r.delivered;
+        if (generation !== this.generation) return { ok: false, delivered, error: 'superseded' };
         if (r.ok) { this.errors.delete(id); continue; }
-        if (r.error === 'ratelimited') { limited = true; this.offset = at; break; }
+        if (r.error === 'ratelimited') {
+          this.retryAt = this.now() + (r.retryAfterMs ?? 0);
+          limited = true;
+          this.offset = at;
+          break;
+        }
         this.errors.set(id, r.error ?? 'unknown');
         if (TOKEN_ERRORS.has(r.error ?? '')) { this.halt(r.error as string); return { ok: false, delivered, error: r.error }; }
         // An error about this one conversation (the bot was removed from it,
@@ -773,18 +814,23 @@ export class SlackPollerSet {
     } finally {
       this.factor = limited ? Math.min(this.factor * 2, 16) : 1;
       this.sweeping = false;
-      if (this.running && this.cadenceMs > 0) this.arm(Math.min(this.cadenceMs * this.factor, core.MAX_INTERVAL_MS));
+      if (this.running && this.cadenceMs > 0 && (generation === this.generation || this.timer === null)) this.arm(Math.min(this.cadenceMs * this.factor, core.MAX_INTERVAL_MS));
     }
   }
 
   /** Which conversations to read: the named channels, or every channel the
    *  bot is in when none is named, then the direct messages. New ones get a
    *  poller whose cursor is now, so joining a channel never replays it. */
-  private async discover(): Promise<{ ok: boolean; error?: string }> {
+  private async discover(generation: number): Promise<{ ok: boolean; error?: string }> {
     const token = this.opts.botToken;
     const wanted: SlackConversation[] = this.opts.channelIds.map((id) => ({ id, kind: 'channel' as const }));
     if (wanted.length === 0) {
       const r = await slackListConversations(token, 'public_channel,private_channel', this.api);
+      if (generation !== this.generation) return { ok: false, error: 'superseded' };
+      if (!r.ok && r.retryAfterMs !== undefined) {
+        this.retryAt = this.now() + r.retryAfterMs;
+        return { ok: false, error: r.error };
+      }
       if (r.ok) wanted.push(...r.conversations);
       else if (r.needsScope) return { ok: false, error: NO_CHANNEL_ERROR };
       else if (this.pollers.size === 0) return { ok: false, error: r.error };
@@ -794,15 +840,32 @@ export class SlackPollerSet {
       for (const types of ['im', 'mpim'] as const) {
         if (this.noScope.has(types)) continue;
         const r = await slackListConversations(token, types, this.api);
+        if (generation !== this.generation) return { ok: false, error: 'superseded' };
+        if (!r.ok && r.retryAfterMs !== undefined) {
+          this.retryAt = this.now() + r.retryAfterMs;
+          return { ok: false, error: r.error };
+        }
         if (r.ok) wanted.push(...r.conversations);
         else if (r.needsScope) {
           this.noScope.add(types);
           this.log(`slack poll: ${types === 'im' ? 'direct messages' : 'group direct messages'} are not read (the bot token lacks ${types}:read)`);
+        } else {
+          for (const p of this.pollers.values()) {
+            if (p.kind === types) wanted.push({ id: p.channelId, kind: types });
+          }
         }
       }
     }
     if (wanted.length > POLL_SET_MAX) this.log(`slack poll: the bot is in ${wanted.length} conversations; reading the first ${POLL_SET_MAX}`);
-    for (const c of wanted.slice(0, POLL_SET_MAX)) {
+    const selected = new Map(wanted.map(c => [c.id, c]));
+    const active = new Map([...selected].slice(0, POLL_SET_MAX));
+    for (const [id, poller] of this.pollers) {
+      if (active.has(id)) continue;
+      poller.stop();
+      this.pollers.delete(id);
+    }
+    for (const id of this.errors.keys()) if (!active.has(id)) this.errors.delete(id);
+    for (const c of active.values()) {
       if (this.pollers.has(c.id)) continue;
       const p = new SlackPoller({
         botToken: token, channelId: c.id, ...(c.kind === 'channel' ? {} : { channelType: c.kind }),
@@ -811,6 +874,7 @@ export class SlackPollerSet {
         identity: this.identity, activated: this.activated, seen: this.seen
       });
       const started = await p.start();
+      if (generation !== this.generation) { p.stop(); return { ok: false, error: 'superseded' }; }
       if (started.ok) this.pollers.set(c.id, p);
       else this.errors.set(c.id, started.error ?? 'unknown');
     }
@@ -840,6 +904,7 @@ export class SlackPollerSet {
   }
 
   private arm(delayMs: number): void {
+    delayMs = Math.max(delayMs, this.retryAt - this.now());
     if (this.timer !== null) this.timers.clearTimeout(this.timer);
     this.nextPollAt = this.now() + delayMs;
     this.timer = this.timers.setTimeout(() => { this.timer = null; void this.sweepNow(); }, delayMs);
