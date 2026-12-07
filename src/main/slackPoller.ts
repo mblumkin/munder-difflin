@@ -217,6 +217,9 @@ export interface SlackPollerOptions {
    *  the bot answers in and which messages are already delivered. */
   activated?: ActivatedThreads;
   seen?: SeenEvents;
+  /** A live handoff already owns this key. Wait before treating its reservation as delivered. */
+  pendingLive?: (key: string) => Promise<void> | undefined;
+  onConsumed?: (channel: string, key: string) => void;
   /** Milliseconds between ticks. 0 = no timer: the socket way owns the cadence and calls `sweepNow()`. */
   intervalMs: number;
   /** JSON state file (cursor, hot threads, bot user id). Created on first save. Never holds a token. */
@@ -339,16 +342,16 @@ export class SlackPoller {
   /** The socket way delivered this message itself: move the cursor and the
    *  thread's last reply past it and mark it seen, so a sweep asks only for
    *  what came after and never delivers it twice. */
-  noteDelivered(m: { channel: string; ts: string; thread_ts: string; mentioned: boolean }): void {
+  noteDelivered(m: { channel: string; ts: string; thread_ts: string; mentioned: boolean }, advance = true): void {
     if (!m.ts) return;
     this.seen.seen(`${m.channel}:${m.ts}`);
     if (!this.stateLoaded && !this.loadState()) return;
     const isParent = !m.thread_ts || m.thread_ts === m.ts;
-    if (isParent) core.advanceCursor(this.state, [{ ts: m.ts }]);
+    if (advance && isParent) core.advanceCursor(this.state, [{ ts: m.ts }]);
     const thread = m.thread_ts || m.ts;
     if (m.mentioned) this.activated.add(thread);
     if (m.mentioned || this.activated.has(thread)) {
-      core.noteThreadActivity(this.state, thread, m.ts, this.now(), { mentioned: m.mentioned });
+      core.noteThreadActivity(this.state, thread, advance ? m.ts : undefined, this.now(), { mentioned: m.mentioned });
     }
     this.saveState();
   }
@@ -378,6 +381,7 @@ export class SlackPoller {
         const ev = this.stamp(raw, channel);
         if (await this.deliver(ev, nowMs)) delivered += 1;
         core.advanceCursor(this.state, [raw]);
+        this.opts.onConsumed?.(channel, trigger.dedupKey(ev));
         // A parent the bot answers in with replies newer than what we have:
         // count it as activity so the thread stays hot. The replies themselves
         // come from conversations.replies below.
@@ -408,6 +412,7 @@ export class SlackPoller {
           const ev = this.stamp({ ...raw, thread_ts: raw.thread_ts ?? thread }, channel);
           if (await this.deliver(ev, nowMs)) delivered += 1;
           core.noteThreadActivity(this.state, thread, ev.ts, nowMs);
+          this.opts.onConsumed?.(channel, trigger.dedupKey(ev));
         }
         core.noteThreadChecked(this.state, thread, nowMs);
       }
@@ -472,6 +477,8 @@ export class SlackPoller {
     const thread_ts = (typeof ev.thread_ts === 'string' && ev.thread_ts) || ts;
     if (!(text || files.length > 0) || !channel || !ts) return false;
     const key = trigger.dedupKey(ev);
+    const live = this.opts.pendingLive?.(key);
+    if (live) await live;
     if (key && this.seen.seen(key)) return false;
     // A direct message is for the bot with no mention, so its thread is one
     // the bot answers in: the replies under it are asked for like any other.
@@ -749,9 +756,9 @@ export class SlackPollerSet {
 
   /** The socket way delivered this message itself. A conversation the set
    *  does not read yet still has the message marked as seen. */
-  noteDelivered(m: { channel: string; ts: string; thread_ts: string; mentioned: boolean }): void {
+  noteDelivered(m: { channel: string; ts: string; thread_ts: string; mentioned: boolean }, advance = true): void {
     const p = this.pollers.get(m.channel);
-    if (p) { p.noteDelivered(m); return; }
+    if (p) { p.noteDelivered(m, advance); return; }
     if (!m.ts) return;
     this.seen.seen(`${m.channel}:${m.ts}`);
     if (m.mentioned) this.activated.add(m.thread_ts || m.ts);
@@ -871,6 +878,7 @@ export class SlackPollerSet {
         botToken: token, channelId: c.id, ...(c.kind === 'channel' ? {} : { channelType: c.kind }),
         intervalMs: 0, stateFile: this.stateFileFor(c.id), onMessage: this.opts.onMessage,
         api: this.api, log: this.log, now: this.now, timers: this.timers,
+        pendingLive: this.opts.pendingLive, onConsumed: this.opts.onConsumed,
         identity: this.identity, activated: this.activated, seen: this.seen
       });
       const started = await p.start();
