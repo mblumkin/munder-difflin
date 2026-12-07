@@ -23,6 +23,7 @@ export interface MirroredHook {
 export interface MirroredGuards {
   bash: MirroredHook[];
   applyPatch: MirroredHook[];
+  decisionRules?: MirroredHook[];
 }
 
 /** Codex parses `timeout` as seconds and floors 0 to 1s, so Claude's 0/absent
@@ -61,9 +62,17 @@ function collect(groups: unknown[], tools: string[]): MirroredHook[] {
 }
 
 export function claudeGuards(settings: unknown): MirroredGuards {
-  const groups = (settings as { hooks?: { PreToolUse?: unknown } } | null)?.hooks?.PreToolUse;
-  if (!Array.isArray(groups)) return { bash: [], applyPatch: [] };
-  return { bash: collect(groups, ['Bash']), applyPatch: collect(groups, CLAUDE_FILE_TOOLS) };
+  const hooks = (settings as { hooks?: { PreToolUse?: unknown; UserPromptSubmit?: unknown } } | null)?.hooks;
+  const groups = Array.isArray(hooks?.PreToolUse) ? hooks.PreToolUse : [];
+  const guards: MirroredGuards = { bash: collect(groups, ['Bash']), applyPatch: collect(groups, CLAUDE_FILE_TOOLS) };
+  if (Array.isArray(hooks?.UserPromptSubmit)) {
+    // Only the user's registered rules injector belongs on worker turns. Keep
+    // the original shell quoting, environment expansion and timeout.
+    const rules = collect(hooks.UserPromptSubmit, []).filter(h =>
+      /^(?:bash\s+)?(?:"[^"]*\/inject-decision-rules\.sh"|'[^']*\/inject-decision-rules\.sh'|[^\s'"]*\/inject-decision-rules\.sh)$/.test(h.command.trim()));
+    if (rules.length) guards.decisionRules = rules;
+  }
+  return guards;
 }
 
 /** The settings file a Claude Code session on this machine reads. */
@@ -81,11 +90,12 @@ export function readClaudeGuards(path = claudeSettingsPath()): MirroredGuards {
   }
 }
 
-function group(matcher: string, hooks: MirroredHook[]): string {
+function group(event: 'PreToolUse' | 'UserPromptSubmit', matcher: string | null, hooks: MirroredHook[]): string {
   if (!hooks.length) return '';
-  let toml = `\n[[hooks.PreToolUse]]\nmatcher = ${JSON.stringify(matcher)}\n`;
+  let toml = `\n[[hooks.${event}]]\n`;
+  if (matcher) toml += `matcher = ${JSON.stringify(matcher)}\n`;
   for (const h of hooks) {
-    toml += `[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = ${JSON.stringify(h.command)}\ntimeout = ${h.timeout}\n`;
+    toml += `[[hooks.${event}.hooks]]\ntype = "command"\ncommand = ${JSON.stringify(h.command)}\ntimeout = ${h.timeout}\n`;
   }
   return toml;
 }
@@ -93,6 +103,7 @@ function group(matcher: string, hooks: MirroredHook[]): string {
 /** PreToolUse groups for a Codex config.toml. JSON string escaping is a valid TOML
  *  basic string, same as the hive shim entry. */
 export function codexGuardHooksToml(guards: MirroredGuards): string {
-  const body = group('Bash', guards.bash) + group('apply_patch', guards.applyPatch);
-  return body ? '\n# --- Claude Code PreToolUse guards mirrored for codex (AEON-1705; auto-generated) ---\n' + body : '';
+  const body = group('PreToolUse', 'Bash', guards.bash) + group('PreToolUse', 'apply_patch', guards.applyPatch)
+    + group('UserPromptSubmit', null, guards.decisionRules ?? []);
+  return body ? '\n# --- Claude Code hooks mirrored for codex (AEON-1705; auto-generated) ---\n' + body : '';
 }
