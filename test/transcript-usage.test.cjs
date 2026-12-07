@@ -81,9 +81,10 @@ test('appended records are picked up (incremental tail parse)', () => {
 test('repeat reads with no change are stable', () => {
   const { cwd, dir } = makeProject();
   fs.writeFileSync(path.join(dir, 'a.jsonl'), rec(100) + '\n');
-  const a = readAgentUsage(cwd);
-  const b = readAgentUsage(cwd);
-  assert.deepEqual(b, a);
+  const { asOf: firstCheckedAt, ...first } = readAgentUsage(cwd);
+  const { asOf: nextCheckedAt, ...next } = readAgentUsage(cwd);
+  assert.ok(Number.isFinite(firstCheckedAt) && Number.isFinite(nextCheckedAt));
+  assert.deepStrictEqual(next, first);
 });
 
 test('a partial trailing line is not counted until completed', () => {
