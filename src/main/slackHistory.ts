@@ -14,8 +14,8 @@
  * module. Text is the Slack message body as posted or received.
  */
 import { officePaths } from '../core/paths';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readHistoryFile, writeHistoryFile, historyArray } from './historyFile';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { parseSlackHistory, withSlackHistoryEntry, type SlackHistoryEntry, type SlackHistoryInput } from '../shared/slackHistory';
 
@@ -23,28 +23,23 @@ function historyPath(): string {
   return join(officePaths().userData(), 'slack-history.json');
 }
 
-function readAll(): SlackHistoryEntry[] {
-  const p = historyPath();
-  if (!existsSync(p)) return [];
-  try { return parseSlackHistory(JSON.parse(readFileSync(p, 'utf8'))); } catch { return []; }
+function readAll(): SlackHistoryEntry[] | null {
+  return readHistoryFile(historyPath(), text => parseSlackHistory(historyArray(text)));
 }
 
 function writeAll(entries: SlackHistoryEntry[]): void {
-  try {
-    const p = historyPath();
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify(entries, null, 2), 'utf8');
-  } catch { /* best-effort; a ledger write must never fail the post it records */ }
+  writeHistoryFile(historyPath(), JSON.stringify(entries, null, 2));
 }
 
 /** Newest first. */
 export function listSlackHistory(): SlackHistoryEntry[] {
-  return readAll();
+  return readAll() ?? [];
 }
 
 export function appendSlackHistory(input: SlackHistoryInput): SlackHistoryEntry {
-  const { entry, next } = withSlackHistoryEntry(readAll(), input, randomBytes(8).toString('hex'), Date.now());
-  writeAll(next);
+  const current = readAll();
+  const { entry, next } = withSlackHistoryEntry(current ?? [], input, randomBytes(8).toString('hex'), Date.now());
+  if (current) writeAll(next);
   return entry;
 }
 

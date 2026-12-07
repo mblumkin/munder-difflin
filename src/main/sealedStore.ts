@@ -28,8 +28,9 @@
  *
  * Electron free: the files and the cipher are handed in.
  */
+import { writeAtomic } from './atomicTextFile';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { SecretCipher } from '../core/secrets';
 import {
@@ -135,22 +136,6 @@ const LOST_FILE_MAX = 1024 * 1024;
 const NAMES_UNKNOWN = '?';
 /** What a name in a damaged file must look like to be taken as one. */
 const NAME_IN_DAMAGED_FILE = /"([A-Za-z0-9][A-Za-z0-9:._-]{0,199})"\s*:\s*"/g;
-
-/** Whole or not at all, on the disk before the rename, and read back: what does not read back replaces nothing. */
-function writeAtomic(file: string, text: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    const fd = openSync(tmp, 'wx', 0o600);
-    try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-    chmodSync(tmp, 0o600);
-    if (readFileSync(tmp, 'utf8') !== text) throw Object.assign(new Error('the file did not read back'), { code: 'EREADBACK' });
-    renameSync(tmp, file);
-  } catch (e) {
-    try { rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
-    throw e;
-  }
-}
 
 /** The text is a map of names, as the secret file must be. */
 function isMapText(text: string): boolean {
