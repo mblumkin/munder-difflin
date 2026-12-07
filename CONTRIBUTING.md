@@ -105,7 +105,8 @@ something visible will cost you more time than the screenshot would have.
    web TS projects).
 3. **Run affected tests** with `npm run test:changed`. It compares your working tree
    with the merge base of HEAD and fork/main. Use `npm run test:changed -- <base>`
-   to choose a base or add `--list` to preview the selection. Shared or unmapped
+   to choose a base. Use `npm run test:changed -- --list --why` to preview
+   the selected files and the reason for each. Shared or unmapped
    changes run the full suite. Releases still require `npm run test:focused`.
    If you changed behaviour, add a
    test for it — a bug fix with no test is a bug fix that comes back.
