@@ -24,7 +24,11 @@ test('changed tests follow nested and aliased imports, handle shared files and p
   write('src/shared/leaf.ts', 'initial');
   write('test/related.test.cjs', "const load = require('./load-ts.cjs'); load('src/main/entry.ts');");
   write('test/load-ts.cjs', "module.exports = () => require('node:assert/strict').equal(require('node:fs').readFileSync('src/shared/leaf.ts','utf8'), 'initial');");
-  write('test/unrelated.test.cjs', '');
+  write('test/unrelated.test.cjs', "const label = 'leaf';");
+  write('test/named-reader.test.cjs', "for (const name of ['leaf']) require('node:fs').readFileSync(require('node:path').join('src/shared', `${name}.ts`));");
+  write('test/reader.test.cjs', "require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/shared/leaf.ts'));");
+  write('src/main/typeUser.ts', "import type { Leaf } from '../shared/leaf'; export type User = Leaf;");
+  write('test/type-user.test.cjs', "require('./load-ts.cjs')('src/main/typeUser.ts');");
   write('package.json', '{}');
   write('tsconfig.json', '{}');
   git('add', '.');
@@ -35,23 +39,28 @@ test('changed tests follow nested and aliased imports, handle shared files and p
   assert.equal(broken.status, 1, broken.stderr);
   assert.match(broken.stdout, /related\.test\.cjs/);
   assert.match(broken.stdout, /planted break/);
+  const reasons = run('--list', '--why');
+  assert.equal(reasons.status, 0, reasons.stderr);
+  assert.match(reasons.stdout, /test\/reader\.test\.cjs\n  .*references.*leaf\.ts/);
+  assert.match(reasons.stdout, /test\/named-reader\.test\.cjs/);
+  assert.doesNotMatch(reasons.stdout, /type-user\.test\.cjs/);
   assert.doesNotMatch(broken.stdout, /unrelated\.test\.cjs/);
   write('test/new.test.cjs', '');
   const listed = run('--list', 'HEAD');
   assert.equal(listed.status, 0, listed.stderr);
-  assert.match(listed.stdout, /Selected 2 of 3/);
+  assert.match(listed.stdout, /Selected 4 of 6/);
   assert.match(listed.stdout, /test\/new.test.cjs/);
   for (const shared of ['package.json', 'tsconfig.json', 'test/load-ts.cjs']) {
     fs.appendFileSync(path.join(cwd, shared), '\n');
     const fallback = run('--list');
     assert.equal(fallback.status, 0, fallback.stderr);
     assert.ok(fallback.stdout.includes('full suite because of shared or removed file ' + shared));
-    assert.match(fallback.stdout, /Selected 3 of 3/);
+    assert.match(fallback.stdout, /Selected 6 of 6/);
     git('restore', shared);
   }
   write('src/new.ts', 'export default 1;');
   const unmapped = run('--list');
   assert.equal(unmapped.status, 0, unmapped.stderr);
   assert.match(unmapped.stdout, /full suite because of no mapped test for src\/new.ts/);
-  assert.match(unmapped.stdout, /Selected 3 of 3/);
+  assert.match(unmapped.stdout, /Selected 6 of 6/);
 });
