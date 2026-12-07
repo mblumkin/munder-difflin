@@ -400,8 +400,8 @@ export function wakeOptionsFor(provider: AgentProvider): { oneLine: boolean; sel
 /** The hook events that prove a slash command ran (it fires no UserPromptSubmit). */
 export function commandProofEvents(text: string): string[] {
   const verb = text.trim().split(/\s+/)[0]?.toLowerCase();
-  if (verb === '/clear') return ['SessionStart'];
-  if (verb === '/compact') return ['PreCompact', 'SessionStart'];
+  if (Object.values(CONTEXT_COMMANDS).some(commands => commands.clear === verb)) return ['SessionStart'];
+  if (COMPACT_VERBS.has(verb)) return ['PreCompact', 'SessionStart'];
   return [];
 }
 
@@ -553,6 +553,7 @@ export async function typeAndSubmit(io: SubmitIo, plan: SubmitPlan): Promise<Sub
   const tail = promptTail(text);
   const events = enc.slash ? commandProofEvents(text) : [];
   let presses = 0;
+  let firstReturnAt: number | undefined;
   let seen = plan.pressOnly === true;
   let lastPending: boolean | null = null;
   let goneReads = 0;
@@ -568,12 +569,12 @@ export async function typeAndSubmit(io: SubmitIo, plan: SubmitPlan): Promise<Sub
 
   const proof = async (): Promise<SubmitProof | null> => {
     if (io.promptSeen(started, tail)) return 'hook';
-    if (events.length && io.eventSeen(started, events)) return 'hook';
+    if (events.length && firstReturnAt !== undefined && io.eventSeen(firstReturnAt, events)) return 'hook';
     // Activity and an emptied box prove OUR press only once there was one: with
     // none, a person's Enter on our text shows as a matching prompt above. The
     // activity is a prompt taken, never a tool or a subagent working again: that
     // is a dialog our Enter answered (trigger-prompt-058).
-    if (plan.idle && presses > 0 && io.eventSeen(started, PROMPT_TAKEN_EVENTS)) return 'activity';
+    if (plan.idle && firstReturnAt !== undefined && io.eventSeen(firstReturnAt, PROMPT_TAKEN_EVENTS)) return 'activity';
     const lines = await io.screen();
     const p = lines ? (io.stillPending ?? submitStillPending)(lines, text) : null;
     lastPending = p;
@@ -585,7 +586,9 @@ export async function typeAndSubmit(io: SubmitIo, plan: SubmitPlan): Promise<Sub
   };
   const press = async (): Promise<void> => {
     if (!(await io.safeToPress())) { io.log?.('a person is typing or a menu is open, press skipped'); return; }
+    const pressingAt = io.now();
     await io.write(enc.key);
+    firstReturnAt ??= pressingAt;
     presses += 1;
   };
 
@@ -606,7 +609,7 @@ export async function typeAndSubmit(io: SubmitIo, plan: SubmitPlan): Promise<Sub
     // An idle agent moved after our press and took no prompt: the Enter went to something else on its screen (a
     // dialog, a menu). Nothing more is pressed, now or below, and with no proof by the final wait it is unconfirmed:
     // never settled, its mail typed again once the screen is clear (trigger-prompt-058).
-    if (!elsewhere && plan.idle && presses > 0 && io.activitySeen(started) && !io.eventSeen(started, PROMPT_TAKEN_EVENTS)) {
+    if (!elsewhere && plan.idle && firstReturnAt !== undefined && io.activitySeen(firstReturnAt) && !io.eventSeen(firstReturnAt, PROMPT_TAKEN_EVENTS)) {
       elsewhere = true;
       io.log?.('the agent moved after our press with no prompt taken: no more presses');
       if (finalAt === Infinity) finalAt = now + PTY_FINAL_WAIT_MS;
