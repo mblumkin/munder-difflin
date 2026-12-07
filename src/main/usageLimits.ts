@@ -79,7 +79,7 @@ export class UsageLimits {
   private readonly accountAsked = new Map<LimitEngine, number>();
   private readonly accountsInFlight = new Map<LimitEngine, Promise<void>>();
   /** Grok Build's log and settings as last read, so an unchanged file is not read again. */
-  private grokSeen = '';
+  private grokSeen = new Map<'log' | 'settings', string>();
   private grokUnrecognised = false;
 
   constructor(private readonly deps: UsageLimitsDeps) {}
@@ -180,18 +180,30 @@ export class UsageLimits {
     const home = env.GROK_HOME || join(env.HOME || env.USERPROFILE || this.deps.cwd(), '.grok');
     const logPath = join(home, 'logs', 'unified.jsonl');
     const settingsPath = join(home, 'settings_cache.json');
-    const mark = async (path: string) => { const s = await stat(path).catch(() => null); return s ? `${s.mtimeMs}:${s.size}` : '-'; };
-    const seen = `${await mark(logPath)}|${await mark(settingsPath)}`;
-    if (seen === this.grokSeen) return;
-    this.grokSeen = seen;
-    const tier = parseGrokSettingsTier(await readFile(settingsPath, 'utf8').catch(() => ''));
-    const row = parseGrokCreditsTail(await readTail(logPath, GROK_TAIL_BYTES).catch(() => ''));
+    const settings = await this.changedGrokFile('settings', settingsPath, () => readFile(settingsPath, 'utf8'));
+    const tier = settings === null ? null : parseGrokSettingsTier(settings);
+    if (tier) this.accounts.set('grok', { plan: tier, apiKey: false });
+    const log = await this.changedGrokFile('log', logPath, () => readTail(logPath, GROK_TAIL_BYTES));
+    if (log === null) return;
+    const row = parseGrokCreditsTail(log);
     this.grokUnrecognised = row === 'unrecognised';
     if (row && row !== 'unrecognised') {
       const kept = this.readings.get('grok');
       if (!kept || kept.asOf < row.ts) this.readings.set('grok', { windows: row.windows, plan: row.plan, asOf: row.ts, fromAgent: null, source: 'grok-log' });
     }
-    if (tier) this.accounts.set('grok', { plan: tier, apiKey: false });
+  }
+
+  private async changedGrokFile(kind: 'log' | 'settings', path: string, read: () => Promise<string>): Promise<string | null> {
+    try {
+      const info = await stat(path);
+      const signature = JSON.stringify([path, info.ino, info.size, info.mtimeMs]);
+      if (this.grokSeen.get(kind) === signature) return null;
+      const text = await read();
+      this.grokSeen.set(kind, signature);
+      return text;
+    } catch {
+      return null;
+    }
   }
 
   /** True when the engine answered with something usable. */
@@ -340,7 +352,7 @@ export function askClaudeAuthStatus(bin: string, env: Record<string, string>, cw
 
 /** `opencode auth list`: the providers and their kinds. No key is printed. */
 export function askOpencodeAuthList(bin: string, env: Record<string, string>, cwd: string): Promise<string | null> {
-  return runPrint(bin, ['auth', 'list'], env, cwd, false);
+  return runPrint(bin, ['auth', 'list'], env, cwd, true);
 }
 
 /** Run an engine for what it prints, or null. `mustSucceed` drops the output of a failed exit. */

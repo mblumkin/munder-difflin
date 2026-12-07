@@ -227,12 +227,14 @@ export function parseCodexAccount(raw: unknown): LimitAccount | null {
   return { plan: typeof plan === 'string' && plan ? plan : null, apiKey: a.type === 'apiKey' };
 }
 
-/** `opencode auth list`: a line per provider, ending in its kind ("OpenAI api"). An API key when every one is. Null with none listed. */
+/** `opencode auth list`: a line per provider, ending in its kind ("OpenAI api"). An API key when every one is. A successful empty list clears the key flag. */
 export function parseOpencodeAccount(text: string): LimitAccount | null {
   // The colours and the box it draws carry no meaning.
   const plain = text.replace(/\u001b\[[0-9;]*m/g, '');
   const kinds = plain.split(/\r?\n/).filter((l) => l.includes('\u25cf')).map((l) => l.trim().split(/\s+/).pop());
-  return kinds.length ? { plan: null, apiKey: kinds.every((k) => k === 'api') } : null;
+  if (kinds.length) return { plan: null, apiKey: kinds.every((k) => k === 'api') };
+  if (!plain.trim() || /\b0 credentials?\b/i.test(plain)) return { plan: null, apiKey: false };
+  return null;
 }
 
 const GROK_CREDITS_ROW = 'billing: fetched credits config';
