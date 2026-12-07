@@ -436,8 +436,8 @@ export function validateAgainstSchema(
     return { ok: false, error: `expected ${expected}` };
   }
 
-  if (Array.isArray(s.enum) && !s.enum.some((e) => e === value)) {
-    return { ok: false, error: `must be one of ${s.enum.map((e) => String(e)).join(', ')}` };
+  if (Array.isArray(s.enum) && !s.enum.some((e) => equalJson(e, value))) {
+    return { ok: false, error: `must be one of ${s.enum.map((e) => JSON.stringify(e)).join(', ')}` };
   }
 
   if (expected === 'object' || (!expected && isPlainObject(value))) {
@@ -470,6 +470,17 @@ function matchesType(value: unknown, type: string): boolean {
     case 'null': return value === null;
     default: return true; // unknown type keyword — don't fail the caller over it
   }
+}
+
+function equalJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((item, i) => equalJson(item, right[i]));
+  }
+  if (!isPlainObject(left) || !isPlainObject(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && equalJson(left[key], right[key]));
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
