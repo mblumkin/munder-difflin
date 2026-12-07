@@ -19,8 +19,9 @@
  * a sweep only asks Slack for what the socket did not already bring in.
  */
 import { request as httpsRequest } from 'node:https';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { DamagedFiles } from './damagedFile';
+import { writeAtomic } from './atomicTextFile';
 import { stripLeadingMention, withSlackContext, type SlackInboundMessage, type SlackTriggerResult } from './slack';
 
 // The pure cores. Required, not imported, for the reason slack.ts gives:
@@ -36,7 +37,7 @@ const trigger = require('./slack-trigger.cjs') as {
 const core = require('./slack-poll.cjs') as PollCore;
 
 export interface ActivatedThreads { add(threadTs: string): void; has(threadTs: string): boolean; readonly size: number }
-export interface SeenEvents { seen(key: string): boolean; readonly size: number }
+export interface SeenEvents { seen(key: string): boolean; forget(key: string): void; readonly size: number }
 
 interface ThreadState { lastReplyTs: string; activatedAt: number; lastActivityAt: number; lastCheckedAt: number }
 interface PollState { version: number; channel: string; cursor: string; threads: Record<string, ThreadState>; botUserId: string | null }
@@ -237,6 +238,11 @@ export class SlackPoller {
   private readonly timers: PollTimers;
   private readonly log: (line: string) => void;
   private state: PollState;
+  private readonly deliveryFailures = new Map<string, number>();
+  private stateLoaded = false;
+  private historyPages?: {
+    oldest: string; cursor?: string; latest?: string; rows: SlackMessage[]; cursors: Set<string>
+  };
   private backoff: Backoff = core.createBackoff();
   /** Shared with the socket way when it runs a sweep, so both agree on which
    *  threads the bot answers in and which messages are already delivered. */
@@ -280,11 +286,11 @@ export class SlackPoller {
     this.team = who.team;
     this.botName = who.botName;
     this.botUserId = who.botUserId ?? null;
-    this.loadState();
-    this.state.botUserId = this.botUserId;
-    this.saveState();
+    this.stateLoaded = false;
+    this.historyPages = undefined;
+    if (this.loadState()) this.saveState();
     this.running = true;
-    this.lastError = undefined;
+    if (this.stateLoaded) this.lastError = undefined;
     // The first check runs at once: the cursor is now on a first run, so this
     // costs one call and gives the status line a "last check" straight away.
     if (this.opts.intervalMs > 0) this.arm(0);
@@ -317,6 +323,7 @@ export class SlackPoller {
   noteDelivered(m: { channel: string; ts: string; thread_ts: string; mentioned: boolean }): void {
     if (!m.ts) return;
     this.seen.seen(`${m.channel}:${m.ts}`);
+    if (!this.stateLoaded && !this.loadState()) return;
     const isParent = !m.thread_ts || m.thread_ts === m.ts;
     if (isParent) core.advanceCursor(this.state, [{ ts: m.ts }]);
     const thread = m.thread_ts || m.ts;
@@ -340,9 +347,8 @@ export class SlackPoller {
       this.lastPollAt = nowMs;
       const channel = this.opts.channelId;
       // 1. New parents after the cursor.
-      const hist = await this.api('conversations.history', this.opts.botToken, {
-        channel, oldest: this.state.cursor, limit: core.HISTORY_LIMIT, inclusive: false
-      });
+      if (!this.stateLoaded && !this.loadState()) return { ok: false, delivered, error: this.lastError };
+      const hist = await this.readHistory(channel);
       if (!hist.ok) {
         if (hist.status === 429) { limited = true; this.onLimited(hist.retryAfterMs); return { ok: false, delivered, error: 'ratelimited' }; }
         return this.fail(hist.error ?? 'history failed', delivered);
@@ -351,7 +357,8 @@ export class SlackPoller {
       const parents = core.afterCursor(this.state, hj.messages ?? []);
       for (const raw of parents) {
         const ev = this.stamp(raw, channel);
-        if (this.deliver(ev, nowMs)) delivered += 1;
+        if (await this.deliver(ev, nowMs)) delivered += 1;
+        core.advanceCursor(this.state, [raw]);
         // A parent the bot answers in with replies newer than what we have:
         // count it as activity so the thread stays hot. The replies themselves
         // come from conversations.replies below.
@@ -361,7 +368,6 @@ export class SlackPoller {
           t.lastActivityAt = Math.max(t.lastActivityAt, nowMs);
         }
       }
-      core.advanceCursor(this.state, parents);
       // 2. Replies in the hot threads, least recently checked first, within budget.
       for (const thread of core.hotThreads(this.state, nowMs, this.backoff.budget)) {
         const t = this.state.threads[thread];
@@ -381,7 +387,7 @@ export class SlackPoller {
           .filter((m) => m.ts !== thread && core.compareTs(m.ts as string, t.lastReplyTs) > 0);
         for (const raw of replies) {
           const ev = this.stamp({ ...raw, thread_ts: raw.thread_ts ?? thread }, channel);
-          if (this.deliver(ev, nowMs)) delivered += 1;
+          if (await this.deliver(ev, nowMs)) delivered += 1;
           core.noteThreadActivity(this.state, thread, ev.ts, nowMs);
         }
         core.noteThreadChecked(this.state, thread, nowMs);
@@ -399,9 +405,45 @@ export class SlackPoller {
     }
   }
 
+  /** History arrives newest first. Keep the lower bound fixed until the
+   * oldest unread page is available, even if a rate limit interrupts paging. */
+  private async readHistory(channel: string): Promise<SlackApiResult> {
+    const scan = this.historyPages ??= { oldest: this.state.cursor, rows: [], cursors: new Set<string>() };
+    for (;;) {
+      const page = await this.api('conversations.history', this.opts.botToken, {
+        channel, oldest: scan.oldest, limit: core.HISTORY_LIMIT, inclusive: false,
+        ...(scan.cursor ? { cursor: scan.cursor } : {}), ...(scan.latest ? { latest: scan.latest } : {})
+      });
+      if (!page.ok) {
+        if (page.error === 'invalid_cursor') this.historyPages = undefined;
+        return page;
+      }
+      const body = page.json as { messages?: SlackMessage[]; has_more?: boolean; response_metadata?: { next_cursor?: string } } | undefined;
+      const rows = body?.messages ?? [];
+      const next = body?.response_metadata?.next_cursor;
+      if (next && !scan.cursors.has(next)) {
+        scan.cursors.add(next);
+        scan.cursor = next;
+      } else if (body?.has_more || next) {
+        // Time-based pagination is also supported when Slack omits a cursor.
+        const boundary = core.sortOldestFirst(rows)[0]?.ts;
+        if (!boundary || core.compareTs(boundary, scan.oldest) <= 0 || (scan.latest && core.compareTs(boundary, scan.latest) >= 0)) {
+          this.historyPages = undefined;
+          return { ok: false, error: 'Slack history page did not advance' };
+        }
+        scan.cursor = undefined;
+        scan.latest = boundary;
+      } else {
+        this.historyPages = undefined;
+        return { ok: true, json: { messages: scan.rows.concat(rows) } };
+      }
+      scan.rows.push(...rows);
+    }
+  }
+
   /** The same gate as the webhook: trigger rules, non empty, dedup, then the
    *  same message shape. Returns whether it was handed on. */
-  private deliver(ev: SlackMessage, nowMs: number): boolean {
+  private async deliver(ev: SlackMessage, nowMs: number): Promise<boolean> {
     const fired = trigger.shouldTrigger(ev, this.botUserId, this.opts.channelId, this.activated);
     const { trigger: fire, text: rawText, files } = fired;
     if (!fire) return false;
@@ -415,10 +457,24 @@ export class SlackPoller {
     // A direct message is for the bot with no mention, so its thread is one
     // the bot answers in: the replies under it are asked for like any other.
     const mentioned = core.mentionsBot(ev, this.botUserId) || fired.place === 'dm';
-    core.noteThreadActivity(this.state, thread_ts, ts, nowMs, { mentioned });
     const msg = withSlackContext({ text, channel, ts, thread_ts }, ev, fired);
     if (files.length > 0) msg._rawFiles = files;
-    try { void this.opts.onMessage(msg); } catch { /* delivery is best effort, like the webhook */ }
+    try {
+      await this.opts.onMessage(msg);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const attempts = (this.deliveryFailures.get(key) ?? 0) + 1;
+      if (attempts >= 3) {
+        this.deliveryFailures.delete(key);
+        this.log(`slack poll: skipping ${key} after ${attempts} failed handoffs (${detail})`);
+        return false;
+      }
+      this.deliveryFailures.set(key, attempts);
+      this.seen.forget(key);
+      throw new Error(`handoff failed for ${key}: ${detail}`);
+    }
+    this.deliveryFailures.delete(key);
+    core.noteThreadActivity(this.state, thread_ts, ts, nowMs, { mentioned });
     return true;
   }
 
@@ -455,17 +511,46 @@ export class SlackPoller {
     this.timer = this.timers.setTimeout(() => { this.timer = null; void this.sweepNow(); }, delayMs);
   }
 
-  private loadState(): void {
-    let raw: string | null = null;
-    try { if (existsSync(this.opts.stateFile)) raw = readFileSync(this.opts.stateFile, 'utf8'); } catch { raw = null; }
+  private loadState(): boolean {
+    let raw: Partial<PollState> | null = null;
+    let bytes: Buffer | undefined;
+    try {
+      bytes = readFileSync(this.opts.stateFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.lastError = 'could not load Slack poll state; will retry';
+        this.log(this.lastError);
+        return false;
+      }
+    }
+    if (bytes) {
+      try {
+        raw = JSON.parse(bytes.toString('utf8'));
+        if (!raw || typeof raw.channel !== 'string' || !raw.channel || typeof raw.cursor !== 'string' || !raw.cursor) {
+          throw new Error('invalid poll state');
+        }
+      } catch (error) {
+        const copy = DamagedFiles.saveDamagedCopy(this.opts.stateFile, bytes);
+        if (!copy) {
+          this.lastError = 'could not preserve damaged Slack poll state; will retry';
+          this.log(this.lastError);
+          return false;
+        }
+        this.log(`slack poll: saved damaged state as ${copy} (${error instanceof Error ? error.message : String(error)}); starting fresh`);
+        raw = null;
+      }
+    }
     this.state = core.loadState(raw, this.opts.channelId, this.now());
+    this.state.botUserId = this.botUserId;
     for (const [thread, t] of Object.entries(this.state.threads)) if (t.activatedAt > 0) this.activated.add(thread);
+    this.stateLoaded = true;
+    return true;
   }
 
   private saveState(): void {
+    if (!this.stateLoaded) return;
     try {
-      mkdirSync(dirname(this.opts.stateFile), { recursive: true });
-      writeFileSync(this.opts.stateFile, core.serializeState(this.state), { mode: 0o600 });
+      writeAtomic(this.opts.stateFile, core.serializeState(this.state));
     } catch (e) {
       this.log(`slack poll: could not save state (${e instanceof Error ? e.message : String(e)})`);
     }
