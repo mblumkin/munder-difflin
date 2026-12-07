@@ -103,7 +103,11 @@ something visible will cost you more time than the screenshot would have.
    closed unread, so do it first, not last.
 2. **Keep the type-checker green:** `npm run typecheck` (runs both the node and
    web TS projects).
-3. **Run the tests:** `npm run test:focused`. If you changed behaviour, add a
+3. **Run affected tests** with `npm run test:changed`. It compares your working tree
+   with the merge base of HEAD and fork/main. Use `npm run test:changed -- <base>`
+   to choose a base or add `--list` to preview the selection. Shared or unmapped
+   changes run the full suite. Releases still require `npm run test:focused`.
+   If you changed behaviour, add a
    test for it — a bug fix with no test is a bug fix that comes back.
 4. **Confirm a production build works:** `npm run build`.
 5. **Match the aesthetic.** Any new UI **must** derive from the design tokens in
