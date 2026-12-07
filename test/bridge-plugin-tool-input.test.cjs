@@ -7,6 +7,7 @@ const makeTempDir = require('./temp-dir.cjs');
  * the plugin's hooks with distinct commands, and asserts each PostToolUse carries its own input.
  */
 const assert = require('node:assert');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
@@ -26,13 +27,34 @@ const grab = (name) => {
 const dir = makeTempDir(path.join(os.tmpdir(), 'bridge-'));
 const sock = path.join(dir, 's.sock');
 const got = [];
+const deliveries = new EventEmitter();
 const server = net.createServer((c) => {
   let buf = '';
   c.on('data', (d) => { buf += d; });
-  c.on('end', () => { for (const l of buf.split('\n')) if (l.trim()) got.push(JSON.parse(l)); });
+  c.on('end', () => {
+    for (const line of buf.split('\n')) if (line.trim()) got.push(JSON.parse(line));
+    deliveries.emit('received');
+  });
 });
 
-const settle = () => new Promise((r) => setTimeout(r, 150));
+function waitForPosts(agent, count) {
+  return new Promise((resolve, reject) => {
+    const posts = () => got.filter(g => g.agent_id === agent && g.hook_event_name === 'PostToolUse');
+    function received() {
+      const found = posts();
+      if (found.length < count) return;
+      clearTimeout(timer);
+      deliveries.off('received', received);
+      resolve(found);
+    }
+    const timer = setTimeout(() => {
+      deliveries.off('received', received);
+      reject(new Error(`${agent} received ${posts().length} of ${count} expected PostToolUse events`));
+    }, 10_000);
+    deliveries.on('received', received);
+    received();
+  });
+}
 let failures = 0;
 const test = async (name, fn) => {
   try { await fn(); console.log(`  ok  ${name}`); } catch (e) { failures++; console.error(`FAIL  ${name}\n      ${e.message}`); }
@@ -43,36 +65,33 @@ const socketSkip = require('./seat-env.cjs').unixSocket();
 if (socketSkip) { console.log(`  SKIP  bridge plugin round-trips: ${socketSkip}`); process.exit(0); }
 server.listen(sock, async () => {
   process.env.HIVE_SOCK = sock;
-  process.env.AGENT_ID = 'probe';
+  process.env.AGENT_ID = 'opencode-probe';
 
   await test('opencode plugin: each PostToolUse carries its own args (distinct calls stay distinct)', async () => {
     const file = path.join(dir, 'oc.mjs');
     fs.writeFileSync(file, grab('OPENCODE_PLUGIN'));
     const mod = await import('file://' + file);
     const hooks = await mod.HiveBridge();
-    got.length = 0;
     for (const [id, cmd] of [['c1', 'ls'], ['c2', 'cat x'], ['c3', 'ls']]) {
       await hooks['tool.execute.before']({ tool: 'bash', callID: id }, { args: { command: cmd } });
       await hooks['tool.execute.after']({ tool: 'bash', callID: id }, { output: 'ok' });
     }
-    await settle();
-    const post = got.filter((g) => g.hook_event_name === 'PostToolUse');
+    const post = await waitForPosts('opencode-probe', 3);
     assert.equal(post.length, 3);
     assert.deepEqual(post.map((p) => p.tool_input && p.tool_input.command).sort(), ['cat x', 'ls', 'ls']);
   });
 
   await test('pi extension: PostToolUse carries the args seen on tool_call', async () => {
+    process.env.AGENT_ID = 'pi-probe';
     const file = path.join(dir, 'pi.cjs');
     fs.writeFileSync(file, grab('PI_EXTENSION'));
     const handlers = {};
     require(file)({ on: (n, f) => { handlers[n] = f; } });
-    got.length = 0;
     handlers.tool_call({ id: 'a', name: 'bash', args: { command: 'one' } });
     handlers.tool_result({ id: 'a', name: 'bash' });
     handlers.tool_call({ id: 'b', name: 'bash', args: { command: 'two' } });
     handlers.tool_result({ id: 'b', name: 'bash' });
-    await settle();
-    const post = got.filter((g) => g.hook_event_name === 'PostToolUse');
+    const post = await waitForPosts('pi-probe', 2);
     assert.deepEqual(post.map((p) => p.tool_input && p.tool_input.command), ['one', 'two']);
   });
 
