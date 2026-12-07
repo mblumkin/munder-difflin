@@ -225,7 +225,6 @@ function inBackground(toolInput: unknown): boolean {
 }
 
 interface Counts {
-  sessionId?: string;
   /** Background launches with a PreToolUse but no tool result yet. */
   pendingBackground: number;
   /** Largest number of confirmed children that could still be running. */
@@ -262,39 +261,51 @@ interface Counts {
  * only rise would hold every later clear for good.
  */
 export class BackgroundWork {
-  private counts = new Map<string, Counts>();
-  /** session id to the agent whose own payloads carried it. */
+  // Implicit session switches keep earlier work until its own stop arrives.
+  private counts = new Map<string, Map<string, Counts>>();
+  private current = new Map<string, string>();
+  // Keep ownership of retired ids so a delayed hook cannot readmit them.
   private owner = new Map<string, string>();
 
-  private of(agentId: string): Counts {
-    let c = this.counts.get(agentId);
-    if (!c) { c = { calls: 0, awaiting: 0, running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false }; this.counts.set(agentId, c); }
-    return c;
-  }
-
   note(h: HookFacts): void {
-    if (h.event === 'SubagentStop') {
-      // The session's owner first: Claude sends this with the sub agent's id.
-      const agentId = (h.sessionId ? this.owner.get(h.sessionId) : undefined) ?? (h.agentType ? undefined : h.agentId);
-      if (!agentId) return;
-      const c = this.of(agentId);
-      if (h.sessionId && c.sessionId && h.sessionId !== c.sessionId) return;
+    const stop = h.event === 'SubagentStop';
+    const agentId = stop && h.sessionId
+      ? this.owner.get(h.sessionId) ?? (h.agentType ? undefined : h.agentId)
+      : (h.agentType ? undefined : h.agentId);
+    if (!agentId) return;
+    let sessions = this.counts.get(agentId);
+    const reset = h.event === 'SessionStart' && h.source !== 'compact';
+    const session = h.sessionId || (!reset && this.current.get(agentId)) || '';
+    if (session && (this.owner.get(session) ?? agentId) !== agentId) return;
+    const retired = !!session && this.owner.get(session) === agentId && !sessions?.has(session);
+    if (retired && !(reset && h.source === 'resume')) return;
+    if (stop && !sessions?.has(session) && !sessions?.has('')) return;
+    if (!sessions) {
+      sessions = new Map();
+      this.counts.set(agentId, sessions);
+    }
+    if (reset) {
+      sessions.clear();
+      this.current.delete(agentId);
+    }
+    let c = sessions.get(session);
+    if (!c) {
+      // A stream may omit its session id until after the first launch.
+      c = sessions.get('') ?? { calls: 0, awaiting: 0, running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false };
+      sessions.delete('');
+      sessions.set(session, c);
+    }
+    if (session && (!stop || !this.current.has(agentId))) {
+      this.current.set(agentId, session);
+      this.owner.set(session, agentId);
+    }
+    if (stop) {
       if (c.awaiting > 0) c.awaiting -= 1;
       else {
         c.running = Math.max(0, c.running - 1);
         c.confirmedBackground = Math.min(c.confirmedBackground, c.running);
       }
       return;
-    }
-    // Everything else counts only from the agent's own payloads.
-    if (!h.agentId || h.agentType) return;
-    if (h.event === 'SessionStart' && h.source !== 'compact') this.forget(h.agentId);
-    const c = this.of(h.agentId);
-    if (h.sessionId) {
-      if (c.sessionId && c.sessionId !== h.sessionId && h.event !== 'SessionStart') return;
-      if (c.sessionId && c.sessionId !== h.sessionId) this.owner.delete(c.sessionId);
-      c.sessionId = h.sessionId;
-      this.owner.set(h.sessionId, h.agentId);
     }
     if (h.event === 'SubagentStart') {
       if (!c.startHook) {
@@ -344,12 +355,15 @@ export class BackgroundWork {
 
   /** Sub agents this agent has open now. */
   open(agentId: string | undefined): number {
-    const c = agentId ? this.counts.get(agentId) : undefined;
-    return c ? c.calls + c.running : 0;
+    const sessions = agentId ? this.counts.get(agentId) : undefined;
+    let total = 0;
+    if (sessions) for (const c of sessions.values()) total += c.calls + c.running;
+    return total;
   }
 
   forget(agentId: string): void {
     this.counts.delete(agentId);
+    this.current.delete(agentId);
     for (const [session, who] of this.owner) if (who === agentId) this.owner.delete(session);
   }
 }
