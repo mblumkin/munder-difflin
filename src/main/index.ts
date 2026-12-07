@@ -4,7 +4,8 @@ import './electronPaths';
 import { AgentDemand } from '../core/agentDemand';
 import { localDemandAllowed } from '../shared/localDemand';
 import { joinCommandLine, tokenizeCommand } from '../shared/commandLine';
-import { commandWithModel } from '../shared/liveModel';
+import { cachedWakeRecipe, rewriteSeatCards, saveSeatModel, seatModelArgs } from './seatModel';
+import { modelInCommand, commandWithModel } from '../shared/liveModel';
 import { officePaths } from '../core/paths';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, shell, Notification, type MessageBoxOptions } from 'electron';
 import { spawn } from 'node:child_process';
@@ -173,7 +174,7 @@ import {
   providerPreset,
   type AgentProvider
 } from '../shared/agentProvider';
-import { createEngineModels } from '../core/engineModels';
+import { catalogProvidersWith, modelsOf, createEngineModels } from '../core/engineModels';
 import { defaultHiveProjectFolder, inHiveProjects, makeHiveProjectFolder } from '../core/hiveProjects';
 import { buildLoginScript, buildManualSetupScript } from './cliInstall';
 import { installerTail, type CliMissingState } from '../shared/cliMissing';
@@ -1395,6 +1396,10 @@ const engineModels = createEngineModels({
     ? checkSignedIn(provider, ptyManager.commandPath(program) ?? program, ptyManager.childEnv(), homedir())
     : Promise.resolve('unknown'))
 });
+// Hold the durable choice across snapshots from windows that have yet to hear
+// about it and across model reports from the PTY that is still on its old model.
+const savedSeatModels = new Map<string, { provider: 'codex' | 'claude'; model: string; previous?: string }>();
+hookServer.modelSavedForNextStart = id => savedSeatModels.has(id);
 const integrationBroker = new IntegrationBroker({
   getRecord: integrations.getRecord,
   // 0.5.8: GET /integrations names the webhooks that bring messages in.
@@ -1406,6 +1411,35 @@ const integrationBroker = new IntegrationBroker({
   limits: async () => limitsAnswer(await usageLimits.read(), 'this computer', (id) => hive.registry().agents[id]?.name),
   // 0.5.8 (hire-defaults-058): md-models. The engines, which are installed and signed in here, and their models.
   models: () => engineModels.read(),
+  seatModel: async (pty, raw) => {
+    const godId = hive.registry().godId;
+    if (!godId || ptyToAgent.get(pty) !== godId) {
+      return { status: 403, body: { error: 'Only the registered orchestrator can set a seat model.' } };
+    }
+    const body = raw as { seat?: unknown; model?: unknown } | null;
+    if (typeof body?.seat !== 'string' || typeof body.model !== 'string') {
+      return { status: 400, body: { error: 'Expected seat and model ids.' } };
+    }
+    const { seat: id, model } = body;
+    const providers = catalogProvidersWith((await loadModelCatalog(MODEL_CATALOG_CACHE())).catalog);
+    const reg = hive.registry();
+    const seat = Object.hasOwn(reg.agents, id) ? reg.agents[id] : undefined;
+    const snapshot = roster.read();
+    const card = [...(snapshot?.agents ?? []), ...(snapshot?.restorable ?? []), ...(snapshot?.archived ?? [])]
+      .find(row => (row as { id?: string } | null)?.id === id) as { provider?: AgentProvider; command?: string; model?: string } | undefined;
+    const provider = inferAgentProvider(card?.command, card?.provider ?? seat?.provider);
+    const result = saveSeatModel({ godId: reg.godId, caller: ptyToAgent.get(pty), seat, snapshot,
+      models: modelsOf(provider, providers, app.getVersion()).flatMap(m => m.id ? [m.id] : []),
+      runs: [...agentRuns.values()].filter(run => run.opts.hive?.id === id),
+      liveModel: ptyForAgent(id) ? hookServer.reportedModel(id) : undefined,
+      write: snap => roster.write(snap) }, id, model);
+    if (result.status === 200 && (provider === 'codex' || provider === 'claude')) {
+      const previous = savedSeatModels.get(id)?.previous ?? card?.model ?? modelInCommand(card?.command, provider);
+      savedSeatModels.set(id, { provider, model, previous });
+      for (const window of allLiveWebContents()) window.send('hive:seatModelSaved', { id, provider, model });
+    }
+    return result;
+  },
   // 0.5.6: one line per call to an integration, for the Integrations Activity tab.
   log: (event) => { try { hive.appendLog({ ...event, agentId: ptyToAgent.get(event.agentId) ?? event.agentId }); } catch { /* hive not bootstrapped yet */ } }
 });
@@ -4663,7 +4697,22 @@ async function claudeHookTransport(command: string, cwd: string): Promise<HookTr
  *  so every index.ts object it reads exists by then. */
 let boundSpawnAgent: ((opts: AgentSpawnOptions, owner: Electron.WebContents | null) => Promise<SpawnResult>) | null = null;
 function spawnAgentCore(opts: AgentSpawnOptions, owner: Electron.WebContents | null): Promise<SpawnResult> {
-  return startAgent(opts, owner);
+  const id = opts.hive?.id;
+  const saved = id ? savedSeatModels.get(id) : undefined;
+  if (saved && inferAgentProvider(opts.command, opts.provider ?? opts.hive?.provider) === saved.provider) {
+    const requested = modelInCommand(joinCommandLine([opts.command, ...(opts.args ?? [])]), saved.provider);
+    // Respect a new explicit Floor choice, but repair a stale or default recipe.
+    if (!requested || requested === saved.previous) opts = { ...opts, args: seatModelArgs(opts.args ?? [], saved.model, saved.provider) };
+  }
+  const before = agentRuns.get(opts.id);
+  return startAgent(opts, owner).then(result => {
+    const after = agentRuns.get(opts.id);
+    if (id && result.ok && after && after !== before) {
+      hookServer.forgetModel(id);
+      if (savedSeatModels.get(id) === saved) savedSeatModels.delete(id);
+    }
+    return result;
+  });
 }
 /** One lifecycle per office. A terminal view only reads its existing xterm buffer. */
 function keepDemandScreen(ptyId: string): void {
@@ -4704,7 +4753,7 @@ const agentDemand = new AgentDemand({
     const command = commandWithModel(card?.command ?? (a.isGod ? readConfig().godCommand : undefined) ?? fallback.command, card?.model ?? (a.isGod ? readConfig().godModel : undefined), provider);
     const [bin, ...args] = tokenizeCommand(command ?? '');
     if (!saved && !bin) throw new Error(`${id}: no saved start command`);
-    const opts: AgentSpawnOptions = saved ? { ...saved, resume: true, isolate: false } : {
+    const opts: AgentSpawnOptions = saved ? cachedWakeRecipe(saved) : {
       id: card?.ptyId ?? `pty-${id}`, cwd: card?.worktreePath && existsSync(card.worktreePath) ? card.worktreePath : card?.cwd ?? a.cwd,
       command: bin, args, provider, hive: a, cols: 120, rows: 32, resume: true, isolate: false
     };
@@ -5664,6 +5713,7 @@ ipcMain.handle('roster:write', (_evt, snap: unknown) => {
   try { out = reconcileRosterWithRegistry(s, rosterRegistryView()); }
   catch (e) { console.error('[roster] reconcile on write failed:', e); }
   for (const id of out.toArchive) hive.setArchived(id, true);
+  for (const [id, choice] of savedSeatModels) out.snap = rewriteSeatCards(out.snap, id, choice.provider, choice.model);
   return roster.write(out.snap);
 });
 // ─── IPC: hive, control, memory, files and git (this computer) ──────────────
