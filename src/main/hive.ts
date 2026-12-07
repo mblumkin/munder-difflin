@@ -5852,14 +5852,20 @@ process.stdin.on('end', () => {
   let payload = {};
   try { payload = JSON.parse(data || '{}'); } catch (_) {}
   if (!payload.agent_id) payload.agent_id = process.env.AGENT_ID || null;
-  // What a tool gave back is never read by the app, and an image or a PDF read made the frame 310 to 327 KB,
-  // over the listener's 256 KB, so the whole event was refused. It goes nowhere now. A payload still too large (a
-  // very long prompt, a tool asked to write a large file) keeps the prompt's end, which proves it was taken, and
-  // drops what the tool was asked: the event itself always arrives.
+  // Keep just the child id from a background Agent result. Large tool inputs
+  // and results can otherwise exceed the listener's 256 KB frame limit.
   if (payload && typeof payload === 'object') {
-    delete payload.tool_response;
+    // Background Agent results name the child that SubagentStop reports.
+    const agentTool = payload.tool_name === 'Agent' || payload.tool_name === 'Task';
+    const child = payload.tool_response?.agentId;
+    if (payload.hook_event_name === 'PostToolUse' && agentTool && typeof child === 'string' && child.length <= 256) {
+      payload.tool_response = { agentId: child };
+    } else {
+      delete payload.tool_response;
+    }
     if (Buffer.byteLength(JSON.stringify(payload)) > HOOK_FRAME_ROOM) {
-      delete payload.tool_input;
+      if (agentTool && payload.tool_input?.run_in_background === true) payload.tool_input = { run_in_background: true };
+      else delete payload.tool_input;
       if (typeof payload.prompt === 'string') payload.prompt = payload.prompt.slice(-4096);
       if (typeof payload.last_assistant_message === 'string') payload.last_assistant_message = payload.last_assistant_message.slice(-4096);
     }

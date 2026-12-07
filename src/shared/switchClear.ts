@@ -210,6 +210,8 @@ export interface HookFacts {
   event: string;
   tool?: string;
   toolInput?: unknown;
+  /** Claude background Agent result, when the engine reports the child id. */
+  launchedChildId?: string;
   sessionId?: string;
   /** Set on a payload sent from inside a sub agent. */
   agentType?: string;
@@ -245,6 +247,7 @@ interface Counts {
   // Older hooks have no launch id. Their activity can only be matched by session.
   anonymous: ChildActivity;
   children: Map<string, ChildActivity>;
+  stoppedBeforeResult: Set<string>;
   /** Background launches with a PreToolUse but no tool result yet. */
   pendingBackground: number;
   /** Largest number of confirmed children that could still be running. */
@@ -324,7 +327,7 @@ export class BackgroundWork {
     if (!c) {
       // A stream may omit its session id until after the first launch.
       c = sessions.get('') ?? {
-        anonymous: { pendingTools: 0, expiresAt: 0 }, children: new Map(), calls: 0, awaiting: 0,
+        anonymous: { pendingTools: 0, expiresAt: 0 }, children: new Map(), stoppedBeforeResult: new Set(), calls: 0, awaiting: 0,
         running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false
       };
       sessions.delete('');
@@ -335,7 +338,10 @@ export class BackgroundWork {
       this.owner.set(session, agentId);
     }
     if (stop) {
-      if (h.agentId && c.children.delete(h.agentId)) return;
+      if (h.agentId && h.agentId !== agentId) {
+        if (c.children.delete(h.agentId)) return;
+        if (c.pendingBackground) c.stoppedBeforeResult.add(h.agentId);
+      }
       if (c.awaiting > 0) c.awaiting -= 1;
       else {
         c.running = Math.max(0, c.running - 1);
@@ -369,6 +375,7 @@ export class BackgroundWork {
       // result was lost, retaining confirmed children and native starts.
       if (!c.startHook) c.running = c.confirmedBackground;
       c.pendingBackground = 0;
+      c.stoppedBeforeResult.clear();
       return;
     }
     if (c.startHook || !h.tool || !SUBAGENT_TOOLS.includes(h.tool)) return;
@@ -388,6 +395,17 @@ export class BackgroundWork {
     }
     if (h.event === 'PostToolUse' || h.event === 'PostToolUseFailure') {
       if (background) {
+        if (h.event === 'PostToolUse' && h.launchedChildId) {
+          const stopped = c.stoppedBeforeResult.delete(h.launchedChildId);
+          if (!stopped) {
+            c.children.set(h.launchedChildId, { pendingTools: 0, expiresAt: this.now() + CHILD_IDLE_MS });
+            if (c.pendingBackground) c.running = Math.max(c.confirmedBackground, c.running - 1);
+          }
+          c.pendingBackground = Math.max(0, c.pendingBackground - 1);
+          c.running = Math.min(c.running, c.confirmedBackground + c.pendingBackground);
+          if (!c.pendingBackground) c.stoppedBeforeResult.clear();
+          return;
+        }
         if (c.pendingBackground > 0) {
           c.pendingBackground -= 1;
           if (h.event === 'PostToolUseFailure') c.running = Math.max(0, c.running - 1);

@@ -124,7 +124,7 @@ function hookCommandsUnder(home) {
 
 const usesLauncher = (cmd, launcher) => cmd.startsWith(launcher) || cmd.startsWith(`"${launcher}"`);
 
-async function run(cmd, env) {
+async function run(cmd, env, payload = { hook_event_name: 'Stop', session_id: 's1' }) {
   return new Promise((resolve) => {
     const child = spawn('/bin/sh', ['-c', cmd], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
@@ -141,7 +141,7 @@ async function run(cmd, env) {
     child.stdin.on('error', (e) => {
       if (e.code !== 'EPIPE') stderr += `stdin: ${e.message}\n`;
     });
-    child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
+    child.stdin.end(JSON.stringify(payload));
     child.on('close', (code) => resolve({ code, stderr }));
   });
 }
@@ -501,9 +501,18 @@ test('a hook fires with NO node on PATH, and its payload reaches HIVE_SOCK', { s
   const after = await run(settings.hooks.Stop[0].hooks[0].command, env);
   assert.equal(after.code, 0, `hook failed under a stripped PATH: ${after.stderr}`);
 
+  const result = await run(settings.hooks.PostToolUse[0].hooks[0].command, env, {
+    hook_event_name: 'PostToolUse', tool_name: 'Agent',
+    tool_input: { run_in_background: true, prompt: 'x'.repeat(220 * 1024) },
+    tool_response: { agentId: 'child-A', prompt: 'omitted' }
+  });
+  assert.equal(result.code, 0);
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.ok(received.length > 0, 'nothing arrived at HIVE_SOCK');
   assert.match(received[0], /"hook_event_name"\s*:\s*"Stop"/);
+  const post = received.map(raw => JSON.parse(raw)).find(p => p.hook_event_name === 'PostToolUse');
+  assert.deepEqual(post.tool_response, { agentId: 'child-A' });
+  assert.deepEqual(post.tool_input, { run_in_background: true });
 });
 
 test('generated Claude settings forward failed tool calls through the same hook as successes', async t => {

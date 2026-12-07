@@ -198,3 +198,47 @@ test('an interrupted native child expires, while tool and other activity extend 
   now += 121 * minute;
   assert.equal(s.clearGate('worker'), 'go');
 });
+
+test('an unmatched Claude child stop cannot release a confirmed sibling after a lost tool result', () => {
+  const { s, hook, task, gate } = fixture();
+  hook('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  task('PreToolUse');
+  hook('PostToolUse', 'current', { tool: 'Agent', toolInput: { run_in_background: true }, launchedChildId: 'A' });
+  task('PreToolUse');
+  hook('Stop');
+  hook('SubagentStop', 'current', { agentId: 'B', agentType: 'Explore' });
+  assert.equal(gate(), 'hold');
+  hook('SubagentStop', 'current', { agentId: 'A', agentType: 'Explore' });
+  assert.equal(gate(), 'go');
+});
+
+test('a named child can finish before the launch result identifies it', () => {
+  const { s, hook, task, gate } = fixture();
+  hook('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  task('PreToolUse');
+  hook('PostToolUse', 'current', { tool: 'Agent', toolInput: { run_in_background: true }, launchedChildId: 'B' });
+  task('PreToolUse');
+  hook('SubagentStop', 'current', { agentId: 'A', agentType: 'Explore' });
+  hook('PostToolUse', 'current', { tool: 'Agent', toolInput: { run_in_background: true }, launchedChildId: 'A' });
+  hook('SubagentStop', 'current', { agentId: 'A', agentType: 'Explore' });
+  assert.equal(gate(), 'hold');
+  hook('SubagentStop', 'current', { agentId: 'B', agentType: 'Explore' });
+  assert.equal(gate(), 'go');
+});
+
+test('a mismatched Claude stop keeps its sibling safe but the silent child eventually expires', () => {
+  let now = 0;
+  const s = new SwitchClear(() => now);
+  const hook = (event, extra = {}) => s.noteHook({ event, agentId: 'worker', sessionId: 'root', ...extra });
+  hook('SessionStart');
+  s.noteTyped('worker', 'handoff', 'submitted');
+  const launch = { tool: 'Agent', toolInput: { run_in_background: true } };
+  hook('PreToolUse', launch);
+  hook('PostToolUse', { ...launch, launchedChildId: 'X' });
+  hook('SubagentStop', { agentId: 'wrong-id', agentType: 'explorer' });
+  assert.equal(s.clearGate('worker'), 'hold');
+  now += 31 * 60_000;
+  assert.equal(s.clearGate('worker'), 'go');
+});
