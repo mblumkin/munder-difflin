@@ -553,6 +553,11 @@ export async function createFileIn(root: string, rel: string): Promise<FsOpResul
  *  `rename` on POSIX silently replaces the destination, which would delete a
  *  file the person never named. */
 export async function renameIn(root: string, fromRel: string, toRel: string): Promise<FsOpResult> {
+  const fromName = basename(fromRel || '');
+  const toName = basename(toRel || '');
+  if ([fromName, toName].some(name => !name || name === '.' || name === '..')) {
+    return { ok: false, error: 'path escapes root' };
+  }
   const bad = badName(fromRel) ?? badName(toRel);
   if (bad) return { ok: false, error: bad };
   // A move operates on directory entries, including dangling symlinks.
@@ -560,8 +565,8 @@ export async function renameIn(root: string, fromRel: string, toRel: string): Pr
   const fromParent = await safeResolve(root, dirname(fromRel));
   const toParent = await safeResolve(root, dirname(toRel));
   if (!fromParent || !toParent) return { ok: false, error: 'path escapes root' };
-  const from = join(fromParent, basename(fromRel));
-  const to = join(toParent, basename(toRel));
+  const from = join(fromParent, fromName);
+  const to = join(toParent, toName);
   if (from === to) return { ok: true, path: to, rel: toRel };
   try {
     await stat(to);
