@@ -1,3 +1,4 @@
+import { readTaskArchive } from './taskArchiveFile';
 /**
  * The Hive — the on-disk multi-agent coordination layer.
  *
@@ -870,8 +871,10 @@ export class HiveManager {
   private archivedTasks(): unknown[] {
     const root = this.root();
     if (!root) return [];
-    const a = this.readJson<{ tasks?: unknown }>(join(root, 'tasks-archive.json'), { tasks: [] });
-    return Array.isArray(a?.tasks) ? a.tasks : [];
+    try {
+      const a = readTaskArchive(join(root, 'tasks-archive.json'));
+      return Array.isArray(a?.tasks) ? a.tasks : [];
+    } catch { return []; }
   }
   /** Write the live ledger with its ticket meta, keeping any other top level
    *  field an agent put in the file. Every card that needs a key gets one here,
@@ -3458,7 +3461,8 @@ export class HiveManager {
    *  card, newest first. Read by `hive:tasksArchive` for the Archived chip. */
   tasksArchive(): unknown {
     const root = this.root();
-    return root ? this.readJson(join(root, 'tasks-archive.json'), { tasks: [] }) : { tasks: [] };
+    if (!root) return { tasks: [] };
+    try { return structuredClone(readTaskArchive(join(root, 'tasks-archive.json'))); } catch { return { tasks: [] }; }
   }
 
   /** The sweep's one write to the two ledgers. `live` is the raw list the
@@ -3474,9 +3478,9 @@ export class HiveManager {
     if (!root) return { archived: 0, stamped: 0 };
     this.ensureHive();
     const archivePath = join(root, 'tasks-archive.json');
-    const current = this.readJson<{ tasks?: unknown }>(archivePath, { tasks: [] });
+    const current = existsSync(archivePath) ? readTaskArchive(archivePath) : { tasks: [] };
     const archive = Array.isArray(current?.tasks) ? current.tasks : [];
-    const next = apply(archive);
+    const next = apply(structuredClone(archive));
     if (!next.archived && !next.stamped) return { archived: 0, stamped: 0 };
     // Read the live ledger before touching the archive: an unreadable one
     // throws here, and nothing has been written yet.

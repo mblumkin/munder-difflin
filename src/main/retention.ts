@@ -1,3 +1,4 @@
+import { readTaskArchive } from './taskArchiveFile';
 /**
  * The retention sweep: the one place that actually deletes, and the only place
  * in the app that does.
@@ -31,7 +32,7 @@
  */
 import {
   appendFileSync, closeSync, createReadStream, createWriteStream, existsSync, lstatSync,
-  openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync,
+  openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync,
   utimesSync, writeFileSync
 } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
@@ -465,7 +466,7 @@ export function capTasksArchive(
   if (!st) return { ...NOTHING, refused: 'not a plain file' };
 
   let doc: { tasks?: unknown };
-  try { doc = JSON.parse(readFileSync(path, 'utf8')); } catch { return { ...NOTHING, refused: 'the archive could not be parsed' }; }
+  try { doc = readTaskArchive(path); } catch { return { ...NOTHING, refused: 'the archive could not be parsed' }; }
   const tasks = Array.isArray(doc?.tasks) ? doc.tasks : null;
   if (!tasks || tasks.length <= policy.max) return NOTHING;
 
