@@ -227,8 +227,11 @@ export const SUBAGENT_TOOLS: readonly string[] = ['Task', 'Agent'];
  *  target on an oversize frame from this same list. */
 export const CHILD_INPUT_TOOLS: readonly string[] = ['send_input', 'followup_task'];
 /** Codex's spawn tool. Its task_name is the name a v2 followup_task can target. */
-export const CHILD_SPAWN_TOOL = 'spawn_agent';
-const toolIs = (tool: string | undefined, name: string) => !!tool && tool.endsWith(name);
+export const CHILD_SPAWN_TOOLS: readonly string[] = ['spawn_agent'];
+// Also embedded in the generated hook shim. Keep the matcher self-contained.
+export function isNativeChildTool(tool: unknown, suffixes: readonly string[]): boolean {
+  return typeof tool === 'string' && !tool.startsWith('mcp__') && suffixes.some(suffix => tool.endsWith(suffix));
+}
 
 function inBackground(toolInput: unknown): boolean {
   return !!toolInput && typeof toolInput === 'object' && (toolInput as { run_in_background?: unknown }).run_in_background === true;
@@ -393,8 +396,8 @@ export class BackgroundWork {
       }
       if (childStart && h.agentId) {
         c.nativeChildIds.add(h.agentId);
-        // A start names no task, so spawns are paired with starts in order.
-        // A spawn whose child sends no start hook leaves its name to the next one.
+        // HookFacts supplies a thread id and agent type, but no task name on start.
+        // Concurrent starts therefore pair in arrival order within the parent turn.
         const name = c.pendingSpawns.shift();
         if (name) c.taskNames.set(name, h.agentId);
         c.children.set(h.agentId, { pendingTools: 0, expiresAt: this.now() + CHILD_IDLE_MS });
@@ -406,7 +409,7 @@ export class BackgroundWork {
     }
     // Codex sends one native start per child, but a parent can give an idle
     // child another turn. Keep a reservation until the send succeeds or ends.
-    if (toolIs(h.tool, CHILD_SPAWN_TOOL)) {
+    if (isNativeChildTool(h.tool, CHILD_SPAWN_TOOLS)) {
       const name = (h.toolInput as { task_name?: unknown } | undefined)?.task_name;
       if (typeof name === 'string' && name) {
         if (h.event === 'PreToolUse' && c.pendingSpawns.length < 64) c.pendingSpawns.push(name);
@@ -416,7 +419,7 @@ export class BackgroundWork {
         }
       }
     }
-    if (CHILD_INPUT_TOOLS.some(t => toolIs(h.tool, t))) {
+    if (isNativeChildTool(h.tool, CHILD_INPUT_TOOLS)) {
       const raw = (h.toolInput as { target?: unknown } | undefined)?.target;
       // A v2 target is a thread id or a task name, absolute (/root/name) or relative.
       const target = typeof raw !== 'string' ? undefined
@@ -453,6 +456,7 @@ export class BackgroundWork {
     }
     if (h.event === 'Stop') {
       c.stoppedInputs.clear();
+      c.pendingSpawns.length = 0;
       for (const [id, child] of c.children) {
         if (child.provisional) c.children.delete(id);
         else child.pendingInputs = 0;

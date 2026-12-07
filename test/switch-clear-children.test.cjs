@@ -347,3 +347,42 @@ test('a known child that calls a tool after its stop is held again until its nex
   hook('PreToolUse', 'current', child('thread-unknown'));
   assert.equal(gate(), 'go');
 });
+
+for (const stale of ['stopped spawn', 'unrelated MCP tool']) {
+  test(stale + ' cannot assign its name to the next native child', () => {
+    const { hook, spawn, follow, gate, child } = v2Fixture();
+    if (stale === 'stopped spawn') {
+      spawn('PreToolUse', 'old');
+      hook('Stop');
+    } else {
+      hook('PreToolUse', 'current', { tool: 'mcp__custom__spawn_agent', toolInput: { task_name: 'old' } });
+    }
+    hook('PreToolUse', 'current', { tool: 'multi_agent_v2spawn_agent', toolInput: { task_name: 'fresh' } });
+    hook('SubagentStart', 'current', child('thread'));
+    hook('SubagentStop', 'current', child('thread'));
+    follow('PreToolUse', 'old');
+    assert.equal(gate(), 'go');
+    follow('PreToolUse', 'fresh');
+    assert.equal(gate(), 'hold');
+  });
+}
+
+test('collaborationfollowup_task holds the child named by collaborationspawn_agent', () => {
+  const { hook, gate, child } = v2Fixture();
+  hook('PreToolUse', 'current', { tool: 'collaborationspawn_agent', toolInput: { task_name: 'review' } });
+  hook('SubagentStart', 'current', child('thread-X'));
+  hook('SubagentStop', 'current', child('thread-X'));
+  assert.equal(gate(), 'go');
+  hook('PreToolUse', 'current', { tool: 'collaborationfollowup_task', toolInput: { target: 'review' } });
+  assert.equal(gate(), 'hold');
+});
+
+for (const tool of ['mcp__custom__send_input', 'mcp__custom__followup_task']) {
+  test(tool + ' cannot reopen a stopped child', () => {
+    const { hook, gate, child } = v2Fixture();
+    hook('SubagentStart', 'current', child('thread-X'));
+    hook('SubagentStop', 'current', child('thread-X'));
+    hook('PreToolUse', 'current', { tool, toolInput: { target: 'thread-X' } });
+    assert.equal(gate(), 'go');
+  });
+}
