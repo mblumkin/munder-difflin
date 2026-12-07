@@ -226,6 +226,16 @@ interface FileUsageEntry extends UsageStat {
   perSession: Map<string, AgentUsage>;
 }
 
+const MAX_READ_FAILURES = 3;
+const failedReads = new Map<string, { stat: UsageStat; attempts: number }>();
+
+function recordReadFailure(key: string, full: string, stat: UsageStat): boolean {
+  const attempts = (failedReads.get(key)?.attempts ?? 0) + 1;
+  failedReads.set(key, { stat, attempts });
+  if (attempts === MAX_READ_FAILURES) console.warn(`Skipping unreadable transcript ${full} after ${attempts} attempts`);
+  return attempts >= MAX_READ_FAILURES;
+}
+
 const usageCache = new Map<string, FileUsageEntry>();
 /** Soft bound; when crossed after a walk, the least recently used entries of
  *  OTHER project dirs are dropped (entries rebuild on demand). The dir just
@@ -238,6 +248,12 @@ export const USAGE_CACHE_MAX = 2048;
 /** Drop least recently used entries outside `keepDir` until the cache is back
  *  to half the bound, or only `keepDir`'s entries are left. */
 function pruneUsageCache(keepDir: string): void {
+  if (failedReads.size > USAGE_CACHE_MAX) {
+    for (const key of failedReads.keys()) {
+      if (!key.startsWith(keepDir + '|')) failedReads.delete(key);
+      if (failedReads.size <= USAGE_CACHE_MAX) break;
+    }
+  }
   if (usageCache.size <= USAGE_CACHE_MAX) return;
   const prefix = `${keepDir}|`;
   let drop = usageCache.size - USAGE_CACHE_MAX / 2;
@@ -380,11 +396,12 @@ function startChunkedRead(key: string, full: string, entry: FileUsageEntry, base
         carry = Buffer.from(buf.subarray(cut));
       }
     } finally { await fh.close(); }
+    failedReads.delete(key);
     entry.checkedAt = statAt;
     usageCache.delete(key);
     usageCache.set(key, entry);
   })()
-    .catch(() => { /* unreadable right now: keep what we had; the next call retries */ })
+    .catch(() => { if (!base) recordReadFailure(key, full, entry); })
     .finally(() => { pendingReads.delete(key); });
   pendingReads.set(key, { promise, base });
 }
@@ -409,7 +426,14 @@ function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDI
   const full = path.join(dir, file);
   const statAt = Date.now();
   let st: UsageStat;
-  try { st = statSync(full); } catch { usageCache.delete(key); return null; }
+  try { st = statSync(full); } catch { usageCache.delete(key); failedReads.delete(key); return null; }
+  const failed = failedReads.get(key);
+  if (failed) {
+    const prev = failed.stat;
+    if (prev.dev !== st.dev || prev.ino !== st.ino || prev.size !== st.size || prev.mtimeMs !== st.mtimeMs) {
+      failedReads.delete(key);
+    } else if (failed.attempts >= MAX_READ_FAILURES) return null;
+  }
   const cached = usageCache.get(key);
   const sameFile = cached && cached.dev === st.dev && cached.ino === st.ino;
   if (sameFile && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
@@ -450,8 +474,10 @@ function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDI
       }
     } finally { closeSync(fd); }
   } catch {
-    return cached ?? PENDING;
+    if (base) return base;
+    return recordReadFailure(key, full, st) ? null : PENDING;
   }
+  failedReads.delete(key);
   entry.checkedAt = statAt;
   usageCache.delete(key);
   usageCache.set(key, entry);

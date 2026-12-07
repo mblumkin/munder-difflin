@@ -102,3 +102,30 @@ test('a failed first read reports unavailable and the next call retries', t => {
   fault.mock.restore();
   assert.equal(readAgentUsage('/first').inputTokens, 10);
 });
+
+for (const large of [false, true]) {
+  test('persistent unreadable sibling is skipped until its stat changes: ' + (large ? 'async' : 'sync'), async t => {
+    const cwd = '/persistent-' + large;
+    write(cwd, 'good', record(15));
+    const file = write(cwd, 'bad', record(20) + (large ? ' '.repeat(2 ** 20) + '\n' : ''));
+    const api = large ? fs.promises : fs;
+    const method = large ? 'open' : 'openSync';
+    const original = api[method];
+    let attempts = 0;
+    const fault = t.mock.method(api, method, (...args) => {
+      if (args[0] === file) { attempts++; throw new Error('EACCES'); }
+      return original.apply(api, args);
+    });
+    const warn = t.mock.method(console, 'warn', () => {});
+    for (let i = 0; i < 3; i++) {
+      readAgentUsage(cwd);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    for (let i = 0; i < 3; i++) assert.equal(readAgentUsage(cwd)?.inputTokens, 15);
+    assert.equal(attempts, 3);
+    assert.equal(warn.mock.calls.filter(c => c.arguments.join(' ').includes(file)).length, 1);
+    fault.mock.restore();
+    fs.writeFileSync(file, record(31));
+    assert.equal(readAgentUsage(cwd)?.inputTokens, 46);
+  });
+}
