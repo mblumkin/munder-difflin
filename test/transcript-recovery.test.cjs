@@ -160,7 +160,7 @@ for (const large of [false, true]) {
     const original = api[method];
     let attempts = 0;
     const fault = t.mock.method(api, method, (...args) => {
-      if (args[0] === file) { attempts++; throw new Error('EACCES'); }
+      if (args[0] === file) { attempts++; throw Object.assign(new Error('permission denied'), {code: 'EACCES'}); }
       return original.apply(api, args);
     });
     const warn = t.mock.method(console, 'warn', () => {});
@@ -176,3 +176,31 @@ for (const large of [false, true]) {
     assert.equal(readAgentUsage(cwd)?.inputTokens, 46);
   });
 }
+
+test('chmod allows a previously skipped transcript to be read again', async t => {
+  const cwd = '/permission-retry';
+  const file = write(cwd, 's', record(31));
+  const fault = t.mock.method(fs, 'openSync', () => {
+    throw Object.assign(new Error('permission denied'), {code: 'EPERM'});
+  });
+  for (let i = 0; i < 3; i++) readAgentUsage(cwd);
+  fault.mock.restore();
+  const before = fs.statSync(file);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  fs.chmodSync(file, before.mode ^ 0o100);
+  const after = fs.statSync(file);
+  assert.equal(before.mtimeMs, after.mtimeMs);
+  assert.notEqual(before.ctimeMs, after.ctimeMs);
+  assert.equal(readAgentUsage(cwd)?.inputTokens, 31);
+});
+
+test('transient open errors never exhaust the permission retry limit', t => {
+  const cwd = '/transient-retry';
+  write(cwd, 's', record(22));
+  const fault = t.mock.method(fs, 'openSync', () => {
+    throw Object.assign(new Error('open unavailable'), {code: 'EMFILE'});
+  });
+  for (let i = 0; i < 4; i++) readAgentUsage(cwd);
+  fault.mock.restore();
+  assert.equal(readAgentUsage(cwd)?.inputTokens, 22);
+});

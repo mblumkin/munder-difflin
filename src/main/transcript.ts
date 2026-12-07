@@ -205,7 +205,7 @@ export interface ReadUsageOptions {
  *  queries it — `all` is the unfiltered sum, `perSession` breaks the same
  *  parsed data out per record's own sessionId so a filtered caller never
  *  triggers its own re-read/re-parse of a file another agent already primed. */
-type UsageStat = { size: number; mtimeMs: number; dev: number; ino: number };
+type UsageStat = { size: number; mtimeMs: number; ctimeMs: number; dev: number; ino: number };
 
 interface FileUsageEntry extends UsageStat {
   /** Bytes parsed so far — always ends on a newline boundary, so a torn
@@ -229,7 +229,9 @@ interface FileUsageEntry extends UsageStat {
 const MAX_READ_FAILURES = 3;
 const failedReads = new Map<string, { stat: UsageStat; attempts: number }>();
 
-function recordReadFailure(key: string, full: string, stat: UsageStat): boolean {
+function recordReadFailure(key: string, full: string, stat: UsageStat, err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code !== 'EACCES' && code !== 'EPERM') return false;
   const attempts = (failedReads.get(key)?.attempts ?? 0) + 1;
   failedReads.set(key, { stat, attempts });
   if (attempts === MAX_READ_FAILURES) console.warn(`Skipping unreadable transcript ${full} after ${attempts} attempts`);
@@ -361,13 +363,13 @@ function nextEntry(st: UsageStat, base: FileUsageEntry | null): FileUsageEntry {
     ? {
         dev: st.dev, ino: st.ino,
         size: st.size,
-        mtimeMs: st.mtimeMs,
+        mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
         offset: base.offset,
         checkedAt: base.checkedAt,
         all: { ...base.all },
         perSession: new Map(Array.from(base.perSession, ([k, v]) => [k, { ...v }]))
       }
-    : { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, offset: 0, checkedAt: 0, all: zero(), perSession: new Map() };
+    : { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, offset: 0, checkedAt: 0, all: zero(), perSession: new Map() };
 }
 
 /** Read `full` from `entry.offset` to `entry.size` in chunks, yielding between
@@ -413,7 +415,7 @@ function startChunkedRead(key: string, full: string, entry: FileUsageEntry, base
     usageCache.delete(key);
     usageCache.set(key, entry);
   })()
-    .catch(() => { if (!base) recordReadFailure(key, full, entry); })
+    .catch(err => { if (!base) recordReadFailure(key, full, entry, err); })
     .finally(() => { pendingReads.delete(key); });
   pendingReads.set(key, { promise, base });
 }
@@ -442,7 +444,7 @@ function readFileUsage(dir: string, file: string, coldBudget?: { bytes: number }
   const failed = failedReads.get(key);
   if (failed) {
     const prev = failed.stat;
-    if (prev.dev !== st.dev || prev.ino !== st.ino || prev.size !== st.size || prev.mtimeMs !== st.mtimeMs) {
+    if (prev.dev !== st.dev || prev.ino !== st.ino || prev.size !== st.size || prev.mtimeMs !== st.mtimeMs || prev.ctimeMs !== st.ctimeMs) {
       failedReads.delete(key);
     } else if (failed.attempts >= MAX_READ_FAILURES) return null;
   }
@@ -495,9 +497,9 @@ function readFileUsage(dir: string, file: string, coldBudget?: { bytes: number }
         }
       }
     } finally { closeSync(fd); }
-  } catch {
+  } catch (err) {
     if (base) return base;
-    return recordReadFailure(key, full, st) ? null : PENDING;
+    return recordReadFailure(key, full, st, err) ? null : PENDING;
   }
   failedReads.delete(key);
   entry.checkedAt = statAt;
