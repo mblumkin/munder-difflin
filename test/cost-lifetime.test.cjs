@@ -206,3 +206,18 @@ test('a non-numeric usd is treated as 0 rather than NaN-poisoning the total', as
   assert.equal(Number.isFinite(t.usdFor('a')), true);
   assert.equal(t.usdFor('a'), 5);
 });
+
+test('a live reader stays exact after retention rewrites closed sessions into carry rows', async () => {
+  const { trimLedger } = loadTs('src/main/retention.ts');
+  const p = ledgerWith([row('a', 'closed', 5), ...Array(40).fill(row('a', 'current', 2))]);
+  const live = new CostLedgerTotals();
+  await live.refreshFully(p);
+  assert.equal(live.usdFor('a'), 7);
+  const trim = await trimLedger(path.dirname(p), p, { kind: 'bytes', max: 1024 }, { carry: true });
+  assert.ok(trim.freedBytes > 0);
+  const fresh = new CostLedgerTotals();
+  await fresh.refreshFully(p);
+  await live.refreshFully(p);
+  assert.equal(fresh.usdFor('a'), 7);
+  assert.equal(live.usdFor('a'), fresh.usdFor('a'));
+});

@@ -151,7 +151,9 @@ export class CostLedgerTotals {
 
     // A true truncation is different from rename rotation. Rebuild all chunks
     // if any known file shrank, so stale offsets never skip replacement bytes.
-    if (files.some(({ id, size }) => size < (this.cursors.get(id)?.offset ?? 0))) this.reset();
+    const present = new Set(files.map(file => file.id));
+    const replaced = [...this.cursors.keys()].some(id => !present.has(id));
+    if (replaced || files.some(({ id, size }) => size < (this.cursors.get(id)?.offset ?? 0))) this.reset();
 
     let budget = MAX_BYTES_PER_PASS;
     let caughtUp = true;
