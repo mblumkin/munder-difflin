@@ -30,6 +30,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   type IntegrationRecord,
   buildAuthRequest,
@@ -477,12 +478,14 @@ export class IntegrationBroker {
     res.writeHead(upstreamRes.status, respHeaders);
     try {
       if (upstreamRes.body) {
-        await pipeWebStream(upstreamRes.body, res);
+        const body = Readable.fromWeb(upstreamRes.body as Parameters<typeof Readable.fromWeb>[0]);
+        await pipeline(body, res);
       } else {
         res.end();
       }
     } catch {
-      try { res.end(); } catch { /* socket gone */ }
+      // Headers may already be visible. A clean end would certify a truncated body.
+      res.destroy();
     } finally {
       clearTimeout(sent.timer);
     }
@@ -509,16 +512,5 @@ function readBodyCapped(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<Buf
     req.on('data', onData);
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', (e) => reject(e));
-  });
-}
-
-/** Pipe a web ReadableStream (fetch response body) to a node ServerResponse. */
-function pipeWebStream(web: ReadableStream<Uint8Array>, res: ServerResponse): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const node = Readable.fromWeb(web as Parameters<typeof Readable.fromWeb>[0]);
-    node.on('error', reject);
-    res.on('error', reject);
-    res.on('finish', resolve);
-    node.pipe(res);
   });
 }
