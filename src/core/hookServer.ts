@@ -141,6 +141,7 @@ export class HookServer {
    *  reason after the back-off instead of once per beat. Null when healthy. */
   private loggedCode: string | null = null;
   private binding = false;
+  private generation = 0;
   private retryTimer: NodeJS.Timeout | null = null;
   /** One toast per outage, not one per retry. */
   private alerted = false;
@@ -263,6 +264,16 @@ export class HookServer {
    *    - bound and verified → nothing to do. */
   async ensureListening(): Promise<HookSocketHealth> {
     if (this.stopped || this.binding) return this.health();
+    const generation = this.generation;
+    this.binding = true;
+    try {
+      return await this.checkListener(generation);
+    } finally {
+      if (generation === this.generation) this.binding = false;
+    }
+  }
+
+  private async checkListener(generation: number): Promise<HookSocketHealth> {
     const sock = this.hive.sockPath();
     if (!sock) {
       if (this.lastError !== 'NOROOT') {
@@ -276,6 +287,7 @@ export class HookServer {
       if (this.mark && sameMark(this.mark, markOf(sock))) return this.health();
       // Definitive check: does connecting to the path reach US?
       const owner = await this.probe(sock);
+      if (generation !== this.generation) return this.health();
       if (owner === 'self') { this.mark = markOf(sock); return this.health(); }
       const code = owner === 'other' ? 'REPLACED' : 'ENOENT';
       this.detach(owner === 'other');
@@ -283,73 +295,70 @@ export class HookServer {
       this.hive.appendLog({ kind: 'hooks', state: 'lost', path: sock, code });
       if (owner === 'other') { this.bindAttempts += 1; this.fail(sock, 'EADDRINUSE', 'another process is listening there now'); return this.health(); }
     }
-    await this.bind(sock);
+    await this.bind(sock, generation);
     return this.health();
   }
 
-  private async bind(sock: string): Promise<void> {
-    this.binding = true;
-    try {
-      this.bindAttempts += 1;
-      // listen() would fail with EADDRINUSE, which names the wrong cause.
-      if (process.platform !== 'win32' && hookSockTooLong(sock)) { this.fail(sock, 'TOOLONG', `the path is ${Buffer.byteLength(sock)} bytes, 100 at most`); return; }
-      if (process.platform !== 'win32' && isShortHookSockPath(sock)) {
-        try { prepareHookSockFolder(sock); } catch (e) { this.fail(sock, 'SOCKFOLDER', e instanceof Error ? e.message : String(e)); return; }
-      }
-      // A LINK at the socket's path is never bound through: listen() would put
-      // the socket wherever the link points, outside the folder that was
-      // prepared for it. A dangling one does not even show to existsSync. The
-      // link is removed (never what it points at) and the socket made in its place.
-      if (process.platform !== 'win32') {
-        try { if (lstatSync(sock).isSymbolicLink()) rmSync(sock); } catch { /* nothing there */ }
-      }
-      if (process.platform !== 'win32' && existsSync(sock)) {
-        // A file left by a crashed run is normal and is cleared. A file a LIVE
-        // stranger accepts on is theirs: report it, never steal it.
-        if (await this.probe(sock) === 'other') { this.fail(sock, 'EADDRINUSE', 'another process is listening there'); return; }
-        try { rmSync(sock); } catch { /* listen() below reports it */ }
-      }
-      const server = createServer((conn) => this.serve(conn));
-      const outcome = new Promise<string | null>((resolve) => {
-        server.once('listening', () => resolve(null));
-        server.once('error', (e: NodeJS.ErrnoException) => resolve(e.code ?? e.message));
-      });
-      // listen() binds the path — and creates the socket file — synchronously;
-      // only the 'listening' event is deferred. Publish the handle and record
-      // which file is ours right here, before anything else can run: a caller
-      // that looks straight after start() sees the server, and a file that
-      // replaces ours later can never be mistaken for it.
-      // The file is made by listen() with what the umask leaves, and exists
-      // from that call on: under umask 0 it was 0777 until the chmod below.
-      // The umask is narrowed for the one synchronous call that makes it.
-      const umaskWas = process.platform === 'win32' ? null : process.umask(0o177);
-      try { server.listen(sock); } finally { if (umaskWas !== null) process.umask(umaskWas); }
-      this.server = server;
-      this.mark = process.platform === 'win32' ? null : markOf(sock);
-      this.bound = { path: sock, since: Date.now() };
-      const err = await outcome;
-      if (this.server !== server) return; // stop() or a re-bind took this handle over meanwhile
-      if (err !== null) {
-        this.server = null;
-        this.mark = null;
-        this.bound = null;
-        try { server.close(); } catch { /* noop */ }
-        this.fail(sock, err, 'listen() failed');
-        return;
-      }
-      server.on('error', (e) => console.error('[hive] hook server error:', e));
-      // The owner alone: listen() makes the file with whatever the umask leaves (0755 under 022).
-      if (process.platform !== 'win32') { try { chmodSync(sock, 0o600); } catch (e) { console.error('[hive] hook socket mode not set:', e); } }
-      const recovered = this.loggedCode !== null;
-      this.lastError = null;
-      this.loggedCode = null;
-      this.bindAttempts = 0;
-      this.alerted = false;
-      console.log(`[hive] hook server listening on ${sock}${recovered ? ' (recovered)' : ''}`);
-      this.hive.appendLog({ kind: 'hooks', state: 'listening', path: sock, ...(recovered ? { recovered: true } : {}) });
-    } finally {
-      this.binding = false;
+  private async bind(sock: string, generation: number): Promise<void> {
+    this.bindAttempts += 1;
+    // listen() would fail with EADDRINUSE, which names the wrong cause.
+    if (process.platform !== 'win32' && hookSockTooLong(sock)) { this.fail(sock, 'TOOLONG', `the path is ${Buffer.byteLength(sock)} bytes, 100 at most`); return; }
+    if (process.platform !== 'win32' && isShortHookSockPath(sock)) {
+      try { prepareHookSockFolder(sock); } catch (e) { this.fail(sock, 'SOCKFOLDER', e instanceof Error ? e.message : String(e)); return; }
     }
+    // A LINK at the socket's path is never bound through: listen() would put
+    // the socket wherever the link points, outside the folder that was
+    // prepared for it. A dangling one does not even show to existsSync. The
+    // link is removed (never what it points at) and the socket made in its place.
+    if (process.platform !== 'win32') {
+      try { if (lstatSync(sock).isSymbolicLink()) rmSync(sock); } catch { /* nothing there */ }
+    }
+    if (process.platform !== 'win32' && existsSync(sock)) {
+      // A file left by a crashed run is normal and is cleared. A file a LIVE
+      // stranger accepts on is theirs: report it, never steal it.
+      const owner = await this.probe(sock);
+      if (generation !== this.generation) return;
+      if (owner === 'other') { this.fail(sock, 'EADDRINUSE', 'another process is listening there'); return; }
+      try { rmSync(sock); } catch { /* listen() below reports it */ }
+    }
+    const server = createServer((conn) => this.serve(conn));
+    const outcome = new Promise<string | null>((resolve) => {
+      server.once('listening', () => resolve(null));
+      server.once('error', (e: NodeJS.ErrnoException) => resolve(e.code ?? e.message));
+    });
+    // listen() binds the path — and creates the socket file — synchronously;
+    // only the 'listening' event is deferred. Publish the handle and record
+    // which file is ours right here, before anything else can run: a caller
+    // that looks straight after start() sees the server, and a file that
+    // replaces ours later can never be mistaken for it.
+    // The file is made by listen() with what the umask leaves, and exists
+    // from that call on: under umask 0 it was 0777 until the chmod below.
+    // The umask is narrowed for the one synchronous call that makes it.
+    const umaskWas = process.platform === 'win32' ? null : process.umask(0o177);
+    try { server.listen(sock); } finally { if (umaskWas !== null) process.umask(umaskWas); }
+    this.server = server;
+    this.mark = process.platform === 'win32' ? null : markOf(sock);
+    this.bound = { path: sock, since: Date.now() };
+    const err = await outcome;
+    if (generation !== this.generation || this.server !== server) return; // stop() or a re-bind took this handle over meanwhile
+    if (err !== null) {
+      this.server = null;
+      this.mark = null;
+      this.bound = null;
+      try { server.close(); } catch { /* noop */ }
+      this.fail(sock, err, 'listen() failed');
+      return;
+    }
+    server.on('error', (e) => console.error('[hive] hook server error:', e));
+    // The owner alone: listen() makes the file with whatever the umask leaves (0755 under 022).
+    if (process.platform !== 'win32') { try { chmodSync(sock, 0o600); } catch (e) { console.error('[hive] hook socket mode not set:', e); } }
+    const recovered = this.loggedCode !== null;
+    this.lastError = null;
+    this.loggedCode = null;
+    this.bindAttempts = 0;
+    this.alerted = false;
+    console.log(`[hive] hook server listening on ${sock}${recovered ? ' (recovered)' : ''}`);
+    this.hive.appendLog({ kind: 'hooks', state: 'listening', path: sock, ...(recovered ? { recovered: true } : {}) });
   }
 
   /** A bind (or verify) failed: say so where an operator can find it, schedule
@@ -467,6 +476,8 @@ export class HookServer {
    *  stopHttp() at quit closes it. */
   stop(): void {
     this.stopped = true;
+    this.generation++;
+    this.binding = false;
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     // Synchronous (quit and relaunch paths cannot wait for a probe): the file
     // at the path is ours → close, and libuv removes it; missing → close, the

@@ -195,3 +195,49 @@ test('a hive with no root yet is not silent, and binds once the root appears', {
   assert.equal(h2.listening, true, JSON.stringify(h2));
   assert.equal(logs.at(-1).state, 'listening');
 });
+
+test('Stop invalidates a pending ownership check, including across a home change and restart', async () => {
+  for (const restart of [false, true]) {
+    let home = 'old-home';
+    let resolveProbe;
+    const binds = [];
+    const events = [];
+    const s = new HookServer({ sockPath: () => home, appendLog: event => events.push(event) },
+      () => null, () => CONFIG);
+    s.server = { listening: true, close() {} };
+    s.bound = { path: home, since: 1 };
+    s.probe = () => new Promise(resolve => { resolveProbe = resolve; });
+    s.bind = async sock => { binds.push(sock); };
+    const check = s.ensureListening();
+    s.stop();
+    if (restart) {
+      home = 'new-home';
+      s.start();
+    }
+    resolveProbe('none');
+    await check;
+    assert.deepEqual(binds, restart ? ['new-home'] : []);
+    assert.deepEqual(events, []);
+    s.stop();
+  }
+});
+
+test('a pending bind probe cannot schedule a retry after Stop', { skip: process.platform === 'win32' }, async t => {
+  const dir = makeTempDir(path.join(os.tmpdir(), 'mdh-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sock = path.join(dir, 'hooks.sock');
+  fs.writeFileSync(sock, 'fixture');
+  const events = [];
+  const s = new HookServer({ sockPath: () => sock, appendLog: event => events.push(event) },
+    () => null, () => CONFIG);
+  t.after(() => s.stop());
+  let resolveProbe;
+  s.probe = () => new Promise(resolve => { resolveProbe = resolve; });
+  const check = s.ensureListening();
+  s.stop();
+  resolveProbe('other');
+  await check;
+  assert.deepEqual(events, []);
+  assert.equal(s.retryTimer, null);
+  assert.equal(fs.readFileSync(sock, 'utf8'), 'fixture');
+});
