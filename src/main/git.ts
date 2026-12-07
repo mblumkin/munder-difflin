@@ -182,7 +182,7 @@ export async function getLog(cwd: string, n: number): Promise<GitCommit[] | { er
   const out: GitCommit[] = [];
   for (const rec of res.stdout.split(sep)) {
     if (!rec.trim()) continue;
-    const [sha, parents, subject, author, atime, refs] = rec.split(fsep);
+    const [sha, parents, subject, author, atime, refs] = rec.trimStart().split(fsep);
     if (!sha) continue;
     out.push({
       sha,
@@ -200,18 +200,21 @@ export async function getLog(cwd: string, n: number): Promise<GitCommit[] | { er
 export async function getBranches(cwd: string): Promise<{
   local: string[]; remote: string[]; current: string | null;
 } | { error: string }> {
-  const res = await runGit(cwd, ['branch', '-a', '--format=%(HEAD)\x1f%(refname:short)']);
+  const res = await runGit(cwd, ['for-each-ref', '--format=%(HEAD)\x1f%(refname)', 'refs/heads/', 'refs/remotes/']);
   if (!res.ok) return { error: res.error };
   let current: string | null = null;
   const local: string[] = [];
   const remote: string[] = [];
   for (const line of res.stdout.split('\n')) {
     if (!line) continue;
-    const [head, name] = line.split('\x1f');
-    if (!name) continue;
-    if (head.trim() === '*') current = name;
-    if (name.startsWith('remotes/')) remote.push(name.replace(/^remotes\//, ''));
-    else local.push(name);
+    const [head, ref] = line.split('\x1f');
+    if (ref?.startsWith('refs/heads/')) {
+      const name = ref.slice('refs/heads/'.length);
+      local.push(name);
+      if (head === '*') current = name;
+    } else if (ref?.startsWith('refs/remotes/')) {
+      remote.push(ref.slice('refs/remotes/'.length));
+    }
   }
   return { local, remote, current };
 }
