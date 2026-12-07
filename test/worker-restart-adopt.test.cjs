@@ -134,6 +134,8 @@ test('a working temp gets each token-cap page through its PTY and inbox once', a
   assert.deepEqual(h.calls.inbox.map((m) => m.subject), [
     'Token cap 70%: wrap as you go', 'Token cap 90%: wrap as you go', 'Token cap reached: wrap now'
   ]);
+  assert.match(h.calls.inbox[0].body, /commit and push your branch/);
+  assert.match(h.calls.inbox[2].body, /your commits are pushed/);
   assert.equal(h.calls.submits.length, 3, 'all three pages reach the PTY submitter');
   for (const [i, req] of h.calls.submits.entries()) {
     assert.equal(req.ptyId, id);
@@ -174,4 +176,19 @@ test('control: only hired, unarchived worker ptys are adopted, with the spawn re
   assert.equal(rec.spawnedAt, h.now() - 3_600_000, 'spawnedAt is not the hiring\'s time, so a pre-restart done is missed');
   assert.deepEqual(rec.slack, { channel: 'C1', thread_ts: '1.2' });
   assert.equal(rec.baseBranch, 'main');
+});
+
+test('patch handoff survives restart in both the warning and the final wrap notice', async (t) => {
+  const h = harness(t, { used: 700 });
+  h.ptys.push(h.hire('patch-wrap', { tokenCap: 1000, handoff: 'patch' }));
+  await h.tick();
+  h.setUsed(1001);
+  await h.tick();
+  const notices = h.calls.inbox.filter(n => n.subject.startsWith('Token cap'));
+  assert.equal(notices.length, 2);
+  for (const notice of notices) {
+    assert.match(notice.body, /patch/i);
+    assert.match(notice.body, /HANDOFF\.md/);
+    assert.doesNotMatch(notice.body, /commit and push|your commits are pushed/i);
+  }
 });

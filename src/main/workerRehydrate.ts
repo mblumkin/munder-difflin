@@ -8,6 +8,7 @@ export interface WorkerHiring {
   cwd: string;
   slack?: { channel: string; thread_ts: string };
   spawnedAt: number;
+  handoff?: 'patch';
   tokenCap?: number;
 }
 
@@ -27,7 +28,7 @@ export function findWorkerHiring(doneDir: string, workerId: string): WorkerHirin
   let best: WorkerHiring | null = null;
   for (const f of files) {
     const fp = join(doneDir, f);
-    let raw: { id?: unknown; name?: unknown; cwd?: unknown; slack?: { channel?: unknown; thread_ts?: unknown }; tokenCap?: unknown };
+    let raw: { id?: unknown; name?: unknown; cwd?: unknown; slack?: { channel?: unknown; thread_ts?: unknown }; tokenCap?: unknown; handoff?: unknown };
     let spawnedAt: number;
     try {
       raw = JSON.parse(readFileSync(fp, 'utf8'));
@@ -44,6 +45,7 @@ export function findWorkerHiring(doneDir: string, workerId: string): WorkerHirin
       cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
       slack,
       spawnedAt,
+      handoff: raw.handoff === 'patch' ? 'patch' : undefined,
       tokenCap: typeof raw.tokenCap === 'number' && Number.isFinite(raw.tokenCap) && raw.tokenCap > 0 ? raw.tokenCap : undefined
     };
   }

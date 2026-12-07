@@ -42,3 +42,12 @@ test('the spawn path appends this note to the objective', () => {
   // 0.6.0: the done goes to whoever asked, so god's workers get this note and other askers get their own [DONE] line.
   assert.match(index, /from === ORCHESTRATOR_ASKER \? WORKER_COMPLETION_NOTE :/);
 });
+
+test('the patch completion note identifies the requester, patch and handoff record', () => {
+  const { patchCompletionNote } = loadTs('src/main/workerLaunch.ts');
+  const body = patchCompletionNote('pam');
+  assert.match(body, /send pam one "act":"done"/);
+  assert.match(body, /patch.*SHA-256/s);
+  assert.match(body, /wip\/HANDOFF\.md/);
+  assert.doesNotMatch(body, /push your feature branch/);
+});
