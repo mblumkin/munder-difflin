@@ -183,6 +183,8 @@ export interface KnowledgeGraphConfig {
 }
 
 export interface HarnessConfig {
+  /** Digests of connection receipts awaiting delivery, committed with the setting they acknowledge. */
+  connectionReceipts?: Record<string, string>;
   /** Has the user completed the first-run onboarding? */
   onboardingComplete: boolean;
   /** Self-identified audience picked on the first onboarding screen. Drives the

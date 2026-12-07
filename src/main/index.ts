@@ -96,9 +96,8 @@ import {
   WebhookServer, WEBHOOK_REPLAY_WINDOW_MS,
   type WebhookDispatch, type WebhookEndpointRef, type WebhookInbound, type WebhookTaskStatus
 } from './webhook';
-import { sanitizeWebhookTrigger } from '../shared/webhookTrigger';
 import { setTunnelLog } from './tunnel';
-import { missionSummary, processConnectionRequests, type ConnDeps } from './connectionRequests';
+import { missionSummary, processConnectionRequests, sanitizeWebhookList, type ReceiptMarker, type ConnDeps } from './connectionRequests';
 import {
   classifyInboundKind, isAutoAllowed, webhookBriefing,
   CONTEXT_MESSAGE_TOO_LONG, contextMessageOverCap, DEFAULT_CONTEXT_TRIGGER, DEFAULT_TRIGGER_MODE, DEFAULT_WEBHOOK_SCHEMA,
@@ -6402,10 +6401,10 @@ const historyService = new HistoryService({
 
 /** The one door every mission list is saved through: the Automations screen
  *  and an agent's mission request (connectionRequests.ts) alike. */
-function storeMissions(incoming: ScheduledMission[]): void {
+function storeMissions(incoming: ScheduledMission[], marker?: ReceiptMarker): void {
   // lastFiredAt is scheduler-owned; mergeSavedMissions keeps the newer stamp so a
   // stale array from the renderer can never erase it.
-  writeConfig({ missions: mergeSavedMissions(incoming, readConfig().missions ?? []) });
+  writeConfig({ ...receiptPatch(marker), missions: mergeSavedMissions(incoming, readConfig().missions ?? []) });
   // The write above already re-armed through the arming watch, and this check
   // finds nothing left to do, so a save arms once. Without the watch (hive
   // off) nothing is listening, so arm directly.
@@ -6570,7 +6569,7 @@ ipcMain.handle('slack:reply', (_evt, arg: unknown) => {
 ipcMain.handle('slack:setConfig', (_evt, patch: unknown) => writeSlackConfig(patch));
 /** Write the Slack fields a patch carries, and stop what the change breaks.
  *  Settings' Save and an agent's slack.set request both come through here. */
-function writeSlackConfig(patch: unknown): { ok: true } {
+function writeSlackConfig(patch: unknown, marker?: ReceiptMarker): { ok: true } {
   const p = (patch ?? {}) as {
     signingSecret?: unknown; botToken?: unknown; appToken?: unknown; channelId?: unknown; port?: unknown; enabled?: unknown;
     proactivePosting?: unknown; mode?: unknown; pollSeconds?: unknown; catchupSeconds?: unknown; tempCwd?: unknown; triage?: unknown;
@@ -6595,7 +6594,7 @@ function writeSlackConfig(patch: unknown): { ok: true } {
   // config.responder (0.5.2), the one setting for every inbound channel,
   // written through config:update. An older renderer sending it breaks nothing.
   void p.triage;
-  writeConfig(next);
+  writeConfig({ ...next, ...receiptPatch(marker) });
   // Reconcile what runs: disabling, clearing the chosen way's token, or choosing
   // another way (one at a time) stops the running transport. Nothing restarts
   // here; the person presses Turn on (or Start, for the webhook's fresh URL).
@@ -6608,22 +6607,33 @@ function writeSlackConfig(patch: unknown): { ok: true } {
 // An agent writes a request into $AGENT_DIR/connections/requests; this applies
 // it through the same doors Settings uses (storeWebhooks, writeSlackConfig)
 // and answers in $AGENT_DIR/connections/results. See connectionRequests.ts.
+function receiptPatch(marker?: ReceiptMarker): Partial<HarnessConfig> {
+  return marker ? { connectionReceipts: { ...readConfig().connectionReceipts, [marker.key]: marker.digest } } : {};
+}
+
 const connectionDeps: ConnDeps = {
   hiveRoot: () => hive.root(),
   listWebhooks: () => readConfig().webhookTriggers ?? [],
-  saveWebhooks: (list) => storeWebhooks(list),
+  saveWebhooks: persistWebhooks,
+  receiptDigest: key => readConfig().connectionReceipts?.[key],
+  forgetReceipt: key => {
+    const remaining = { ...readConfig().connectionReceipts };
+    delete remaining[key];
+    writeConfig({ connectionReceipts: remaining });
+  },
   mintSecret: () => randomBytes(32).toString('hex'),
   newWebhookId: () => `wh-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
   endpointUrl: (id) => webhookEndpointUrls().find((e) => e.id === id)?.url ?? '',
-  applySlack: (patch) => {
+  applySlack: (patch, marker) => {
     // Like Settings' Save: stop, write, then start when it is on and ready.
     stopSlackIngestion();
-    writeSlackConfig(patch);
+    writeSlackConfig(patch, marker);
     const c = readConfig();
     if (c.slackEnabled && !slackReadiness(c).error) void startSlackIngestion();
   },
-  setDefaults: (d) => {
+  setDefaults: (d, marker) => {
     writeConfig({
+      ...receiptPatch(marker),
       ...(typeof d.webhookResponder === 'string' ? { webhookResponder: d.webhookResponder || undefined } : {}),
       ...(typeof d.responder === 'string' ? { responder: d.responder || undefined } : {})
     });
@@ -6633,7 +6643,7 @@ const connectionDeps: ConnDeps = {
   now: () => Date.now(),
   onChanged: () => { try { liveWebContents()?.send('webhooks:changed'); } catch { /* window gone */ } try { liveWebContents()?.send('missions:updated'); } catch { /* window gone */ } },
   listMissions: () => readConfig().missions ?? [],
-  saveMissions: (list) => storeMissions(list),
+  saveMissions: storeMissions,
   agentIds: () => [...new Set([...Object.keys(hive.registry().agents ?? {}), 'god'])]
 };
 
@@ -6724,17 +6734,12 @@ ipcMain.handle('webhooks:save', async (_evt, arg: unknown) => {
 });
 /** Sanitise, store and re-point the live server. Settings, Automations and an
  *  agent's connection request (connectionRequests.ts) all write through here. */
-function storeWebhooks(incoming: unknown[]): WebhookTrigger[] {
-  const existing = readConfig().webhookTriggers ?? [];
-  const list: WebhookTrigger[] = [];
-  const seen = new Set<string>();
-  for (const raw of incoming) {
-    const t = sanitizeWebhookTrigger(raw, existing);
-    if (!t || seen.has(t.id)) continue; // an id is a URL path segment — one owner each
-    seen.add(t.id);
-    list.push(t);
-  }
-  writeConfig({ webhookTriggers: list });
+function storeWebhooks(incoming: unknown[], marker?: ReceiptMarker): WebhookTrigger[] {
+  return persistWebhooks(sanitizeWebhookList(incoming, readConfig().webhookTriggers ?? []), marker);
+}
+
+function persistWebhooks(list: WebhookTrigger[], marker?: ReceiptMarker): WebhookTrigger[] {
+  writeConfig({ ...receiptPatch(marker), webhookTriggers: list });
   reconcileWebhookServer();
   return list;
 }

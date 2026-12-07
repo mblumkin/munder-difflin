@@ -21,7 +21,7 @@
  *     field the request claims) is in the log line and the result;
  *   - a hostile request (a bad id, a symlink, an oversized file, bad JSON) is
  *     refused, answered with an error, and the file is removed.
- * The request file is always removed once read, because it may hold a token.
+ * The request file is removed once its receipt is published, because it may hold a token.
  *
  * SCHEDULED MISSIONS TOO (0.5.5, founder 27 Sep 2026: "god and any agent
  * should be able to create, edit and delete Automations"). mission.add, .edit,
@@ -35,6 +35,9 @@
  *     compact, no autoCompact, and it names a real agent.
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { sanitizeWebhookTrigger } from '../shared/webhookTrigger';
+import { writeAtomic } from './atomicTextFile';
 import { join } from 'node:path';
 import { isWebhookAuth, isWebhookSource, type WebhookTrigger } from '../shared/triggers';
 import { SLACK_MODES } from '../shared/slackMode';
@@ -233,16 +236,19 @@ export interface ConnResult {
 }
 
 /** What main does for a request. Injected so a test drives it without Electron. */
+export interface ReceiptMarker { key: string; digest: string }
 export interface ConnDeps {
+  receiptDigest: (key: string) => string | undefined;
+  forgetReceipt: (key: string) => void;
   hiveRoot: () => string | null;
   listWebhooks: () => WebhookTrigger[];
   /** Sanitise, store and re-point the server (the webhooks:save path). */
-  saveWebhooks: (list: WebhookTrigger[]) => WebhookTrigger[];
+  saveWebhooks: (list: WebhookTrigger[], marker?: ReceiptMarker) => WebhookTrigger[];
   mintSecret: () => string;
   newWebhookId: () => string;
   endpointUrl: (id: string) => string;
-  applySlack: (patch: Record<string, unknown>) => void;
-  setDefaults: (patch: { webhookResponder?: string; responder?: string }) => void;
+  applySlack: (patch: Record<string, unknown>, marker?: ReceiptMarker) => void;
+  setDefaults: (patch: { webhookResponder?: string; responder?: string }, marker?: ReceiptMarker) => void;
   /** The state.json body (already free of secrets). */
   snapshot: () => Record<string, unknown>;
   log: (event: Record<string, unknown>) => void;
@@ -253,7 +259,7 @@ export interface ConnDeps {
    *  (merge lastFiredAt, re-arm the scheduler, tell the window). Absent in a
    *  build without the scheduler: every mission op then answers an error. */
   listMissions?: () => StoredMission[];
-  saveMissions?: (list: StoredMission[]) => void;
+  saveMissions?: (list: StoredMission[], marker?: ReceiptMarker) => void;
   /** Agent ids a mission may be sent to. Absent: any well formed id. */
   agentIds?: () => string[];
 }
@@ -399,6 +405,46 @@ export function applyRequest(req: ConnRequest, deps: ConnDeps, from = ''): Omit<
   }
 }
 
+/** The canonical list both Settings and agent requests commit. */
+export function sanitizeWebhookList(incoming: unknown[], existing: WebhookTrigger[]): WebhookTrigger[] {
+  const list: WebhookTrigger[] = [];
+  const seen = new Set<string>();
+  for (const raw of incoming) {
+    const t = sanitizeWebhookTrigger(raw, existing);
+    if (!t || seen.has(t.id)) continue; // an id is a URL path segment — one owner each
+    seen.add(t.id);
+    list.push(t);
+  }
+  return list;
+}
+
+const digestOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+type Commit = (marker: ReceiptMarker) => void;
+
+/** Plan the single store write before performing it. The draft includes any
+ * minted secret. Its digest is committed in the same config rename as the
+ * mutation, so recovery can distinguish either side of a process interruption. */
+function planRequest(req: ConnRequest, deps: ConnDeps, from: string) {
+  let commit: Commit | undefined;
+  function stage(write: Commit): void {
+    if (commit) throw new Error('one store write per request');
+    commit = write;
+  }
+  const output = applyRequest(req, {
+    ...deps,
+    saveWebhooks(list) {
+      const saved = sanitizeWebhookList(list, deps.listWebhooks());
+      stage(marker => { deps.saveWebhooks(saved, marker); });
+      return saved;
+    },
+    saveMissions: deps.saveMissions && ((list) => { stage(marker => deps.saveMissions!(list, marker)); }),
+    applySlack(patch) { stage(marker => deps.applySlack(patch, marker)); },
+    setDefaults(patch) { stage(marker => deps.setDefaults(patch, marker)); }
+  }, from);
+  return { output, commit };
+}
+
 function writeResult(dir: string, r: ConnResult): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `${r.id}.json`);
@@ -409,11 +455,19 @@ function writeResult(dir: string, r: ConnResult): void {
 }
 
 /** Drop results older than the TTL. */
-function sweepResults(dir: string, now: number): void {
+function sweepResults(dir: string, now: number, requestsOutstanding: boolean, deps: ConnDeps): void {
   if (!existsSync(dir)) return;
   for (const f of readdirSync(dir)) {
     const p = join(dir, f);
-    try { if (now - statSync(p).mtimeMs > RESULT_TTL_MS) unlinkSync(p); } catch { /* gone */ }
+    try {
+      if (now - statSync(p).mtimeMs <= RESULT_TTL_MS) continue;
+      if (/^[0-9a-f]{64}\.pending$/.test(f)) {
+        if (requestsOutstanding) continue;
+        const key = f.slice(0, -'.pending'.length);
+        if (deps.receiptDigest(key)) deps.forgetReceipt(key);
+      }
+      unlinkSync(p);
+    } catch { /* try again on the next sweep */ }
   }
 }
 
@@ -424,10 +478,11 @@ Munder Difflin applies connection requests that an agent writes into its OWN fol
     $AGENT_DIR/connections/requests/<anything>.json
 
 One request per file, at most 16 KB. The app reads it within a few seconds,
-removes it (it may hold a token), and writes the outcome to
+writes the outcome below and then removes the request (it may hold a token):
 
     $AGENT_DIR/connections/results/<request id>.json
 
+Resubmitting an id while its result is kept returns that earlier result without applying the request again.
 Results are removed after 24 hours. A result that holds a secret is readable by
 you only. Never copy a secret into a message, a card or a log.
 
@@ -505,37 +560,76 @@ export function processConnectionRequests(deps: ConnDeps): number {
     const base = join(agentsDir, from, 'connections');
     const reqDir = join(base, 'requests');
     const resDir = join(base, 'results');
-    sweepResults(resDir, deps.now());
-    if (!existsSync(reqDir)) continue;
-    for (const f of readdirSync(reqDir)) {
-      if (!f.endsWith('.json')) continue;
+    const requests = existsSync(reqDir) ? readdirSync(reqDir).filter(name => name.endsWith('.json')) : [];
+    sweepResults(resDir, deps.now(), requests.length > 0, deps);
+    for (const f of requests) {
       const p = join(reqDir, f);
       const stem = f.slice(0, -5);
       const fallbackId = SAFE_ID.test(stem) ? stem : `bad-${deps.now()}`;
       const at = new Date(deps.now()).toISOString();
-      let result: ConnResult;
-      // What the request says about itself, once it is known to be a small
-      // plain file that parses; a refusal before that names the file only.
-      let claimed: { id?: unknown; op?: unknown } = {};
+      let id = fallbackId;
+      let op: string = '';
+      let req: ConnRequest | undefined;
+      let error: string | undefined;
       try {
         const st = lstatSync(p);
         if (!st.isFile()) throw new Error('not a plain file');
         if (st.size > REQUEST_MAX_BYTES) throw new Error(`larger than ${REQUEST_MAX_BYTES} bytes`);
+        const raw = readFileSync(p, 'utf8');
         let parsed: unknown;
-        try { parsed = JSON.parse(readFileSync(p, 'utf8')); } catch { throw new Error('not valid JSON'); }
-        if (isObj(parsed)) claimed = parsed;
+        try { parsed = JSON.parse(raw); } catch { throw new Error('not valid JSON'); }
+        if (isObj(parsed)) {
+          if (typeof parsed.id === 'string' && SAFE_ID.test(parsed.id)) id = parsed.id;
+          if (typeof parsed.op === 'string' && (OPS as readonly string[]).includes(parsed.op)) op = parsed.op;
+        }
         const v = validateRequest(parsed);
         if (!v.ok) throw new Error(v.error);
-        const out = applyRequest(v.req, deps, from);
-        result = { id: v.req.id, op: v.req.op, from, at, ok: true, ...out };
-        if (v.req.op !== 'mission.list') changed = true;
+        req = v.req;
       } catch (e) {
-        const id = typeof claimed.id === 'string' && SAFE_ID.test(claimed.id) ? claimed.id : fallbackId;
-        const op = typeof claimed.op === 'string' && (OPS as readonly string[]).includes(claimed.op) ? claimed.op : '';
-        result = { id, op, from, at, ok: false, error: e instanceof Error ? e.message : String(e) };
+        error = e instanceof Error ? e.message : String(e);
       }
-      try { unlinkSync(p); } catch { /* already gone */ }
-      try { writeResult(resDir, result); } catch { /* the log still says it */ }
+      const key = digestOf(JSON.stringify([root, from, id]));
+      const draft = join(resDir, key + '.pending');
+      const resultPath = join(resDir, `${id}.json`);
+      let result: ConnResult = { id, op, from, at, ok: false, error };
+      try {
+        const committed = deps.receiptDigest(key);
+        if (committed) {
+          const text = readFileSync(draft, 'utf8');
+          if (digestOf(text) !== committed) throw new Error('pending receipt does not match the committed operation');
+          result = JSON.parse(text) as ConnResult;
+        } else if (existsSync(resultPath)) {
+          // Re-submission with a retained receipt.
+          unlinkSync(p);
+          handled++;
+          continue;
+        } else if (req) {
+          let commit: Commit | undefined;
+          try {
+            const plan = planRequest(req, deps, from);
+            result = { id, op, from, at, ok: true, ...plan.output };
+            commit = plan.commit;
+          } catch (e) {
+            result.error = e instanceof Error ? e.message : String(e);
+          }
+          if (commit) {
+            const text = JSON.stringify(result);
+            const digest = digestOf(text);
+            writeAtomic(draft, text);
+            commit({ key, digest });
+            if (deps.receiptDigest(key) !== digest) throw new Error('connection change was not persisted');
+            changed = true;
+          }
+        }
+        if (result.webhookId && 'url' in result) result.url = deps.endpointUrl(result.webhookId);
+        writeResult(resDir, result);
+        unlinkSync(p);
+        if (deps.receiptDigest(key)) deps.forgetReceipt(key);
+        if (existsSync(draft)) unlinkSync(draft);
+      } catch (e) {
+        console.warn('[connections] deferred request', from, id, (e as NodeJS.ErrnoException).code ?? 'receipt unavailable');
+        continue;
+      }
       deps.log({ kind: 'connections', from, request: result.id, op: result.op, ok: result.ok, ...(result.error ? { error: result.error } : {}), ...(result.webhookId ? { webhookId: result.webhookId } : {}), ...(result.missionId ? { missionId: result.missionId } : {}) });
       handled++;
     }
