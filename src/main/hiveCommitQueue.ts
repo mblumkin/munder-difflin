@@ -473,6 +473,10 @@ export class HiveCommitQueue {
       const add = await run(['add', '-A']);
       if (this.stopping()) return 'retry';
       if (add.timedOut) { this.d.warn('[hive] git add timed out; next window'); return 'retry'; }
+      if (!add.ok) {
+        await this.d.sleep(50 * (attempt + 1));
+        continue;
+      }
       // gc.auto=0: the clean up is its own step below, so this 8 s limit can
       // never cut a repack off half way.
       const commit = await run(['-c', 'gc.auto=0', 'commit', '-q', '-m', message]);
@@ -480,11 +484,11 @@ export class HiveCommitQueue {
       if (this.stopping()) return 'retry';
       if (commit.timedOut) { this.d.warn('[hive] git commit timed out; next window'); return 'retry'; }
       if (/nothing to commit/i.test(commit.out + commit.err)) return 'done';
-      if (!add.ok || /index\.lock/i.test(commit.err)) { await this.d.sleep(50 * (attempt + 1)); continue; }
+      if (/index\.lock/i.test(commit.err)) { await this.d.sleep(50 * (attempt + 1)); continue; }
       this.d.warn(`[hive] commit gave up after ${attempt + 1} attempts: ${(commit.err || commit.out).trim()}`);
       return 'done';
     }
-    if (!committed) { this.d.warn(`[hive] commit still locked after ${LOCK_TRIES} attempts; next window`); return 'retry'; }
+    if (!committed) { this.d.warn(`[hive] could not stage or commit after ${LOCK_TRIES} attempts; next window`); return 'retry'; }
     // No gc at quit (a repack can outlast the 5 s), nor while a caller waits.
     if (kind !== 'quit' && kind !== 'flush' && this.flushing === 0) {
       const gc = await run(['gc', '--auto', '--quiet'], { timeoutMs: GIT_GC_TIMEOUT_MS });
