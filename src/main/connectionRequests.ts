@@ -547,12 +547,20 @@ export function publishConnectionState(deps: ConnDeps): void {
   writeIfChanged(join(dir, 'state.json'), JSON.stringify(deps.snapshot(), null, 2) + '\n');
 }
 
+const transientReadErrors = new Set(['EIO', 'EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE']);
+// Request ids inside unreadable files are unknown. Their full paths identify
+// them across polls. Rebuild the set each pass so removed requests expire.
+const previousDeferrals = new WeakMap<ConnDeps, Set<string>>();
+
 /** One pass over every agent's requests folder. Returns how many it handled. */
 export function processConnectionRequests(deps: ConnDeps): number {
   const root = deps.hiveRoot();
   if (!root) return 0;
   const agentsDir = join(root, 'agents');
   if (!existsSync(agentsDir)) return 0;
+  const lastDeferred = previousDeferrals.get(deps);
+  const deferred = new Set<string>();
+  previousDeferrals.set(deps, deferred);
   let handled = 0;
   let changed = false;
   for (const from of readdirSync(agentsDir)) {
@@ -571,22 +579,33 @@ export function processConnectionRequests(deps: ConnDeps): number {
       let op: string = '';
       let req: ConnRequest | undefined;
       let error: string | undefined;
+      let raw: string | undefined;
       try {
         const st = lstatSync(p);
-        if (!st.isFile()) throw new Error('not a plain file');
-        if (st.size > REQUEST_MAX_BYTES) throw new Error(`larger than ${REQUEST_MAX_BYTES} bytes`);
-        const raw = readFileSync(p, 'utf8');
-        let parsed: unknown;
-        try { parsed = JSON.parse(raw); } catch { throw new Error('not valid JSON'); }
-        if (isObj(parsed)) {
-          if (typeof parsed.id === 'string' && SAFE_ID.test(parsed.id)) id = parsed.id;
-          if (typeof parsed.op === 'string' && (OPS as readonly string[]).includes(parsed.op)) op = parsed.op;
-        }
-        const v = validateRequest(parsed);
-        if (!v.ok) throw new Error(v.error);
-        req = v.req;
+        if (!st.isFile()) error = 'not a plain file';
+        else if (st.size > REQUEST_MAX_BYTES) error = `larger than ${REQUEST_MAX_BYTES} bytes`;
+        else raw = readFileSync(p, 'utf8');
       } catch (e) {
-        error = e instanceof Error ? e.message : String(e);
+        const code = (e as NodeJS.ErrnoException | null)?.code;
+        if (code && transientReadErrors.has(code)) {
+          deferred.add(p);
+          if (!lastDeferred?.has(p)) deps.log({ kind: 'connection-request-deferred', from, request: fallbackId, code });
+          continue;
+        }
+        error = `could not read request: ${code ?? 'unknown error'}`;
+      }
+      if (raw !== undefined) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(raw); } catch { error = 'not valid JSON'; }
+        if (!error) {
+          if (isObj(parsed)) {
+            if (typeof parsed.id === 'string' && SAFE_ID.test(parsed.id)) id = parsed.id;
+            if (typeof parsed.op === 'string' && (OPS as readonly string[]).includes(parsed.op)) op = parsed.op;
+          }
+          const v = validateRequest(parsed);
+          if (v.ok) req = v.req;
+          else error = v.error;
+        }
       }
       const key = digestOf(JSON.stringify([root, from, id]));
       const draft = join(resDir, key + '.pending');
