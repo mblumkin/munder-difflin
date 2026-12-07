@@ -230,7 +230,8 @@ test('Codex hook commands survive a hive path containing spaces', { skip: !POSIX
     return literal.startsWith('"') ? JSON.parse(literal) : literal.slice(1, -1);
   });
 
-  assert.equal(commands.length, 8, 'every Codex lifecycle hook must be generated');
+  assert.match(config, /^\[\[hooks\.SubagentStart\]\]$/m);
+  assert.equal(commands.length, 9, 'every Codex lifecycle hook must be generated');
   const launcher = launcherIn(harness);
   const shim = path.join(harness, 'hive', 'bin', 'cth-hook.cjs');
   const sock = path.join(harness, 'hive', 'hooks.sock');

@@ -224,7 +224,27 @@ function inBackground(toolInput: unknown): boolean {
   return !!toolInput && typeof toolInput === 'object' && (toolInput as { run_in_background?: unknown }).run_in_background === true;
 }
 
+// Allow quiet thinking between hooks and longer silence inside a tool call.
+const CHILD_IDLE_MS = 30 * 60_000;
+const CHILD_TOOL_MS = 2 * 60 * 60_000;
+
+interface ChildActivity {
+  expiresAt: number;
+  pendingTools: number;
+}
+
+function refreshChild(activity: ChildActivity, event: string, now: number): void {
+  if (event === 'PreToolUse') activity.pendingTools++;
+  if (event === 'PostToolUse' || event === 'PostToolUseFailure') {
+    activity.pendingTools = Math.max(0, activity.pendingTools - 1);
+  }
+  activity.expiresAt = now + (activity.pendingTools ? CHILD_TOOL_MS : CHILD_IDLE_MS);
+}
+
 interface Counts {
+  // Older hooks have no launch id. Their activity can only be matched by session.
+  anonymous: ChildActivity;
+  children: Map<string, ChildActivity>;
   /** Background launches with a PreToolUse but no tool result yet. */
   pendingBackground: number;
   /** Largest number of confirmed children that could still be running. */
@@ -267,11 +287,23 @@ export class BackgroundWork {
   // Keep ownership of retired ids so a delayed hook cannot readmit them.
   private owner = new Map<string, string>();
 
+  constructor(private now: () => number = Date.now) {}
+
   note(h: HookFacts): void {
     const stop = h.event === 'SubagentStop';
-    const agentId = stop && h.sessionId
-      ? this.owner.get(h.sessionId) ?? (h.agentType ? undefined : h.agentId)
-      : (h.agentType ? undefined : h.agentId);
+    // Codex sends child start and stop under the child's own id. Its
+    // session must already be associated with a parent by a parent hook.
+    const childStart = h.event === 'SubagentStart' && !!h.agentType;
+    const owner = (stop || childStart) && h.sessionId ? this.owner.get(h.sessionId) : undefined;
+    if (h.agentType && h.agentId && h.sessionId && !childStart && !stop) {
+      const parent = this.owner.get(h.sessionId);
+      const counts = parent ? this.counts.get(parent)?.get(h.sessionId) : undefined;
+      const child = counts?.children.get(h.agentId);
+      if (child) refreshChild(child, h.event, this.now());
+      else if (counts && (counts.calls || counts.running)) refreshChild(counts.anonymous, h.event, this.now());
+      return;
+    }
+    const agentId = owner ?? (h.agentType ? undefined : h.agentId);
     if (!agentId) return;
     let sessions = this.counts.get(agentId);
     const reset = h.event === 'SessionStart' && h.source !== 'compact';
@@ -291,15 +323,19 @@ export class BackgroundWork {
     let c = sessions.get(session);
     if (!c) {
       // A stream may omit its session id until after the first launch.
-      c = sessions.get('') ?? { calls: 0, awaiting: 0, running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false };
+      c = sessions.get('') ?? {
+        anonymous: { pendingTools: 0, expiresAt: 0 }, children: new Map(), calls: 0, awaiting: 0,
+        running: 0, pendingBackground: 0, confirmedBackground: 0, startHook: false
+      };
       sessions.delete('');
       sessions.set(session, c);
     }
-    if (session && (!stop || !this.current.has(agentId))) {
+    if (session && !childStart && (!stop || !this.current.has(agentId))) {
       this.current.set(agentId, session);
       this.owner.set(session, agentId);
     }
     if (stop) {
+      if (h.agentId && c.children.delete(h.agentId)) return;
       if (c.awaiting > 0) c.awaiting -= 1;
       else {
         c.running = Math.max(0, c.running - 1);
@@ -318,7 +354,12 @@ export class BackgroundWork {
         c.confirmedBackground = 0;
         c.running = 0;
       }
-      c.running += 1;
+      if (childStart && h.agentId) {
+        c.children.set(h.agentId, { pendingTools: 0, expiresAt: this.now() + CHILD_IDLE_MS });
+      } else {
+        c.running += 1;
+        c.anonymous.expiresAt = this.now() + CHILD_IDLE_MS;
+      }
       return;
     }
     if (h.event === 'Stop') {
@@ -331,6 +372,15 @@ export class BackgroundWork {
       return;
     }
     if (c.startHook || !h.tool || !SUBAGENT_TOOLS.includes(h.tool)) return;
+    if (h.event === 'PreToolUse' && c.anonymous.expiresAt <= this.now()) {
+      c.calls = 0;
+      c.awaiting = 0;
+      c.running = 0;
+      c.pendingBackground = 0;
+      c.confirmedBackground = 0;
+      c.anonymous.pendingTools = 0;
+    }
+    refreshChild(c.anonymous, h.event, this.now());
     const background = inBackground(h.toolInput);
     if (h.event === 'PreToolUse') {
       if (background) { c.pendingBackground += 1; c.running += 1; }
@@ -357,7 +407,11 @@ export class BackgroundWork {
   open(agentId: string | undefined): number {
     const sessions = agentId ? this.counts.get(agentId) : undefined;
     let total = 0;
-    if (sessions) for (const c of sessions.values()) total += c.calls + c.running;
+    const now = this.now();
+    if (sessions) for (const c of sessions.values()) {
+      if (c.anonymous.expiresAt > now) total += c.calls + c.running;
+      for (const child of c.children.values()) if (child.expiresAt > now) total++;
+    }
     return total;
   }
 
@@ -410,10 +464,12 @@ interface AgentSwitch {
 type Outcome = 'submitted' | 'unconfirmed' | 'stuck' | 'held' | 'gone';
 
 export class SwitchClear {
-  readonly background = new BackgroundWork();
+  readonly background: BackgroundWork;
   private agents = new Map<string, AgentSwitch>();
 
-  constructor(private now: () => number = Date.now) {}
+  constructor(private now: () => number = Date.now) {
+    this.background = new BackgroundWork(now);
+  }
 
   private of(agentId: string): AgentSwitch {
     let a = this.agents.get(agentId);
