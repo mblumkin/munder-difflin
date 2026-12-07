@@ -7906,6 +7906,7 @@ async function ephemeralWorkerTick(): Promise<void> {
               hive.send({ to: workerId, act: 'inform', subject: n.subject, body: n.body }, 'ephemeral-worker');
               hive.appendLog({ kind: 'token-cap-notice', agentId: workerId, subject: n.subject, used, cap: tokenCap });
             } catch (e) { console.error('[worker] token-cap notice failed:', e); }
+            nudgeWorkerNotice(workerId, `${n.subject}. ${n.body}`, { idle: false });
           },
           check: async () => !!wt && !!root && await wrapCheck(wt, rec.baseBranch,
             () => workerSignaledDone(workerId, rec.spawnedAt) !== null || sentHandoffInform(root, workerId, rec.spawnedAt)),
@@ -8335,10 +8336,10 @@ const nudgeStates = new Map<string, NudgeState>();
 const nudgesInFlight = new Set<string>();
 /** Fork: type one fixed notice (a refused done, a pending control event) through the same
  *  submitter as a wake. `onSubmitted` runs once the line was really taken. Best-effort. */
-function nudgeWorkerNotice(ptyId: string, notice: string, onSubmitted?: () => void): void {
+function nudgeWorkerNotice(ptyId: string, notice: string, { idle = true, onSubmitted }: { idle?: boolean; onSubmitted?: () => void } = {}): void {
   const agentId = ptyToAgent.get(ptyId);
   const provider = inferAgentProvider(undefined, agentId ? hive.registry().agents[agentId]?.provider : undefined);
-  void ptySubmitter.submit({ ptyId, agentId, provider, text: notice, source: 'nudge', idle: true })
+  void ptySubmitter.submit({ ptyId, agentId, provider, text: notice, source: 'nudge', idle })
     .then((r) => { if (r.outcome === 'submitted') onSubmitted?.(); })
     .catch((e) => console.warn(`[worker-wake] notice failed for ${ptyId}: ${e instanceof Error ? e.message : String(e)}`));
 }
@@ -8473,9 +8474,9 @@ function runWorkerWakeBeat(): void {
     const resumeSeq = closingTime.pendingLaunchResumeSeq(agentId);
     if (resumeSeq !== null) {
       console.log(`[worker-wake] nudging ${agentId} on ${ptyId} for pending control event`);
-      nudgeWorkerNotice(ptyId, CONTROL_EVENT_PENDING_NUDGE, () => {
+      nudgeWorkerNotice(ptyId, CONTROL_EVENT_PENDING_NUDGE, { onSubmitted: () => {
         if (ptyForAgent(agentId) === ptyId) workerWake.submitted(agentId, [], resumeSeq);
-      });
+      } });
       continue;
     }
     // Re-read at delivery time, not from the facts snapshot: the agent may have
