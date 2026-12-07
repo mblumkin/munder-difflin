@@ -61,7 +61,9 @@ async function runGit(cwd: string, args: string[], timeoutMs = 8000): Promise<Gi
     });
   }).then(async (answer): Promise<GitRun> => {
     // Never swallowed: a run that worked and left its settings behind says so.
-    const { settings } = await safe.done();
+    let settings;
+    try { ({ settings } = await safe.done()); }
+    catch (error) { return { ok: false, error: String(error) }; }
     if (settings !== 'not-carried') return answer;
     console.warn(`[git] ${args[0] ?? ''}: the settings git wrote during this run were not carried to the repository's config`);
     return answer.ok ? { ...answer, settingsNotCarried: true } : answer;
