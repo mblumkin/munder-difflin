@@ -266,6 +266,8 @@ export function IdePanel() {
   }, []);
 
   // Refs so window/editor handlers always see current values without rebinding.
+  const duplicateSerial = useRef(0);
+  const pendingWrites = useRef(new Map<string, Promise<boolean>>());
   const tabsRef = useRef(tabs); tabsRef.current = tabs;
   const activeKeyRef = useRef(activeKey); activeKeyRef.current = activeKey;
   const editBuffersRef = useRef(editBuffers); editBuffersRef.current = editBuffers;
@@ -495,8 +497,10 @@ export function IdePanel() {
     const src = tabsRef.current.find((tb) => tb.key === key);
     if (!src) return;
     if (src.mode === 'home') { openHome(); return; }
-    const n = tabsRef.current.filter((tb) => tb.rel === src.rel && tb.mode === src.mode).length + 1;
-    openTab(src.mode, src.rel, { ...src, key: `${src.key}#${n}` });
+    let copyKey: string;
+    do { copyKey = `${src.key}#${++duplicateSerial.current}`; }
+    while (tabsRef.current.some((tab) => tab.key === copyKey));
+    openTab(src.mode, src.rel, { ...src, key: copyKey });
   }, [openHome, openTab]);
 
   const onEditChange = useCallback((rel: string, value: string) => {
@@ -518,21 +522,39 @@ export function IdePanel() {
   const save = useCallback(async (rel: string): Promise<boolean> => {
     if (!root) return false;
     const buf = editBuffersRef.current[rel];
-    if (!buf || buf.status !== 'ready' || buf.content === buf.original) return true;
-    if (buf.saveState === 'saving') return false;
-    setEditBuffers((p) => ({ ...p, [rel]: { ...p[rel], saveState: 'saving' } }));
-    const res = await window.cth.writeFile(root, rel, buf.content);
-    if (res.ok) {
-      // original ← the exact snapshot written (buf.content captured at save-start), NOT p[rel].content:
-      // if the user typed during the in-flight write, those keystrokes stay in content and remain dirty
-      // (content !== original) so they're persisted on the next save instead of being silently dropped.
-      setEditBuffers((p) => ({ ...p, [rel]: { ...p[rel], original: buf.content, saveState: 'saved' } }));
-      setTimeout(() => setEditBuffers((p) => (p[rel] ? { ...p, [rel]: { ...p[rel], saveState: 'idle' } } : p)), 1200);
+    if (!buf || buf.status !== 'ready') return true;
+    const key = JSON.stringify([root, rel]);
+    const previous = pendingWrites.current.get(key);
+    if (!previous && buf.content === buf.original) return true;
+    const content = buf.content;
+    const update = (change: (buffer: EditBuffer) => EditBuffer) => {
+      setEditBuffers((p) => rootRef.current === root && p[rel]
+        ? { ...p, [rel]: change(p[rel]) } : p);
+    };
+    const write = async (): Promise<boolean> => {
+      if (previous) await previous;
+      update((b) => ({ ...b, saveState: 'saving' }));
+      try {
+        const res = await window.cth.writeFile(root, rel, content);
+        if (!res.ok) throw new Error(res.error);
+      } catch (error) {
+        update((b) => ({ ...b, saveState: 'error', error: String(error) }));
+        return false;
+      }
+      update((b) => ({ ...b, original: content, saveState: b.content === content ? 'saved' : 'idle' }));
+      setTimeout(() => update((b) => b.saveState === 'saved' && b.original === content
+        ? { ...b, saveState: 'idle' } : b), 1200);
+      if (rootRef.current !== root) return false;
       void refreshStatus();
-      return true;
+      return editBuffersRef.current[rel]?.content === content;
+    };
+    const current = write();
+    pendingWrites.current.set(key, current);
+    try {
+      return await current;
+    } finally {
+      if (pendingWrites.current.get(key) === current) pendingWrites.current.delete(key);
     }
-    setEditBuffers((p) => ({ ...p, [rel]: { ...p[rel], saveState: 'error', error: res.error } }));
-    return false;
   }, [root, refreshStatus]);
 
   useEffect(() => {
