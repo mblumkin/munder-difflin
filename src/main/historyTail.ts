@@ -77,11 +77,30 @@ function limitsOf(l: TailLimits = {}): Required<TailLimits> {
   };
 }
 
+class TranscriptShortRead extends Error {}
+
+function readExactly(fd: number, buf: Buffer, length: number, position: number): void {
+  let offset = 0;
+  while (offset < length) {
+    const count = readSync(fd, buf, offset, length - offset, position + offset);
+    if (!count) throw new TranscriptShortRead('Transcript ended during scan');
+    offset += count;
+  }
+}
+
+function retryShortRead<T>(scan: () => T, onRetry?: () => void): T {
+  try { return scan(); } catch (err) {
+    if (!(err instanceof TranscriptShortRead)) throw err;
+    onRetry?.();
+    return scan();
+  }
+}
+
 /** Is `at` inside a line (not a line start)? Only resync cursors are. */
 function midLine(fd: number, at: number, size: number): boolean {
   if (at <= 0 || at > size) return false;
   const b = Buffer.alloc(1);
-  readSync(fd, b, 0, 1, at - 1);
+  readExactly(fd, b, 1, at - 1);
   return b[0] !== 0x0a;
 }
 
@@ -97,6 +116,17 @@ function decode(parts: Buffer[]): string {
  * stops the scan once it says so.
  */
 export function readLinesBackward(
+  file: string,
+  from: number | null,
+  enough: (newestFirst: LineRef[]) => boolean,
+  limits?: TailLimits,
+  // Reset incremental consumers of enough() before retrying a truncated file.
+  onRetry?: () => void
+): ScanResult {
+  return retryShortRead(() => scanBackward(file, from, enough, limits), onRetry);
+}
+
+function scanBackward(
   file: string,
   from: number | null,
   enough: (newestFirst: LineRef[]) => boolean,
@@ -146,7 +176,7 @@ export function readLinesBackward(
     while (pos > 0 && !stopped) {
       const n = Math.min(buf.length, pos);
       pos -= n;
-      readSync(fd, buf, 0, n, pos);
+      readExactly(fd, buf, n, pos);
       bytesRead += n;
       let segEnd = n;
       for (let i = n - 1; i >= 0; i -= 1) {
@@ -193,6 +223,10 @@ export function readLinesBackward(
  * when the file has not grown past `after`.
  */
 export function readLinesForward(file: string, after: number, limits?: TailLimits): ScanResult {
+  return retryShortRead(() => scanForward(file, after, limits));
+}
+
+function scanForward(file: string, after: number, limits?: TailLimits): ScanResult {
   const { budget, maxLine, skipMax, chunk } = limitsOf(limits);
   const fd = openSync(file, 'r');
   try {
@@ -215,7 +249,7 @@ export function readLinesForward(file: string, after: number, limits?: TailLimit
     let stopped = false;
     while (pos < size && !stopped) {
       const n = Math.min(buf.length, size - pos);
-      readSync(fd, buf, 0, n, pos);
+      readExactly(fd, buf, n, pos);
       bytesRead += n;
       let segStart = 0;
       for (let i = 0; i < n; i += 1) {

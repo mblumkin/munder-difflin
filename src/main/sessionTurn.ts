@@ -55,7 +55,10 @@ export function sessionTurnRead(file: string, since: number): TurnRead {
     if (!m) return false;
     found = m.kind === 'prompt' && m.at >= since;
     return true;
-  }, { budget: SESSION_TURN_TAIL_BYTES });
+  }, { budget: SESSION_TURN_TAIL_BYTES }, () => {
+    seen = 0;
+    found = null;
+  });
   if (found !== null) return found ? 'open' : 'closed';
   return scan.start > 0 ? 'not-found' : 'closed';
 }

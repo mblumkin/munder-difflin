@@ -276,7 +276,11 @@ export class HistoryService {
           count += items.length;
         }
         return count >= limit;
-      }, this.limits);
+      }, this.limits, () => {
+        groups.length = 0;
+        seen = 0;
+        count = 0;
+      });
       const items = groups.reverse().flat();
       return { ...head(res.generation), items, start: res.start, end: res.end, atStart: res.start === 0, size: res.size };
     } catch {
