@@ -246,8 +246,7 @@ export function planReap(
   let dailyUsed = 0;
 
   sorted.forEach((f, i) => {
-    if (i < max) { keep.push(f.name); daysKept.add(dayKey(f.mtimeMs)); return; }
-    if (nowMs - f.mtimeMs < minAge) { keep.push(f.name); return; }
+    if (i < max || nowMs - f.mtimeMs < minAge) { keep.push(f.name); daysKept.add(dayKey(f.mtimeMs)); return; }
     if (dailyUsed < dailyBudget) {
       const k = dayKey(f.mtimeMs);
       if (!daysKept.has(k)) {
@@ -445,8 +444,15 @@ export function retentionLine(o: RetentionOutcome): string {
 /** The whole sweep in one sentence. User visible, so no dashes. */
 export function retentionSummary(outcomes: readonly RetentionOutcome[]): string {
   const worked = outcomes.filter((o) => !o.refused && (o.removed > 0 || o.freedBytes > 0));
-  if (worked.length === 0) return 'Every store on disk is already inside its limit.';
+  const skipped = outcomes.filter((o) => o.refused).map(retentionLine).join(' ');
+  if (worked.length === 0) {
+    if (!skipped) return 'Every store on disk is already inside its limit.';
+    const checked = outcomes.filter((o) => !o.refused).length;
+    if (!checked) return skipped;
+    const within = checked === 1 ? '1 checked store is inside its limit.' : `${checked} checked stores are inside their limits.`;
+    return `${within} ${skipped}`;
+  }
   const freed = worked.reduce((n, o) => n + o.freedBytes, 0);
   const stores = worked.length === 1 ? '1 store' : `${worked.length} stores`;
-  return `Trimmed ${stores} and freed ${formatBytes(freed)}.`;
+  return [`Trimmed ${stores} and freed ${formatBytes(freed)}.`, skipped].filter(Boolean).join(' ');
 }
