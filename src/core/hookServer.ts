@@ -174,6 +174,9 @@ export class HookServer {
   /** agentId to the model last seen running, so the renderer is told on CHANGE
    *  and not on every status line tick (0.5.3 bug 2). */
   private modelById = new Map<string, string>();
+  reportedModel(id: string): string | undefined { return this.modelById.get(id); }
+  forgetModel(id: string): void { this.modelById.delete(id); }
+  modelSavedForNextStart?: (id: string) => boolean;
   /** The goal last delivered to each agent's current session. Goals are durable
    *  roster state, so repeating an unchanged multi-kilobyte briefing on every
    *  prompt only bloats the transcript. One entry per agent is sufficient: an
@@ -650,7 +653,7 @@ export class HookServer {
     const liveModel = liveModelOf(p);
     if (agentId && liveModel && this.modelById.get(agentId) !== liveModel) {
       this.modelById.set(agentId, liveModel);
-      this.getWebContents()?.send('hive:modelUpdate', { agentId, model: liveModel });
+      if (!this.modelSavedForNextStart?.(agentId)) this.getWebContents()?.send('hive:modelUpdate', { agentId, model: liveModel });
     }
 
     if (event === 'Status') {

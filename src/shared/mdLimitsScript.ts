@@ -20,7 +20,8 @@
  * signed in here, and their models (core/engineModels.ts). Both answers carry `engines`, `readAt`, `where` and
  * `text`, so one script reads either. Each part below is put into the script as written, backslashes and all.
  */
-interface BrokerReadTool {
+interface BrokerTool {
+  seatModel?: boolean;
   name: string;
   route: string;
   about: string;
@@ -29,12 +30,11 @@ interface BrokerReadTool {
   tooOld: string;
 }
 
-function brokerReadScript(t: BrokerReadTool): string {
+function brokerScript(t: BrokerTool): string {
   return String.raw`#!/usr/bin/env node
 'use strict';
 /* ${t.name}: ${t.about}
- *   ${t.name}          ${t.table}
- *   ${t.name} --json   the same as JSON
+ *   ${t.name} ${t.seatModel ? '<seat-id> <model-id>' : '[--json]'}    ${t.table}
  * Written by the app; rewritten at each start. */
 const fs = require('node:fs');
 const http = require('node:http');
@@ -91,11 +91,11 @@ function viaSandboxProxy(opts) {
   return Object.assign({}, opts, { host: proxy.hostname.replace(/^\[|\]$/g, ''), port: Number(proxy.port) || 80, path: 'http://' + target + opts.path, headers });
 }
 
-function get(creds) {
+function request(creds, body) {
   return new Promise((resolve) => {
     const u = new URL(creds.url);
     const req = http.request(viaSandboxProxy({
-      method: 'GET',
+      method: body ? 'POST' : 'GET',
       host: u.hostname.replace(/^\[|\]$/g, ''),
       port: Number(u.port),
       path: '${t.route}',
@@ -113,7 +113,7 @@ function get(creds) {
     });
     req.on('timeout', () => { req.destroy(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })); });
     req.on('error', (e) => resolve({ netError: e }));
-    req.end();
+    req.end(body);
   });
 }
 
@@ -125,27 +125,30 @@ function stale(r) {
 
 async function main() {
   const args = process.argv.slice(2);
+  const usage = '${t.name} ${t.seatModel ? '<seat-id> <model-id>' : '[--json]'}';
   if (args.includes('-h') || args.includes('--help')) {
-    process.stdout.write('usage: ${t.name} [--json]\n${t.help}\n');
+    process.stdout.write('usage: ' + usage + '\n${t.help}\n');
     return;
   }
-  const unknown = args.filter((a) => a !== '--json');
-  if (unknown.length) fail('unknown option ' + unknown[0] + '; usage: ${t.name} [--json]');
+  let payload;
+  ${t.seatModel ? `if (args.length !== 2) fail('usage: ' + usage);
+  payload = JSON.stringify({ seat: args[0], model: args[1] });` : `const unknown = args.filter((a) => a !== '--json');
+  if (unknown.length) fail('unknown option ' + unknown[0] + '; usage: ' + usage);`}
   let creds = fromEnv() || fromFile();
   if (!creds) fail('cannot reach the app: MD_BROKER_URL and MD_BROKER_TOKEN are not set and $AGENT_DIR/.broker cannot be read. Run this from an agent the app started.');
-  let r = await get(creds);
+  let r = await request(creds, payload);
   if (stale(r)) {
     const again = fromFile();
     if (again && !(creds.from === 'file' && again.url === creds.url && again.token === creds.token)) {
       creds = again;
-      r = await get(creds);
+      r = await request(creds, payload);
     }
   }
   if (r.netError) fail('cannot reach the app at ' + creds.url + ' (' + (r.netError.code || 'no answer') + '). Is it still running?');
-  if (r.status === 404) fail('${t.tooOld}');
+  if (r.status === 404 && !(r.json && r.json.error && payload)) fail('${t.tooOld}');
   const body = r.json;
-  if (r.status !== 200 || !body || !Array.isArray(body.engines)) fail((body && typeof body.error === 'string' && body.error) || 'the app answered HTTP ' + r.status);
-  if (args.includes('--json')) {
+  if (r.status !== 200 || !body || ${t.seatModel ? "typeof body.text !== 'string'" : '!Array.isArray(body.engines)'}) fail((body && typeof body.error === 'string' && body.error) || 'the app answered HTTP ' + r.status);
+  if (!payload && args.includes('--json')) {
     process.stdout.write(JSON.stringify({ engines: body.engines, readAt: body.readAt, where: body.where }, null, 2) + '\n');
     return;
   }
@@ -156,7 +159,7 @@ main().catch((e) => fail(e && e.message ? e.message : String(e)));
 `;
 }
 
-export const MD_LIMITS_SCRIPT = brokerReadScript({
+export const MD_LIMITS_SCRIPT = brokerScript({
   name: 'md-limits',
   route: '/limits',
   about: "each engine's usage limits, as Munder Difflin last saw them.",
@@ -166,11 +169,19 @@ export const MD_LIMITS_SCRIPT = brokerReadScript({
 });
 
 /** `md-models`: the engines and their models, which are installed and signed in here (core/engineModels.ts). */
-export const MD_MODELS_SCRIPT = brokerReadScript({
+export const MD_MODELS_SCRIPT = brokerScript({
   name: 'md-models',
   route: '/models',
   about: 'the engines and their models, which are installed and signed in here.',
   table: 'the engines that can run here with their models, then the ones not installed',
   help: 'The engines and their models: which are installed and signed in here, and the ids a hire request names.',
   tooOld: 'this app or office does not list its engines and models yet (it needs 0.5.8 or later).'
+});
+
+// shortcut: applies at next start only; build the safe-boundary restart (design option 1) if god needs to move a live conversation
+export const MD_SEAT_MODEL_SCRIPT = brokerScript({
+  name: 'md-seat-model', route: '/seat-model', seatModel: true,
+  about: 'save a model for a seat’s next start.', table: 'save a model',
+  help: 'Save the model for the next start of a Claude or Codex seat. Orchestrator only.',
+  tooOld: 'this office does not support saving a seat model.'
 });

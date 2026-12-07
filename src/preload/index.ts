@@ -1297,6 +1297,11 @@ const api = {
   },
   /** The model an agent is actually running, sent when it CHANGES (0.5.3 bug 2):
    *  read from Claude Code's status line and from Codex's hook payloads. */
+  onHiveSeatModelSaved: (cb: (e: { id: string; provider: 'claude' | 'codex'; model: string }) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload);
+    ipcRenderer.on('hive:seatModelSaved', listener);
+    return () => ipcRenderer.removeListener('hive:seatModelSaved', listener);
+  },
   onHiveModelUpdate: (
     cb: (e: { agentId: string; model: string }) => void
   ): (() => void) => {

@@ -84,7 +84,7 @@ import { archiveFileName, PINNED_NOTES_CAP_BYTES, RAW_ARCHIVE_BASE, RULES_CAP_BY
 import { sectionsNeedSort } from './reflect';
 import { HANDOFF_FILE, HANDOFF_MAX_SECTIONS, handoffSeed } from '../shared/handoff';
 import { HIVE_COMPACT_SCRIPT } from '../shared/hiveCompact';
-import { MD_LIMITS_SCRIPT, MD_MODELS_SCRIPT } from '../shared/mdLimitsScript';
+import { MD_LIMITS_SCRIPT, MD_MODELS_SCRIPT, MD_SEAT_MODEL_SCRIPT } from '../shared/mdLimitsScript';
 import { limitsSummary } from '../shared/limitsText';
 import type { UsageLimitsSnapshot } from '../shared/usageLimits';
 import { cleanWorkId } from '../shared/workId';
@@ -1154,7 +1154,7 @@ export class HiveManager {
       writeFileSync(p, text, 'utf8');
       if (!win) chmodSync(p, 0o755);
     };
-    for (const [name, text] of [['md-limits', MD_LIMITS_SCRIPT], ['md-models', MD_MODELS_SCRIPT]] as const) {
+    for (const [name, text] of [['md-limits', MD_LIMITS_SCRIPT], ['md-models', MD_MODELS_SCRIPT], ['md-seat-model', MD_SEAT_MODEL_SCRIPT]] as const) {
       const script = join(root, 'bin', `${name}.cjs`);
       const launcher = join(dir, win ? `${name}.cmd` : name);
       const body = win
@@ -2856,7 +2856,7 @@ export class HiveManager {
       'LIVE ROSTER: you receive the live roster on every turn. Each row carries ctx NN%, that agent\'s context window occupancy. Prefer a low ctx agent for a big task; treat a near full one as busy even if its token count looks small.',
       'USAGE LIMITS: the live roster ends with a [LIMITS] line, each engine\'s use of the windows it reports, as last seen. Run `md-limits` for the resets and detail before a big dispatch and before starting temps; it reads what the app keeps and costs nothing. When an agent\'s engine is NEAR LIMIT, give the work to an agent on another engine or hold it until the reset, and start no temp on that engine.',
       `COMPACTING AN AGENT: when an agent's ctx is 30% or more, write ONE JSON file ${inRoot('compact-requests')}/<agent id>.json with "agent" (its id) and "reason". The app types that agent's own compact at its next idle prompt; nothing is wiped. Yourself included, at most once per agent in 10 minutes. An accepted request moves to compact-requests/.done/, a refused one to compact-requests/.failed/ with an "error" saying why. Clearing, below, is for when compacting has not helped.`,
-      `CLEARING AN AGENT, your last resort: when an agent's ctx stays near full after it has compacted and its work suffers, or the human asks you to, write ONE JSON file ${inRoot('clear-requests')}/<agent id>.json with "agent" (its id) and "reason". The app asks that agent to hand off, clears its context at its next idle moment, and keeps what it knew in last-session.md in its folder. Never for yourself, at most once per agent in 30 minutes. An accepted request moves to clear-requests/.done/, a refused one to clear-requests/.failed/ with an "error" saying why.`
+      `Use md-seat-model <seat-id> <model-id> to save a Claude or Codex worker’s model for its next start. md-models lists model ids. CLEARING AN AGENT, your last resort: when an agent's ctx stays near full after it has compacted and its work suffers, or the human asks you to, write ONE JSON file ${inRoot('clear-requests')}/<agent id>.json with "agent" (its id) and "reason". The app asks that agent to hand off, clears its context at its next idle moment, and keeps what it knew in last-session.md in its folder. Never for yourself, at most once per agent in 30 minutes. An accepted request moves to clear-requests/.done/, a refused one to clear-requests/.failed/ with an "error" saying why.`
     ] : [];
     const roleLine = meta.isGod
       ? ''

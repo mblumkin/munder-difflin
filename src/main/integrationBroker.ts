@@ -99,6 +99,7 @@ export interface IntegrationBrokerDeps {
    * key and no account. Absent: the route is 404.
    */
   models?: () => Promise<unknown>;
+  seatModel?: (workerId: string, body: unknown) => Promise<{ status: number; body: unknown }>;
   /**
    * 0.5.8: the inbound webhooks of this computer, for `GET /integrations`.
    * Only the fields the list reads (shared/integrationList.ts); a disabled
@@ -260,6 +261,13 @@ export class IntegrationBroker {
 
     const rawUrl = req.url ?? '';
     // 2a') 0.5.6: the keys and secrets routes. Who is asking is the token.
+    if (rawUrl === '/seat-model') {
+      const save = this.deps.seatModel;
+      if (!save) return IntegrationBroker.sendError(res, 404, 'not_found', 'seat model changes are unavailable');
+      if (req.method !== 'POST') return IntegrationBroker.sendError(res, 405, 'method_not_allowed', 'POST /seat-model');
+      void this.jsonRequest(req, res, body => save(cap.workerId, body), 'seat_model_failed', 'the seat model could not be saved');
+      return;
+    }
     const secretsRoute = /^\/secrets(?:\/(read))?\/?(?:\?[^#]*)?$/.exec(rawUrl);
     if (secretsRoute) {
       if (!this.deps.secrets) return IntegrationBroker.sendError(res, 404, 'not_found', 'keys and secrets are not available');
@@ -267,7 +275,7 @@ export class IntegrationBroker {
       const route = secretsRoute[1] === 'read' ? 'read' : 'list';
       if (route === 'read' && method !== 'POST') return IntegrationBroker.sendError(res, 405, 'method_not_allowed', 'POST {"name": "<NAME>"}');
       if (route === 'list' && method !== 'GET' && method !== 'POST') return IntegrationBroker.sendError(res, 405, 'method_not_allowed', 'GET /secrets lists the names');
-      void this.secretsRequest(req, res, cap.workerId, route);
+      void this.jsonRequest(req, res, body => this.deps.secrets!(cap.workerId, route, body), 'secrets_failed', 'the key could not be read');
       return;
     }
     // 2a'') 0.5.9: the engines' usage limits (md-limits), and 0.5.8 (hire-defaults-058) the engines and their
@@ -364,7 +372,7 @@ export class IntegrationBroker {
   /** One keys and secrets request: at most one short JSON body, handed to
    *  main with the worker id the token resolved to. The answer may hold a
    *  value, so it is never cached and never logged here. */
-  private async secretsRequest(req: IncomingMessage, res: ServerResponse, workerId: string, route: 'list' | 'read'): Promise<void> {
+  private async jsonRequest(req: IncomingMessage, res: ServerResponse, handle: (body: unknown) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>, errorCode: string, message: string): Promise<void> {
     let body: unknown = {};
     try {
       const raw = await readBodyCapped(req, MAX_SECRETS_BODY_BYTES);
@@ -375,12 +383,12 @@ export class IntegrationBroker {
       return IntegrationBroker.sendError(res, 400, 'bad_request', 'the body must be JSON');
     }
     try {
-      const r = await this.deps.secrets!(workerId, route, body);
+      const r = await handle(body);
       if (res.headersSent) return;
       res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(r.body));
     } catch {
-      IntegrationBroker.sendError(res, 500, 'secrets_failed', 'the key could not be read');
+      IntegrationBroker.sendError(res, 500, errorCode, message);
     }
   }
 

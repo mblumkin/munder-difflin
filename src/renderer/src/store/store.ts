@@ -5,6 +5,7 @@ import type { CustomAvatar } from '@shared/avatars';
 import { retireRestorableLists } from '@/hooks/restoreGate';
 import { setCustomAvatars } from '@/scene/office/avatarRegistry';
 import type { StatusKind } from '@/components/PixelBadge';
+import { commandWithModel } from '@shared/liveModel';
 import type { AgentProvider } from '@shared/agentProvider';
 import { agentExitOf, type AgentExit } from '@shared/agentExit';
 import type { HireManifest } from '@shared/hire';
@@ -306,6 +307,7 @@ interface State {
   /** Copy durable hive roles onto roster descriptions (and the reverse is a
    *  no-op when the roster already has a real job string). */
   syncDescriptionsFromRoles: (roles: Record<string, string>) => void;
+  saveSeatModel: (id: string, provider: 'claude' | 'codex', model: string) => void;
   /** Persist a display-name change to both the hive registry and renderer roster.
    *  The agent id and all id-derived paths remain unchanged. */
   renameAgent: (id: string, name: string) => Promise<{ ok: boolean; error?: string }>;
@@ -925,6 +927,17 @@ export const useStore = create<State>((set, get) => ({
       if (touchesDurableAgentField(patch)) persistAgents(agents, s.selectedId);
       return { agents };
     }),
+  saveSeatModel: (id, provider, model) => set(s => {
+    const apply = (rows: Agent[]) => rows.map(a => a.id === id && (!a.provider || a.provider === provider)
+      ? { ...a, model, ...(a.command?.trim() ? { command: commandWithModel(a.command, model, provider) } : {}) } : a);
+    const agents = apply(s.agents);
+    const archivedAgents = apply(s.archivedAgents);
+    const restorableAgents = apply(s.restorableAgents);
+    persistAgents(agents, s.selectedId);
+    persistArchived(archivedAgents);
+    persistRestorable(restorableAgents);
+    return { agents, archivedAgents, restorableAgents };
+  }),
   syncDescriptionsFromRoles: (roles) =>
     set((s) => {
       const apply = (list: Agent[]): Agent[] => {

@@ -833,6 +833,10 @@ export function useHive(config: HarnessConfig | null): void {
   }, []);
 
   useEffect(() => {
+    return window.cth.onHiveSeatModelSaved(({ id, provider, model }) => useStore.getState().saveSeatModel(id, provider, model));
+  }, []);
+
+  useEffect(() => {
     // 0.5.3 bug 2(a): the model the agent is actually running, told to us when it
     // changes. The sidebar is a pure function of the store's `model`, so this is
     // what makes a `/model` inside the CLI show up. The saved command is rewritten
