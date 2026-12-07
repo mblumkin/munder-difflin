@@ -5,7 +5,7 @@
  *
  * The events are the hive's log.jsonl lines (shared/integrationActivity.ts
  * says which line is which item). The log only grows, so only its tail is
- * read, asynchronously: ACTIVITY_TAIL_BYTES at most, never the whole file. A
+ * read, asynchronously: up to ACTIVITY_TAIL_BYTES plus one byte to check the line boundary. A
  * missing or unreadable log is an empty list, never an error.
  *
  * Also the gate for the one log line a refused webhook call writes: a caller
@@ -37,16 +37,19 @@ export async function readLogTail(path: string, maxBytes: number = ACTIVITY_TAIL
     const { size } = await fh.stat();
     const len = Math.min(size, Math.max(0, Math.floor(maxBytes)));
     if (len <= 0) return '';
-    const buf = Buffer.allocUnsafe(len);
+    const start = size - len;
+    const lookbehind = start > 0 ? 1 : 0;
+    const buf = Buffer.allocUnsafe(len + lookbehind);
     let got = 0;
-    while (got < len) {
-      const { bytesRead } = await fh.read(buf, got, len - got, size - len + got);
+    while (got < buf.length) {
+      const { bytesRead } = await fh.read(buf, got, buf.length - got, start - lookbehind + got);
       if (bytesRead <= 0) break;
       got += bytesRead;
     }
-    let text = buf.toString('utf8', 0, got);
+    if (got <= lookbehind) return '';
+    let text = buf.toString('utf8', lookbehind, got);
     // Started inside a line: that line is cut, so it goes.
-    if (size > len) {
+    if (lookbehind && buf[0] !== 10) {
       const nl = text.indexOf('\n');
       text = nl < 0 ? '' : text.slice(nl + 1);
     }
