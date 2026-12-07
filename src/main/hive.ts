@@ -5324,6 +5324,10 @@ export class HiveManager {
       } else {
         add = await this.git(['add', '-A'], root);
       }
+      if (!add.ok) {
+        await sleep(50 * (attempt + 1));
+        continue;
+      }
       const commit = await this.git(['commit', '-q', '-m', message], root);
       if (commit.ok) { this.maybeScheduleMaintenanceGc(root); return; }
       if (/nothing to commit/i.test(commit.out + commit.err)) return;
@@ -5336,7 +5340,7 @@ export class HiveManager {
       // commit" case, there IS something real to commit here, so silently
       // returning would leave it uncommitted until some unrelated later
       // commit() happens to sweep it up instead of fixing it now.
-      if (!add.ok || /index\.lock/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
+      if (/index\.lock/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
         await sleep(50 * (attempt + 1));
         continue;
       }
