@@ -202,10 +202,14 @@ export class HistoryService {
       const home = this.deps.codexHomeFor(agentId);
       if (!home) return null;
       const roots = codexRoots(home);
+      const hook = hookOk ? realInside(roots, hookPath) : null;
+      if (sid && hook) {
+        const name = path.basename(hook);
+        if (name.startsWith('rollout-') && name.endsWith(`-${sid}.jsonl`)) return { file: hook };
+      }
       const byId = sid ? findCodexRollout(home, sid) : null;
       const byIdReal = byId ? realInside(roots, byId) : null;
       if (byIdReal) return { file: byIdReal };
-      const hook = hookOk ? realInside(roots, hookPath) : null;
       if (hook) return { file: hook };
       // The newest rollout is a guess, and only for an agent with no session
       // id: with one, the newest is another session's (the last one's), shown
@@ -243,21 +247,21 @@ export class HistoryService {
     const limit = Math.max(1, Math.min(HISTORY_PAGE_MAX, limitRaw));
     const after = offsetArg(r.after);
     const before = offsetArg(r.before);
-    const head = {
+    const head = (generation: string) => ({
       ok: true as const,
       provider,
-      fileId: createHash('sha1').update(path.resolve(file)).digest('hex').slice(0, 12),
+      fileId: createHash('sha1').update(path.resolve(file)).update('\0').update(generation).digest('hex').slice(0, 12),
       fileName: path.basename(file)
-    };
+    });
     try {
       const clean = (items: HistoryItem[]): HistoryItem[] => (this.deps.redact ? items.map((i) => ({ ...i, text: this.deps.redact!(i.text) })) : items);
       const toItems = (lines: LineRef[]): HistoryItem[] => clean(lines.flatMap((l) => normalizeLine(provider, l.text, l.offset)));
       if (after !== undefined) {
-        const size = statSync(file).size;
-        // Smaller than where we were: truncated or replaced. The view reloads the tail.
-        if (size < after) return { ...head, items: [], start: 0, end: 0, atStart: false, size, reset: true };
         const res = readLinesForward(file, after, this.limits);
-        return { ...head, items: toItems(res.lines), start: res.start, end: res.end, atStart: res.start === 0, size: res.size };
+        const size = res.size;
+        // Smaller than where we were: truncated or replaced. The view reloads the tail.
+        if (size < after) return { ...head(res.generation), items: [], start: 0, end: 0, atStart: false, size, reset: true };
+        return { ...head(res.generation), items: toItems(res.lines), start: res.start, end: res.end, atStart: res.start === 0, size: res.size };
       }
       // Each line is normalised once, as it is met (newest first), so the scan can stop
       // as soon as the page is full.
@@ -274,7 +278,7 @@ export class HistoryService {
         return count >= limit;
       }, this.limits);
       const items = groups.reverse().flat();
-      return { ...head, items, start: res.start, end: res.end, atStart: res.start === 0, size: res.size };
+      return { ...head(res.generation), items, start: res.start, end: res.end, atStart: res.start === 0, size: res.size };
     } catch {
       return { ok: false, reason: 'unreadable' };
     }

@@ -54,6 +54,8 @@ export interface LineRef {
 }
 
 export interface ScanResult {
+  /** Identity of the open handle used for this scan. */
+  generation: string;
   /** Oldest first. */
   lines: LineRef[];
   /** The window covered, [start, end): both are line boundaries. */
@@ -103,7 +105,9 @@ export function readLinesBackward(
   const { budget, maxLine, skipMax, chunk } = limitsOf(limits);
   const fd = openSync(file, 'r');
   try {
-    const size = fstatSync(fd).size;
+    const stat = fstatSync(fd, { bigint: true });
+    const size = Number(stat.size);
+    const generation = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
     const top = from === null ? size : Math.max(0, Math.min(from, size));
     // `from` inside a line: a resync cursor (see RESYNC). The window ends exactly there, and
     // the rest of that oversized line (back to its start) is skipped, not treated as a fragment.
@@ -178,7 +182,7 @@ export function readLinesBackward(
     // Stopped INSIDE an oversized line: hand back the furthest byte scanned (a resync cursor),
     // so the next older page carries on from there instead of rescanning the same bytes.
     const start = stopped && oversized && end !== null ? pos : Math.min(boundary, windowEnd);
-    return { lines: out, start, end: windowEnd, size, skipped, bytesRead };
+    return { generation, lines: out, start, end: windowEnd, size, skipped, bytesRead };
   } finally {
     closeSync(fd);
   }
@@ -192,10 +196,12 @@ export function readLinesForward(file: string, after: number, limits?: TailLimit
   const { budget, maxLine, skipMax, chunk } = limitsOf(limits);
   const fd = openSync(file, 'r');
   try {
-    const size = fstatSync(fd).size;
+    const stat = fstatSync(fd, { bigint: true });
+    const size = Number(stat.size);
+    const generation = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
     const out: LineRef[] = [];
     const startAt = Math.max(0, after);
-    if (size <= startAt) return { lines: out, start: startAt, end: startAt, size, skipped: 0, bytesRead: 0 };
+    if (size <= startAt) return { generation, lines: out, start: startAt, end: startAt, size, skipped: 0, bytesRead: 0 };
     let skipped = 0;
     let bytesRead = 0;
     let pos = startAt;
@@ -243,7 +249,7 @@ export function readLinesForward(file: string, after: number, limits?: TailLimit
     // Whatever is carried has no newline yet: still being written. Not returned. Inside an
     // oversized line, hand back the furthest byte scanned (a resync cursor) so the next read
     // does not rescan it.
-    return { lines: out, start: startAt, end: oversized ? pos : boundary, size, skipped, bytesRead };
+    return { generation, lines: out, start: startAt, end: oversized ? pos : boundary, size, skipped, bytesRead };
   } finally {
     closeSync(fd);
   }
