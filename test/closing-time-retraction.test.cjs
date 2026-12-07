@@ -31,7 +31,9 @@ function fixture() {
   return { control, controller, sent };
 }
 
-test('cancel supersedes a delivered steer and replaces an undelivered steer', () => {
+test('cancel supersedes a delivered steer and replaces an undelivered steer', { timeout: 5000 }, (t) => {
+  // A failed assertion before cancel() must not leave the six-minute shutdown timer alive.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { control, controller, sent } = fixture();
   assert.deepEqual(controller.start(), { ok: true });
 
