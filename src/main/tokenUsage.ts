@@ -22,6 +22,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { DamagedFiles, shapeProblem } from './damagedFile';
 import type { AgentUsageSample } from './usage';
 
 const QUARTER = 15 * 60_000;
@@ -41,54 +42,100 @@ export function workTokens(s: Pick<AgentUsageSample, 'input' | 'output' | 'cache
   return n(s.input) + n(s.output) + n(s.cacheCreation);
 }
 
+interface Reading {
+  agent: string;
+  session: string;
+  value: number;
+  now: number;
+}
+
+interface Ledger {
+  state: State;
+  loaded: boolean;
+  dirty: boolean;
+  lastWrite: number;
+  // Before the first successful read, only the delta for each agent's first
+  // sample depends on disk. Later deltas can already be bucketed normally.
+  first: Map<string, Reading>;
+}
+
+function emptyState(): State {
+  return { v: 1, last: {}, buckets: {} };
+}
+
+function addTokens(state: State, agent: string, quarter: string, value: number): void {
+  const mine = (state.buckets[agent] ??= {});
+  mine[quarter] = (mine[quarter] ?? 0) + value;
+}
+
+function applyReading(state: State, r: Reading): number {
+  const prev = state.last[r.agent];
+  let add = 0;
+  if (prev) {
+    const reset = prev.session !== r.session || r.value < prev.value;
+    add = reset ? r.value : r.value - prev.value;
+  }
+  state.last[r.agent] = { session: r.session, value: r.value };
+  if (add) addTokens(state, r.agent, String(Math.floor(r.now / QUARTER) * QUARTER), add);
+  return add;
+}
+
 export class TokenUsage {
-  private state: State | null = null;
-  private stateFile: string | null = null;
-  private dirty = false;
-  private lastWrite = 0;
+  private readonly ledgers = new Map<string | null, Ledger>();
 
   constructor(private readonly file: () => string | null) {}
 
-  private load(): State {
-    const f = this.file();
-    if (this.state && f === this.stateFile) return this.state;
-    this.stateFile = f;
-    let s: State = { v: 1, last: {}, buckets: {} };
-    if (f) {
-      try {
-        const raw = JSON.parse(readFileSync(f, 'utf8')) as Partial<State>;
-        if (raw && typeof raw === 'object') s = { v: 1, last: raw.last ?? {}, buckets: raw.buckets ?? {} };
-      } catch { /* none yet */ }
+  private load(f: string | null): Ledger {
+    let ledger = this.ledgers.get(f);
+    if (!ledger) {
+      ledger = { state: emptyState(), loaded: !f, dirty: false, lastWrite: 0, first: new Map() };
+      this.ledgers.set(f, ledger);
     }
-    this.state = s;
-    return s;
+    if (ledger.loaded || !f) return ledger;
+    let disk = emptyState();
+    let bytes: Buffer | undefined;
+    try {
+      bytes = readFileSync(f);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return ledger;
+    }
+    if (bytes) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(bytes.toString('utf8')); } catch { /* quarantine below */ }
+      if (shapeProblem(parsed, 'object')) {
+        if (!DamagedFiles.saveDamagedCopy(f, bytes)) return ledger;
+      } else {
+        const raw = parsed as Partial<State>;
+        disk = { v: 1, last: raw.last ?? {}, buckets: raw.buckets ?? {} };
+      }
+    }
+    for (const r of ledger.first.values()) applyReading(disk, r);
+    for (const [agent, quarters] of Object.entries(ledger.state.buckets)) {
+      for (const [quarter, value] of Object.entries(quarters)) addTokens(disk, agent, quarter, value);
+    }
+    Object.assign(disk.last, ledger.state.last);
+    ledger.first.clear();
+    ledger.state = disk;
+    ledger.loaded = true;
+    return ledger;
   }
 
   /** One live sample from the beat. Answers the work tokens it added. */
   record(sample: AgentUsageSample, now: number): number {
     if (!sample.sessionId) return 0;
-    const s = this.load();
-    const value = workTokens(sample);
-    const prev = s.last[sample.agentId];
-    let add = 0;
-    if (prev) add = prev.session !== sample.sessionId || value < prev.value ? value : value - prev.value;
-    if (!prev || prev.session !== sample.sessionId || prev.value !== value) {
-      s.last[sample.agentId] = { session: sample.sessionId, value };
-      this.dirty = true;
-    }
-    if (add > 0) {
-      const key = String(Math.floor(now / QUARTER) * QUARTER);
-      const mine = (s.buckets[sample.agentId] ??= {});
-      mine[key] = (mine[key] ?? 0) + add;
-      this.dirty = true;
-    }
-    return add > 0 ? add : 0;
+    const ledger = this.load(this.file());
+    const r = { agent: sample.agentId, session: sample.sessionId, value: workTokens(sample), now };
+    const prev = ledger.state.last[r.agent];
+    if (prev?.session === r.session && prev.value === r.value) return 0;
+    if (!ledger.loaded && !prev) ledger.first.set(r.agent, r);
+    ledger.dirty = true;
+    return applyReading(ledger.state, r);
   }
 
   /** Tokens this agent used from `start` on, by whole quarter hours: the
    *  quarter `start` falls in counts. */
   usedSince(agentId: string, start: number): number {
-    const mine = this.load().buckets[agentId];
+    const mine = this.load(this.file()).state.buckets[agentId];
     if (!mine) return 0;
     const from = Math.floor(start / QUARTER) * QUARTER;
     let sum = 0;
@@ -99,10 +146,17 @@ export class TokenUsage {
   /** Write when something changed and a minute has passed, or `force`.
    *  Quarters past the window go first. */
   flush(now: number, force = false): void {
-    if (!this.dirty || (!force && now - this.lastWrite < WRITE_EVERY_MS)) return;
-    const f = this.file();
-    if (!f) return;
-    const s = this.load();
+    const current = this.file();
+    for (const [f, ledger] of this.ledgers) {
+      if (f && ledger.dirty && (force || now - ledger.lastWrite >= WRITE_EVERY_MS)) {
+        if (this.load(f).loaded) this.write(f, ledger, now);
+      }
+      if (f !== current && (!f || !ledger.dirty)) this.ledgers.delete(f);
+    }
+  }
+
+  private write(f: string, ledger: Ledger, now: number): void {
+    const s = ledger.state;
     for (const [id, mine] of Object.entries(s.buckets)) {
       for (const k of Object.keys(mine)) if (now - Number(k) > KEEP_MS) delete mine[k];
       if (!Object.keys(mine).length) delete s.buckets[id];
@@ -112,8 +166,8 @@ export class TokenUsage {
       const tmp = `${f}.tmp`;
       writeFileSync(tmp, JSON.stringify(s), 'utf8');
       renameSync(tmp, f);
-      this.dirty = false;
-      this.lastWrite = now;
+      ledger.dirty = false;
+      ledger.lastWrite = now;
     } catch { /* the next beat tries again */ }
   }
 }

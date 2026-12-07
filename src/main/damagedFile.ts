@@ -176,20 +176,25 @@ export class DamagedFiles {
     return null;
   }
 
+  /** Preserve the exact contents before an owner replaces a damaged file. */
+  static saveDamagedCopy(p: string, raw: string | Buffer): string | null {
+    const to = damagedCopyPath(p);
+    try {
+      writeFileSync(to, raw, { flag: 'wx' });
+      return basename(to);
+    } catch (error) {
+      console.error(`[damaged-file] could not copy ${basename(p)}:`, error);
+      return null;
+    }
+  }
+
   private note(p: string, id: string | null, raw: string | null, error: string): void {
     const prev = this.issues.get(p);
     let copy = prev?.copy ?? null;
     // One copy per spell of damage, of exactly the text that was judged.
     if (raw !== null && !this.copied.has(p)) {
       this.copied.add(p);
-      const to = damagedCopyPath(p);
-      try {
-        writeFileSync(to, raw, { flag: 'wx' });
-        copy = basename(to);
-      } catch (copyError) {
-        copy = null;
-        console.error(`[damaged-file] could not copy ${basename(p)}:`, copyError);
-      }
+      copy = DamagedFiles.saveDamagedCopy(p, raw);
     }
     const issue = { file: basename(p), copy, error, id };
     const isNew = !prev || prev.error !== error || prev.copy !== copy;
