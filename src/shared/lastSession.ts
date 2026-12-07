@@ -86,7 +86,7 @@ export function earlierTranscripts(existing: string): string[] {
     if (l.startsWith('## ')) { inEarlier = l === '## Earlier sessions'; continue; }
     if (inEarlier && l.startsWith('- ')) out.push(l.slice(2).trim());
   }
-  return out.filter((p, i) => p && out.indexOf(p) === i);
+  return out.filter((p, i) => p && p !== 'the app was not told where this session was kept.' && out.indexOf(p) === i);
 }
 
 const REASONS: Record<HandoffReason, string> = {
@@ -119,7 +119,7 @@ export function lastSessionText(f: LastSessionFacts): string {
     '',
     f.transcriptPath
       ? `- Full conversation: ${f.transcriptPath}`
-      : '- Full conversation: the app was not told where this session was kept.',
+      : 'The app was not told where this session was kept.',
     '  Search it for a phrase when you need exact words. It can be very large: never read it whole.',
     '- To reopen it, type /resume in your terminal.',
     ''

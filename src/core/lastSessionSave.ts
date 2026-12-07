@@ -9,9 +9,11 @@
  * is written only inside the agent's own folder, never through a link.
  * Anything less writes nothing. The clear it follows never waits for it.
  */
+import { randomUUID } from 'node:crypto';
 import { createReadStream, lstatSync, realpathSync } from 'node:fs';
-import { open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface as readLines } from 'node:readline';
 import { HANDOFF_FILE } from '../shared/handoff';
 import { LAST_SESSION_FILE, SummaryScan, earlierTranscripts, lastSessionText, type PendingSave } from '../shared/lastSession';
@@ -51,13 +53,38 @@ function transcriptIn(file: string | undefined, root: string): string | null {
   }
 }
 
-/**
- * Write last-session.md at `target`, an absolute path. Answers what was
- * written, or null when the rule wrote nothing; throws only when the write
- * itself fails.
- */
+async function readEarlierTranscripts(file: string): Promise<string[]> {
+  let code: string | undefined;
+  for (const waitMs of [0, 100, 500]) {
+    if (waitMs) await delay(waitMs);
+    try {
+      return earlierTranscripts(await readFile(file, 'utf8'));
+    } catch (err) {
+      code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return [];
+    }
+  }
+  console.warn(`[last-session] History unreadable at ${file} (${code ?? 'unknown error'}); saving current handoff without earlier links.`);
+  return [];
+}
+
+const pendingWrites = new Map<string, Promise<LastSessionSaved | null>>();
+
+/** Serialize each agent's handoffs in clear order. Other agents save independently. */
 export async function saveLastSessionAt(target: string, save: PendingSave, strict?: LastSessionStrict): Promise<LastSessionSaved | null> {
   if (!path.isAbsolute(target)) return null;
+  let key = path.normalize(target);
+  try { key = path.join(realpathSync(path.dirname(target)), path.basename(target)); } catch { /* checked by the write */ }
+  const previous = pendingWrites.get(key);
+  const run = () => writeLastSession(target, save, strict);
+  const current = previous ? previous.then(run, run) : run();
+  pendingWrites.set(key, current);
+  try { return await current; } finally {
+    if (pendingWrites.get(key) === current) pendingWrites.delete(key);
+  }
+}
+
+async function writeLastSession(target: string, save: PendingSave, strict?: LastSessionStrict): Promise<LastSessionSaved | null> {
   let transcript = save.transcriptPath;
   let file = target;
   if (strict) {
@@ -85,18 +112,16 @@ export async function saveLastSessionAt(target: string, save: PendingSave, stric
       if (strict) return null;
     }
   }
-  let earlier: string[] = [];
-  try { earlier = earlierTranscripts(await readFile(file, 'utf8')); } catch { /* the first clear */ }
-  const tmp = `${file}.${process.pid}.tmp`;
+  const earlier = await readEarlierTranscripts(file);
   const text = lastSessionText({ clearedAt, reason: save.reason, work: save.work, transcriptPath: transcript, summary: scan.latest, earlier });
-  if (strict) {
-    // Made new: a file or link left at this name is removed, never written through.
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  const handle = await open(tmp, 'wx', strict ? 0o600 : 0o666);
+  try {
+    try { await handle.writeFile(text, 'utf8'); } finally { await handle.close(); }
+    await rename(tmp, file);
+  } catch (err) {
     await unlink(tmp).catch(() => undefined);
-    const h = await open(tmp, 'wx', 0o600);
-    try { await h.writeFile(text, 'utf8'); } finally { await h.close(); }
-  } else {
-    await writeFile(tmp, text, 'utf8');
+    throw err;
   }
-  await rename(tmp, file);
   return { reason: save.reason, summary: scan.latest ? (scan.latest.text.trim() ? 'text' : 'unreadable') : 'none' };
 }
