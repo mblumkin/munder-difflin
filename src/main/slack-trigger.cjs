@@ -77,6 +77,11 @@ class SeenEvents {
     return false;
   }
 
+  /** A reserved delivery failed. Let the next sweep hand it on again. */
+  forget(key) {
+    if (this._set.delete(key)) this._order.splice(this._order.indexOf(key), 1);
+  }
+
   get size() { return this._set.size; }
 }
 
