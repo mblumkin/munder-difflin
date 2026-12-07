@@ -33,7 +33,7 @@ const ts = require('typescript');
 
 const SHARED = path.join(__dirname, '..', 'src', 'shared');
 const out = makeTempDir(path.join(os.tmpdir(), 'presetcat-'));
-for (const name of ['claudeCommands', 'codexCommands', 'grokCommands', 'agentProvider']) {
+for (const name of ['commandLine', 'claudeCommands', 'codexCommands', 'grokCommands', 'agentProvider']) {
   const js = ts.transpileModule(fs.readFileSync(path.join(SHARED, `${name}.ts`), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;

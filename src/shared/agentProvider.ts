@@ -12,6 +12,7 @@
  * the two reconcile cleanly — this build adds the `antigravity` preset alongside
  * the existing `codex` preset.
  */
+import { tokenizeCommand } from './commandLine';
 import type { CmdGroup } from './claudeCommands';
 import { COMMAND_GROUPS as CLAUDE_COMMAND_GROUPS } from './claudeCommands';
 import { CODEX_COMMAND_GROUPS } from './codexCommands';
@@ -687,7 +688,7 @@ export function canReceiveInbox(provider: AgentProvider | undefined): boolean {
 
 /** The bare executable from a command string ('agy --model x' → 'agy'). */
 function commandBinary(command: string | undefined): string {
-  const first = (command ?? '').trim().split(/\s+/)[0] ?? '';
+  const first = tokenizeCommand(command ?? '')[0] ?? '';
   // strip a path + extension so 'C:\...\agy.exe' and '/usr/bin/claude' both map
   const leaf = first.split(/[\\/]/).pop() ?? first;
   return leaf.replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
@@ -771,7 +772,9 @@ export function argsWithAutoModeFlag(args: string[], autoMode: boolean, provider
   const flag = autoModeFlagForProvider(provider);
   if (!flag) return args;
   if (hasAutoModeStance(args, provider)) return args;
-  return [...args, ...flag.trim().split(/\s+/)];
+  const boundary = args.indexOf('--');
+  const insertAt = boundary < 0 ? args.length : boundary;
+  return [...args.slice(0, insertAt), ...tokenizeCommand(flag), ...args.slice(insertAt)];
 }
 
 /** A CLI option's identity (`--approval-mode=plan` → `--approval-mode`);
