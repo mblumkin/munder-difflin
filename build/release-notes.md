@@ -1,5 +1,5 @@
 - **No freezes once an agent's transcript passes 512 MB.**
 - **Settings and history survive a crash mid-write.**
-- **Slack messages are never dropped or delivered twice.**
+- **Slack no longer drops or repeats messages.**
 - **The file editor never loses a file on a failed save.**
 - **Settings Save keeps edits made while it runs.**
