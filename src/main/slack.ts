@@ -68,6 +68,7 @@ interface _IActivatedThreads {
 
 interface _ISeenEvents {
   seen(key: string): boolean;
+  forget(key: string): void;
   readonly size: number;
 }
 
@@ -151,8 +152,11 @@ const REPLAY_WINDOW_SECONDS = 60 * 5;
 const TUNNEL_START_TIMEOUT_MS = 10_000;
 /** Socket inactivity timeout for Slack API calls (matches fetchText.ts's 12s). */
 const SLACK_API_TIMEOUT_MS = 12_000;
+const SLACK_ACK_BUDGET_MS = 2_000;
 
 export class SlackWebhookServer {
+  private generation = 0;
+  private cancelBind?: () => void;
   private server: Server | null = null;
   /** The port this server is bound to, or will try first. It moves when the
    *  asked for port is taken (0.5.3, bug 11), and the tunnel follows it. */
@@ -178,6 +182,7 @@ export class SlackWebhookServer {
    *  Stops a single message from firing onMessage — and thus the ack reply —
    *  twice when the app subscribes to both `app_mention` and `message.*` (Slack
    *  sends both for one @-mention), and absorbs Slack's retry of un-acked events. */
+  private readonly pending = new Map<string, Promise<void>>();
   private readonly seenEvents: _ISeenEvents = new _SeenEvents();
 
   constructor(opts: SlackWebhookServerOptions) {
@@ -198,9 +203,10 @@ export class SlackWebhookServer {
    * the tunnel error without a URL.
    */
   async start(): Promise<{ ok: boolean; url?: string; error?: string; port?: number; movedFrom?: number }> {
-    if (this.server) return { ok: false, error: 'already running' };
+    if (this.server || this.cancelBind) return { ok: false, error: 'already running' };
     if (!this.signingSecret) return { ok: false, error: 'missing signing secret' };
     let movedFrom: number | undefined;
+    const generation = ++this.generation;
     try {
       await this.listen(this.requestedPort);
     } catch (e) {
@@ -217,16 +223,20 @@ export class SlackWebhookServer {
       }
       try {
         await this.listen(0);
+        if (generation !== this.generation) return { ok: false, error: 'stopped' };
         movedFrom = this.requestedPort;
         this.movedFromPort = movedFrom;
       } catch (e2) {
+        if (generation !== this.generation) return { ok: false, error: 'stopped' };
         this.stop();
         return { ok: false, error: `failed to bind port ${this.requestedPort} (in use) or any free port: ${errMsg(e2)}` };
       }
     }
+    if (generation !== this.generation) return { ok: false, error: 'stopped' };
     const bound = { port: this.port, ...(movedFrom !== undefined ? { movedFrom } : {}) };
     try {
-      const url = await this.openTunnel();
+      const url = await this.openTunnel(generation);
+      if (generation !== this.generation) return { ok: false, error: 'stopped' };
       if (!url) throw new Error('tunnelmole returned empty URL');
       // main/tunnel.ts keeps it open: a close reopens it and onTunnelUrl hears the new root.
       return { ok: true, url, ...bound };
@@ -245,6 +255,9 @@ export class SlackWebhookServer {
 
   /** Close the HTTP server and its tunnel. Idempotent and best-effort. */
   stop(): void {
+    this.generation++;
+    this.cancelBind?.();
+    this.cancelBind = undefined;
     this.tunnel?.close();
     this.tunnel = null;
     this.movedFromPort = undefined;
@@ -255,10 +268,20 @@ export class SlackWebhookServer {
   private listen(port: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const server = createServer((req, res) => this.handleRequest(req, res));
-      const onError = (e: Error): void => reject(e);
+      const generation = this.generation;
+      this.cancelBind = () => {
+        server.close();
+        reject(new Error('stopped'));
+      };
+      const onError = (e: Error): void => {
+        if (generation === this.generation) this.cancelBind = undefined;
+        reject(e);
+      };
       server.once('error', onError);
       server.listen(port, () => {
         server.off('error', onError);
+        if (generation !== this.generation) { server.close(); return; }
+        this.cancelBind = undefined;
         this.server = server;
         // Port 0 means "any": read back the one the system gave.
         const addr = server.address();
@@ -268,7 +291,7 @@ export class SlackWebhookServer {
     });
   }
 
-  private async openTunnel(): Promise<string> {
+  private async openTunnel(generation: number): Promise<string> {
     if (this.tunnelOpener) return this.tunnelOpener(this.port);
     // TODO: optional persistent domain, when config carries one.
     const port = this.port;
@@ -277,12 +300,12 @@ export class SlackWebhookServer {
       name: 'slack',
       port,
       startTimeoutMs: TUNNEL_START_TIMEOUT_MS,
-      listening: () => this.server?.listening === true && this.port === port,
-      onUrl: (url) => { this.onTunnelUrl?.(url); },
+      listening: () => generation === this.generation && this.server?.listening === true && this.port === port,
+      onUrl: (url) => { if (generation !== this.generation) return; this.onTunnelUrl?.(url); },
       onDown: () => { if (this.tunnel === tunnel) this.tunnel = null; }
     });
     // Stopped while it opened: let it go rather than keep a tunnel nothing serves.
-    if (!this.server) { tunnel.close(); throw new Error('stopped'); }
+    if (generation !== this.generation || !this.server) { tunnel.close(); throw new Error('stopped'); }
     this.tunnel = tunnel;
     return tunnel.url;
   }
@@ -307,7 +330,10 @@ export class SlackWebhookServer {
     });
     req.on('end', () => {
       if (aborted) return;
-      this.handleBody(req, res, Buffer.concat(chunks).toString('utf8'));
+      void this.handleBody(req, res, Buffer.concat(chunks).toString('utf8')).catch(() => {
+        if (!res.headersSent) res.writeHead(503);
+        res.end();
+      });
     });
     req.on('error', () => {
       if (aborted) return;
@@ -315,7 +341,7 @@ export class SlackWebhookServer {
     });
   }
 
-  private handleBody(req: IncomingMessage, res: ServerResponse, rawBody: string): void {
+  private async handleBody(req: IncomingMessage, res: ServerResponse, rawBody: string): Promise<void> {
     // 1) Authenticate over the RAW body BEFORE parsing. Any failure → 403.
     if (!this.verify(req, rawBody)) { res.writeHead(403); res.end(); return; }
 
@@ -354,18 +380,48 @@ export class SlackWebhookServer {
           // also absorbs Slack's retry of an un-acked event. Gated AFTER the
           // mention/thread filter, so non-triggering messages are unaffected.
           const dupKey = _dedupKey(ev);
-          const isDuplicate = dupKey ? this.seenEvents.seen(dupKey) : false;
-          if (!isDuplicate) {
+          const pending = this.pending.get(dupKey);
+          if (pending) await pending;
+          else if (!this.seenEvents.seen(dupKey)) {
             const msg = withSlackContext({ text, channel, ts, thread_ts }, ev, fired);
             if (rawFiles.length > 0) msg._rawFiles = rawFiles;
-            try { void this.onMessage(msg); } catch { /* delivery is best-effort */ }
+            const ack = this.handoff(dupKey, msg);
+            this.pending.set(dupKey, ack);
+            await ack;
           }
         }
       }
     }
 
-    // Always 200 so Slack treats the event as delivered and doesn't retry.
+    // Accepted or intentionally ignored. Failed handoffs take the 503 path.
     res.writeHead(200); res.end();
+  }
+
+  /** All envelopes for this event share the first receipt deadline. The
+   * reservation lasts until the consumer settles, even after HTTP returns. */
+  private handoff(key: string, msg: SlackInboundMessage): Promise<void> {
+    return new Promise((acknowledge, refuse) => {
+      let acknowledged = false;
+      const deadline = setTimeout(() => {
+        acknowledged = true;
+        acknowledge();
+      }, SLACK_ACK_BUDGET_MS);
+      Promise.resolve().then(() => this.onMessage(msg)).then(() => {
+        clearTimeout(deadline);
+        this.pending.delete(key);
+        this.seenEvents.seen(key);
+        acknowledge();
+      }, error => {
+        clearTimeout(deadline);
+        this.pending.delete(key);
+        this.seenEvents.forget(key);
+        if (acknowledged) {
+          console.error(`[slack] HTTP event ${key} failed after acknowledgement: ${errMsg(error)}`);
+        } else {
+          refuse(error);
+        }
+      });
+    });
   }
 
   /**
@@ -453,6 +509,44 @@ let postSink: ((r: SlackPostRecord) => void) | null = null;
  *  callers of postSlackReply, so no post can happen off the record. */
 export function setSlackPostSink(sink: ((r: SlackPostRecord) => void) | null): void { postSink = sink; }
 
+interface PostResult { ok: boolean; error?: string; channel?: string; ts?: string }
+
+function sendPost(botToken: string, body: string): Promise<PostResult> {
+  return new Promise(resolve => {
+    let deadline: ReturnType<typeof setTimeout>;
+    const finish = (result: PostResult): void => { clearTimeout(deadline); resolve(result); };
+    const req = httpsRequest({
+      method: 'POST',
+      hostname: 'slack.com',
+      path: '/api/chat.postMessage',
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': Buffer.byteLength(body),
+        authorization: `Bearer ${botToken}`
+      }
+    }, (res) => {
+      res.on('aborted', () => finish({ ok: false, error: 'Slack response aborted' }));
+      res.on('error', (error) => finish({ ok: false, error: errMsg(error) }));
+      res.on('close', () => finish({ ok: false, error: 'Slack response closed' }));
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Partial<PostResult>;
+          finish({ ok: json.ok === true, error: json.error, channel: json.channel, ts: json.ts });
+        } catch { finish({ ok: false, error: 'bad response from Slack' }); }
+      });
+    });
+    req.on('error', error => finish({ ok: false, error: errMsg(error) }));
+    deadline = setTimeout(() => {
+      finish({ ok: false, error: 'timed out' });
+      req.destroy();
+    }, SLACK_API_TIMEOUT_MS);
+    deadline.unref();
+    req.end(body);
+  });
+}
+
 export function postSlackReply(opts: {
   botToken: string;
   channel: string;
@@ -471,34 +565,7 @@ export function postSlackReply(opts: {
       resolve({ ok: false, error: 'missing explicit channel or thread_ts' }); return;
     }
     const body = JSON.stringify({ channel: opts.channel, thread_ts: opts.thread_ts, text: opts.text });
-    const req = httpsRequest({
-      method: 'POST',
-      hostname: 'slack.com',
-      path: '/api/chat.postMessage',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        'content-length': Buffer.byteLength(body),
-        authorization: `Bearer ${opts.botToken}`
-      }
-    }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { ok?: boolean; error?: string };
-          resolve({ ok: json.ok === true, error: json.error });
-        } catch { resolve({ ok: false, error: 'bad response from Slack' }); }
-      });
-    });
-    req.on('error', (e) => resolve({ ok: false, error: errMsg(e) }));
-    // Node has no default socket timeout, so a peer that accepts the connection
-    // but never responds would leave this promise pending forever, wedging the
-    // done summary poller (its finally never runs) and hanging the loopback
-    // /reply handler. Destroy with an error so the 'error' handler resolves the
-    // usual transient path.
-    req.setTimeout(SLACK_API_TIMEOUT_MS, () => req.destroy(new Error('timed out')));
-    req.write(body);
-    req.end();
+    resolve(sendPost(opts.botToken, body));
   }).then((r) => {
     // Recorded after the fact so a ledger fault can never block the post; the
     // sink is wrapped because it is main's code running on Slack's callback.
@@ -522,29 +589,7 @@ export function postSlackDm(opts: { botToken: string; user: string; text: string
     if (!isSlackUserId(user)) { resolve({ ok: false, error: 'a direct message needs a Slack user id (U… or W…)' }); return; }
     if (!String(opts.text ?? '').trim()) { resolve({ ok: false, error: 'missing text' }); return; }
     const body = JSON.stringify({ channel: user, text: opts.text });
-    const req = httpsRequest({
-      method: 'POST',
-      hostname: 'slack.com',
-      path: '/api/chat.postMessage',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        'content-length': Buffer.byteLength(body),
-        authorization: `Bearer ${opts.botToken}`
-      }
-    }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const json = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { ok?: boolean; error?: string; channel?: string; ts?: string };
-          resolve({ ok: json.ok === true, error: json.error, channel: json.channel, ts: json.ts });
-        } catch { resolve({ ok: false, error: 'bad response from Slack' }); }
-      });
-    });
-    req.on('error', (e) => resolve({ ok: false, error: errMsg(e) }));
-    req.setTimeout(SLACK_API_TIMEOUT_MS, () => req.destroy(new Error('timed out')));
-    req.write(body);
-    req.end();
+    resolve(sendPost(opts.botToken, body));
   }).then((r) => {
     try { postSink?.({ channel: r.channel ?? String(opts.user ?? '').trim(), thread_ts: r.ts ?? '', text: opts.text, ok: r.ok, error: r.error }); } catch { /* ledger only */ }
     return r;
@@ -574,6 +619,7 @@ export interface SlackReplyServerOptions {
  */
 export class SlackReplyServer {
   private server: Server | null = null;
+  private cancelBind?: () => void;
   private readonly token: string;
   private readonly getBotToken: () => string | undefined;
   private readonly onReplied?: (thread_ts: string) => void;
@@ -589,22 +635,32 @@ export class SlackReplyServer {
     return new Promise((resolve) => {
       if (this.server) { resolve({ ok: false, error: 'already running' }); return; }
       const server = createServer((req, res) => this.handle(req, res));
-      const onError = (e: Error): void => { server.off('listening', onListening); resolve({ ok: false, error: errMsg(e) }); };
+      this.server = server;
+      this.cancelBind = () => resolve({ ok: false, error: 'stopped' });
+      const onError = (e: Error): void => {
+        server.off('listening', onListening);
+        if (this.server === server) { this.server = null; this.cancelBind = undefined; }
+        resolve({ ok: false, error: errMsg(e) });
+      };
       const onListening = (): void => {
         server.off('error', onError);
-        this.server = server;
+        if (this.server !== server) { server.close(); return; }
+        this.cancelBind = undefined;
         const addr = server.address();
         resolve({ ok: true, port: addr && typeof addr === 'object' ? addr.port : preferredPort });
       };
       server.once('error', onError);
       server.once('listening', onListening);
       // '127.0.0.1' ONLY — the public tunnel forwards the webhook port, never this.
-      server.listen(preferredPort, '127.0.0.1');
+      try { server.listen(preferredPort, '127.0.0.1'); }
+      catch (error) { onError(error instanceof Error ? error : new Error(String(error))); }
     });
   }
 
   /** Close the endpoint. Idempotent and best-effort. */
   stop(): void {
+    this.cancelBind?.();
+    this.cancelBind = undefined;
     try { this.server?.close(); } catch { /* noop */ }
     this.server = null;
   }

@@ -183,6 +183,8 @@ export const WEBHOOK_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const DELIVERY_ID = /^[\x21-\x7e]{1,200}$/;
 
 export class WebhookServer {
+  private generation = 0;
+  private cancelBind?: () => void;
   private server: Server | null = null;
   private tunnelUrl: string | null = null;
   /** The port this server is bound to, or will try first. It moves when the
@@ -276,9 +278,10 @@ export class WebhookServer {
    * keeps running and we report the tunnel error without a URL.
    */
   async start(): Promise<{ ok: boolean; url?: string; error?: string } & BoundPort> {
-    if (this.server) return { ok: false, error: 'already running' };
+    if (this.server || this.cancelBind) return { ok: false, error: 'already running' };
     if (this.endpoints.size === 0) return { ok: false, error: 'no enabled webhook endpoints' };
     this.movedFromPort = undefined;
+    const generation = ++this.generation;
     try {
       await this.listen(this.requestedPort);
     } catch (e) {
@@ -294,15 +297,19 @@ export class WebhookServer {
       }
       try {
         await this.listen(0);
+        if (generation !== this.generation) return { ok: false, error: 'stopped' };
         this.movedFromPort = this.requestedPort;
       } catch (e2) {
+        if (generation !== this.generation) return { ok: false, error: 'stopped' };
         this.stop();
         return { ok: false, error: `failed to bind port ${this.requestedPort} (in use) or any free port: ${errMsg(e2)}` };
       }
     }
+    if (generation !== this.generation) return { ok: false, error: 'stopped' };
     const bound = this.boundPort();
     try {
-      const url = await this.openTunnel();
+      const url = await this.openTunnel(generation);
+      if (generation !== this.generation) return { ok: false, error: 'stopped' };
       if (!url) throw new Error('tunnelmole returned empty URL');
       this.tunnelUrl = url;
       // main/tunnel.ts keeps it open: a close reopens it and onTunnelUrl hears the new root.
@@ -315,6 +322,9 @@ export class WebhookServer {
 
   /** Close the HTTP server and its tunnel. Idempotent and best-effort. */
   stop(): void {
+    this.generation++;
+    this.cancelBind?.();
+    this.cancelBind = undefined;
     this.tunnel?.close();
     this.tunnel = null;
     this.tunnelUrl = null;
@@ -326,10 +336,20 @@ export class WebhookServer {
   private listen(port: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const server = createServer((req, res) => this.handleRequest(req, res));
-      const onError = (e: Error): void => reject(e);
+      const generation = this.generation;
+      this.cancelBind = () => {
+        server.close();
+        reject(new Error('stopped'));
+      };
+      const onError = (e: Error): void => {
+        if (generation === this.generation) this.cancelBind = undefined;
+        reject(e);
+      };
       server.once('error', onError);
       server.listen(port, () => {
         server.off('error', onError);
+        if (generation !== this.generation) { server.close(); return; }
+        this.cancelBind = undefined;
         this.server = server;
         // Port 0 means "any": read back the one the system gave.
         const addr = server.address();
@@ -339,7 +359,7 @@ export class WebhookServer {
     });
   }
 
-  private async openTunnel(): Promise<string> {
+  private async openTunnel(generation: number): Promise<string> {
     if (this.tunnelOpener) return this.tunnelOpener(this.port);
     // TODO: optional persistent domain, when config carries one.
     const port = this.port;
@@ -348,12 +368,12 @@ export class WebhookServer {
       name: 'webhook',
       port,
       startTimeoutMs: TUNNEL_START_TIMEOUT_MS,
-      listening: () => this.server?.listening === true && this.port === port,
-      onUrl: (url) => { this.tunnelUrl = url; this.onTunnelUrl?.(url); },
+      listening: () => generation === this.generation && this.server?.listening === true && this.port === port,
+      onUrl: (url) => { if (generation !== this.generation) return; this.tunnelUrl = url; this.onTunnelUrl?.(url); },
       onDown: () => { if (this.tunnel === tunnel) this.tunnel = null; }
     });
     // Stopped while it opened: let it go rather than keep a tunnel nothing serves.
-    if (!this.server) { tunnel.close(); throw new Error('stopped'); }
+    if (generation !== this.generation || !this.server) { tunnel.close(); throw new Error('stopped'); }
     this.tunnel = tunnel;
     return tunnel.url;
   }
