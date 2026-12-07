@@ -357,7 +357,7 @@ for (const stale of ['stopped spawn', 'unrelated MCP tool']) {
     } else {
       hook('PreToolUse', 'current', { tool: 'mcp__custom__spawn_agent', toolInput: { task_name: 'old' } });
     }
-    hook('PreToolUse', 'current', { tool: 'multi_agent_v2spawn_agent', toolInput: { task_name: 'fresh' } });
+    hook('PreToolUse', 'current', { tool: 'collaborationspawn_agent', toolInput: { task_name: 'fresh' } });
     hook('SubagentStart', 'current', child('thread'));
     hook('SubagentStop', 'current', child('thread'));
     follow('PreToolUse', 'old');
