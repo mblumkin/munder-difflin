@@ -185,14 +185,16 @@ function human(bytes) {
   return n.toFixed(n >= 10 || i === 0 ? 0 : 1) + ' ' + u[i];
 }
 
-function repoBytes() {
+function repoBytes(stage) {
   const v = git(['count-objects', '-v']);
-  let total = 0;
+  const sizes = new Map();
+  if (!v.ok) die(stage + 'git count-objects failed: ' + v.err);
   for (const line of v.out.split('\\n')) {
     const m = /^(size|size-pack|size-garbage): (\\d+)$/.exec(line.trim());
-    if (m) total += Number(m[2]) * 1024;
+    if (m) sizes.set(m[1], Number(m[2]) * 1024);
   }
-  return total;
+  if (sizes.size !== 3) die(stage + 'git count-objects returned incomplete measurements.');
+  return [...sizes.values()].reduce((sum, size) => sum + size, 0);
 }
 
 /* The app holds this socket open while it runs. A rewrite underneath a live
@@ -219,35 +221,47 @@ function socketAnswers(sock) {
 if (!fs.existsSync(path.join(ROOT, '.git'))) die('No git repo at ' + ROOT);
 if (appearsRunning()) die('Munder Difflin is running. Quit it first: this rewrites the hive history.');
 
-const before = repoBytes();
+const before = repoBytes('');
 console.log('hive: ' + ROOT);
 console.log('repo: ' + human(before));
 
-/* Every path that has ever had a blob, with what its blobs weigh in the pack. */
-const rev = git(['rev-list', '--objects', '--all']);
-if (!rev.ok) die('git rev-list failed: ' + rev.err);
-const check = git(['cat-file', '--batch-check=%(objecttype) %(objectsize:disk) %(rest)'], { input: rev.out });
-if (!check.ok) die('git cat-file failed: ' + check.err);
+const index = git(['ls-files', '-z']);
+if (!index.ok) die('git ls-files failed: ' + index.err);
+const live = new Set(index.out.split('\\0').filter(Boolean));
 
-const weight = new Map();
-for (const line of check.out.split('\\n')) {
-  const sp = line.indexOf(' ');
-  if (sp < 0 || line.slice(0, sp) !== 'blob') continue;
-  const rest = line.slice(sp + 1);
-  const sp2 = rest.indexOf(' ');
-  if (sp2 < 0) continue;
-  const size = Number(rest.slice(0, sp2));
-  const file = rest.slice(sp2 + 1);
-  if (!file) continue;
-  weight.set(file, (weight.get(file) || 0) + size);
+// Raw changes retain every name of a shared object. Disabling renames makes
+// each record one header and one literal NUL-terminated pathname.
+const history = git(['log', '--all', '--full-history', '-m', '--root', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z']);
+if (!history.ok) die('git log failed: ' + history.err);
+const records = history.out.split('\\0');
+const retained = new Set();
+const retired = new Set();
+const owners = new Map();
+for (let i = 0; i < records.length - 1; i += 2) {
+  const header = /^:(\\d+) (\\d+) ([a-f0-9]+) ([a-f0-9]+) [ADMT]$/.exec(records[i].trim());
+  const file = records[i + 1];
+  if (!header || !file || file.includes('\\ufffd')) die('Historical paths could not be read completely.');
+  for (const [mode, id] of [[header[1], header[3]], [header[2], header[4]]]) {
+    if (!['100644', '100755', '120000'].includes(mode)) continue;
+    if (live.has(file)) retained.add(id);
+    else { retired.add(file); owners.set(id, file); }
+  }
 }
-
-/* Anything the hive still tracks keeps all of its history. */
-const live = new Set(git(['ls-files', '-z']).out.split('\\0').filter(Boolean));
-const dead = [...weight.entries()].filter(([p]) => !live.has(p)).sort((a, b) => b[1] - a[1]);
-const reclaim = dead.reduce((n, [, s]) => n + s, 0);
-
-if (dead.length === 0) { console.log('Nothing to compact: every path in history is still tracked.'); process.exit(0); }
+const ids = [...owners.keys()].filter(id => !retained.has(id));
+if (!ids.length) { console.log('Nothing to compact: no uniquely reclaimable blob content was identified.'); process.exit(0); }
+const check = git(['cat-file', '--batch-check=%(objecttype) %(objectsize:disk)'], { input: ids.join('\\n') + '\\n' });
+if (!check.ok) die('git cat-file failed: ' + check.err);
+const sizes = check.out.trimEnd().split('\\n');
+if (sizes.length !== ids.length) die('Incomplete blob sizes from git cat-file.');
+const weight = new Map([...retired].map(file => [file, 0]));
+for (const [i, line] of sizes.entries()) {
+  const match = /^blob (\\d+)$/.exec(line);
+  if (!match) die('Incomplete blob size from git cat-file.');
+  const file = owners.get(ids[i]);
+  weight.set(file, weight.get(file) + Number(match[1]));
+}
+const dead = [...weight].sort((a, b) => b[1] - a[1]);
+const reclaim = dead.reduce((n, [, size]) => n + size, 0);
 
 console.log('');
 console.log(dead.length + ' path(s) no longer tracked, holding ' + human(reclaim) + ' of packed history:');
@@ -273,13 +287,15 @@ fs.unlinkSync(listFile);
 if (!rewrite.ok) die('filter-branch failed. The repo is unchanged apart from .git/refs/original, which you can delete.');
 
 fs.rmSync(path.join(ROOT, '.git', 'refs', 'original'), { recursive: true, force: true });
-git(['reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all']);
+const expire = git(['reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all']);
+if (!expire.ok) die('History was rewritten. Reflog expiry failed. Finish reflog expiry and gc before measuring: ' + expire.err);
 /* Bounded on purpose: an unbounded repack of a hive this size is what took
  * 22GB of RAM and swapped a machine. Slower here, and it finishes. */
-git(['-c', 'pack.windowMemory=128m', '-c', 'pack.packSizeLimit=1g', '-c', 'pack.threads=1',
+const gc = git(['-c', 'pack.windowMemory=128m', '-c', 'pack.packSizeLimit=1g', '-c', 'pack.threads=1',
      'gc', '--prune=now'], { inherit: true });
 
-const after = repoBytes();
+if (!gc.ok) die('History was rewritten and reflogs expired. Finish gc before measuring: ' + gc.err);
+const after = repoBytes('History was rewritten and gc completed. Measure again with git count-objects -v. ');
 console.log('');
 console.log('repo: ' + human(before) + ' -> ' + human(after) + '  (' + human(Math.max(0, before - after)) + ' reclaimed)');
 console.log('Every file in the hive is still on disk. Open the app again when ready.');
