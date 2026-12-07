@@ -18,8 +18,7 @@
  *   - a file changed in the last CODEX_SESSION_KEEP_MS is kept (Codex may
  *     still be writing it, or be about to resume it);
  *   - a file whose name holds the id of any agent's current registry session
- *     is kept, however old; so is the displaced session a restart would fall
- *     back to when the current one has no file (CodexPruneKeep.chains);
+ *     is kept, however old, along with every registered fallback;
  *   - a file a live agent's hooks reported as its transcript is kept;
  *   - the keep list is read again for every folder, and the file is checked
  *     again right before it is removed.
@@ -75,12 +74,19 @@ export function registryKeep(registryJson: string): { chains: string[][]; agentI
   const agentIds: string[] = [];
   for (const [agentId, a] of Object.entries(agents as Record<string, unknown>)) {
     agentIds.push(agentId);
-    if (!a || typeof a !== 'object') continue;
+    if (!a || typeof a !== 'object' || Array.isArray(a)) throw new Error(`invalid registry entry for ${agentId}`);
     const { sessionId, sessionHistory } = a as { sessionId?: unknown; sessionHistory?: unknown };
     const chain: string[] = [];
-    if (typeof sessionId === 'string' && sessionId) chain.push(sessionId);
-    if (Array.isArray(sessionHistory)) {
-      for (const h of sessionHistory) if (typeof h === 'string' && h && !chain.includes(h)) chain.push(h);
+    if (sessionId !== undefined) {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) throw new Error(`invalid sessionId for ${agentId}`);
+      chain.push(sessionId);
+    }
+    if (sessionHistory !== undefined) {
+      if (!Array.isArray(sessionHistory)) throw new Error(`invalid sessionHistory for ${agentId}`);
+      for (const id of sessionHistory) {
+        if (typeof id !== 'string' || !id.trim()) throw new Error(`invalid sessionHistory entry for ${agentId}`);
+        if (!chain.includes(id)) chain.push(id);
+      }
     }
     if (chain.length) chains.push(chain);
   }
@@ -89,15 +95,7 @@ export function registryKeep(registryJson: string): { chains: string[][]; agentI
 
 /** What must survive this run, read fresh for every folder. */
 export interface CodexPruneKeep {
-  /**
-   * Each agent's sessions in the order a restart tries them, current first.
-   * The first is always kept. The rest are kept only up to the first one whose
-   * file is in `sessions`: that is the one a restart resumes when the current
-   * one has no file (index.ts pickResumableSession with
-   * findCodexHomeForSession), and the ones after it are never reached. So a
-   * conversation a clear left behind is not kept forever just for being in
-   * the history.
-   */
+  /** Keep every registered fallback: an earlier candidate can be archived during the sweep. */
   chains: Iterable<Iterable<string | undefined | null>>;
   /** Transcript paths the agents' hooks reported. Matched by file name. */
   paths: Iterable<string | undefined | null>;
@@ -125,35 +123,13 @@ export interface CodexPruneResult {
 
 interface KeepSet { ids: string[]; names: Set<string> }
 
-const UUID_TAIL = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** Which session ids have a file in this hive's `sessions` folder, from the
- *  names listed once at the start of a run. A file written after that counts
- *  as missing, which only ever keeps more. */
-class Present {
-  private readonly ids = new Set<string>();
-  private readonly names: string[] = [];
-  add(name: string): void {
-    const lower = name.toLowerCase();
-    this.names.push(lower);
-    const m = UUID_TAIL.exec(lower);
-    if (m) this.ids.add(m[1]);
-  }
-  has(id: string): boolean {
-    if (UUID.test(id)) return this.ids.has(id);
-    return this.names.some((n) => n.includes(id));
-  }
-}
-
-function keepSet(k: CodexPruneKeep, present: Present): KeepSet {
+function keepSet(k: CodexPruneKeep): KeepSet {
   const ids: string[] = [];
   for (const chain of k.chains) {
     for (const raw of chain) {
       if (typeof raw !== 'string' || !raw.trim()) continue;
       const id = raw.trim().toLowerCase();
       ids.push(id);
-      if (present.has(id)) break; // a restart resumes this one; the rest are never reached
     }
   }
   const names = new Set<string>();
@@ -218,26 +194,7 @@ interface Walk {
   now: number;
   keepMs: number;
   live: Set<string>;
-  present: Present;
   result: CodexPruneResult;
-}
-
-/** List the rollout names under `dir`, the same way the walk goes: real
- *  folders only, links skipped, depth bounded, a breath between folders. */
-async function listRollouts(dir: string, depth: number, present: Present, aborted?: () => boolean): Promise<void> {
-  if (aborted?.()) return;
-  await yieldNow();
-  let entries: Dirent[];
-  try { entries = await readdir(dir, { withFileTypes: true }); }
-  catch { return; }
-  for (const e of entries) {
-    if (e.isSymbolicLink()) continue;
-    if (e.isDirectory()) {
-      if (depth < MAX_DEPTH) await listRollouts(join(dir, e.name), depth + 1, present, aborted);
-    } else if (e.isFile() && ROLLOUT.test(e.name)) {
-      present.add(e.name);
-    }
-  }
 }
 
 /** `~/.codex/<kind>/munder-difflin/<hiveId>`, when it and every folder above
@@ -269,7 +226,7 @@ async function walkDir(w: Walk, dir: string, rel: string[], depth: number): Prom
   // Read once per folder, so an agent that resumed an old conversation a
   // moment ago is honoured without re-reading the registry for every file.
   let k: KeepSet;
-  try { k = keepSet(w.input.keep(), w.present); }
+  try { k = keepSet(w.input.keep()); }
   catch { return false; } // no keep list, no deleting
 
   let removedHere = false;
@@ -336,11 +293,6 @@ export async function pruneCodexSessions(input: CodexPruneInput): Promise<CodexP
   const bases: Array<string | null> = [];
   for (const kind of CODEX_PRUNE_KINDS) bases.push(await hiveBase(home, kind, hiveId, result.refused));
 
-  // Which sessions have a file where a restart looks for one (`sessions`),
-  // before anything is removed.
-  const present = new Present();
-  if (bases[0]) await listRollouts(bases[0], 0, present, input.aborted);
-
   const live = liveDateFolders(now);
   for (const base of bases) {
     if (!base || input.aborted?.()) continue;
@@ -351,7 +303,7 @@ export async function pruneCodexSessions(input: CodexPruneInput): Promise<CodexP
       if (input.aborted?.()) break;
       if (!a.isDirectory() || a.isSymbolicLink()) continue;
       if (basename(a.name) !== a.name || a.name === '.' || a.name === '..') continue;
-      await walkDir({ base, input, now, keepMs, live, present, result }, join(base, a.name), [], 1);
+      await walkDir({ base, input, now, keepMs, live, result }, join(base, a.name), [], 1);
     }
   }
   return result;
