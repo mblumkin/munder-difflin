@@ -378,22 +378,34 @@ function startChunkedRead(key: string, full: string, entry: FileUsageEntry, base
     const fh = await open(full, 'r');
     try {
       let pos = entry.offset;
-      let carry = Buffer.alloc(0);
+      const fragments: Buffer[] = [];
       while (pos < entry.size) {
         const len = Math.min(READ_CHUNK_BYTES, entry.size - pos);
         const chunk = Buffer.allocUnsafe(len);
         const { bytesRead } = await fh.read(chunk, 0, len, pos);
         if (bytesRead === 0) throw new Error('Transcript shrank during read');
         pos += bytesRead;
-        const buf = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
-        // Only up to the last complete line; a torn line waits for the next chunk,
-        // or for the writer to finish it.
-        const cut = buf.lastIndexOf(0x0a) + 1;
-        if (cut > 0) {
-          parseUsageBuffer(buf.subarray(0, cut), entry);
-          entry.offset += cut;
+        const data = chunk.subarray(0, bytesRead);
+        let start = 0;
+        if (fragments.length) {
+          const newline = data.indexOf(0x0a);
+          if (newline < 0) {
+            fragments.push(data);
+            continue;
+          }
+          start = newline + 1;
+          fragments.push(data.subarray(0, start));
+          const line = Buffer.concat(fragments);
+          parseUsageBuffer(line, entry);
+          entry.offset += line.length;
+          fragments.length = 0;
         }
-        carry = Buffer.from(buf.subarray(cut));
+        const cut = data.lastIndexOf(0x0a) + 1;
+        if (cut > start) {
+          parseUsageBuffer(data.subarray(start, cut), entry);
+          entry.offset += cut - start;
+        }
+        if (cut < data.length) fragments.push(data.subarray(cut));
       }
     } finally { await fh.close(); }
     failedReads.delete(key);
@@ -419,7 +431,7 @@ function startChunkedRead(key: string, full: string, entry: FileUsageEntry, base
  *  Keyed by dir|file ONLY — one cache entry per physical file, shared by
  *  every agent that queries it, regardless of sessionId filter (see
  *  parseUsageBuffer for why keying by filter was the bug). */
-function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDING | null {
+function readFileUsage(dir: string, file: string, coldBudget?: { bytes: number }): FileUsageEntry | typeof PENDING | null {
   const key = `${dir}|${file}`;
   const inFlight = pendingReads.get(key);
   if (inFlight) return inFlight.base ?? PENDING;
@@ -444,6 +456,16 @@ function readFileUsage(dir: string, file: string): FileUsageEntry | typeof PENDI
     return cached;
   }
   const base = sameFile && st.size > cached.size ? cached : null;
+  // Avoid launching a background job for every large transcript or parsing
+  // every small transcript in the same cold, unfiltered breaker beat.
+  if (!base && coldBudget) {
+    if (st.size > asyncReadBytes) {
+      if (pendingReads.size > 0) return PENDING;
+    } else {
+      if (st.size > coldBudget.bytes) return PENDING;
+      coldBudget.bytes -= st.size;
+    }
+  }
   const entry = nextEntry(st, base);
   if (st.size - entry.offset > asyncReadBytes) {
     // A shrunk file's old totals describe bytes that are gone.
@@ -529,8 +551,9 @@ export function readAgentUsage(cwd: string, opts: ReadUsageOptions = {}): AgentU
     let lastModel: string | undefined;
     let pending = false;
     let asOf = Infinity;
+    const coldBudget = opts.sessionId ? undefined : { bytes: asyncReadBytes };
     for (const file of files) {
-      const entry = readFileUsage(dir, file);
+      const entry = readFileUsage(dir, file, coldBudget);
       if (entry === PENDING) { pending = true; continue; }
       if (!entry) continue;
       asOf = Math.min(asOf, entry.checkedAt);
