@@ -24,7 +24,7 @@
  * 0; a run past 180 s is stopped. The app's own runs (memory.ts) pass the
  * same script with `-c` and their own wait and limit through the env.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync, chmodSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, lstatSync, openSync, readFileSync, readSync, realpathSync, writeFileSync, chmodSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 
 /** What a waiter prints when the lock stayed busy, then exits 0. */
@@ -351,9 +351,15 @@ export function writeMemoryGate(
   mkdirSync(dir, { recursive: true });
   for (const f of memoryGateFiles(dir, bin, platform, env)) {
     const p = (platform === 'win32' ? win32 : posix).join(dir, f.name);
-    if (existsSync(p) && readFileSync(p, 'utf8') === f.body) continue;
-    writeFileSync(p, f.body, 'utf8');
-    if (f.executable && platform !== 'win32') chmodSync(p, 0o755);
+    const exists = existsSync(p);
+    if (!exists || readFileSync(p, 'utf8') !== f.body) writeFileSync(p, f.body, 'utf8');
+    if (f.executable && platform !== 'win32') {
+      if (!exists) chmodSync(p, 0o755);
+      else {
+        const st = lstatSync(p);
+        if (st.isFile() && !(st.mode & 0o100)) chmodSync(p, (st.mode & 0o7777) | 0o100);
+      }
+    }
   }
   ensureLockFile((platform === 'win32' ? win32 : posix).join(dir, 'md-memory.lock'));
 }

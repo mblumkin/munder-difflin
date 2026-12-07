@@ -152,6 +152,20 @@ function joinContent(content: unknown): string {
   return content.map((c) => (isRec(c) ? str(c.text) : '')).filter(Boolean).join('\n');
 }
 
+function displayCommand(argv: string[]): string {
+  const shell = argv[0]?.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  let scriptFlag = -1;
+  if (/^(sh|bash|zsh|dash|ksh|fish)$/.test(shell)) {
+    scriptFlag = argv.findIndex(arg => /^-[a-zA-Z]*c$/.test(arg));
+  } else if (/^(?:powershell|pwsh)(?:\.exe)?$/.test(shell)) {
+    scriptFlag = argv.findIndex(arg => /^-(command|c)$/i.test(arg));
+  } else if (/^cmd(?:\.exe)?$/.test(shell)) {
+    scriptFlag = argv.findIndex(arg => /^\/c$/i.test(arg));
+  }
+  if (scriptFlag > 0 && scriptFlag + 1 === argv.length - 1) return argv[scriptFlag + 1];
+  return argv.map(arg => /^[a-zA-Z0-9_./:@%+=,-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(' ');
+}
+
 export function normalizeCodex(rec: unknown, offset: number): HistoryItem[] {
   if (!isRec(rec)) return [];
   const p = isRec(rec.payload) ? rec.payload : null;
@@ -168,7 +182,7 @@ export function normalizeCodex(rec: unknown, offset: number): HistoryItem[] {
             ? it.parsed_cmd.map((c) => (isRec(c) ? str(c.cmd) : '')).filter(Boolean).join(' ; ')
             : '';
           const argv = Array.isArray(it.command) ? it.command.filter((x): x is string => typeof x === 'string') : [];
-          const cmd = parsed || argv[argv.length - 1] || str(it.command);
+          const cmd = parsed || displayCommand(argv) || str(it.command);
           const code = typeof it.exit_code === 'number' && it.exit_code !== 0 ? ` (exit ${it.exit_code})` : '';
           out.push('tool', `shell: ${cmd}${code}`, true);
           break;
