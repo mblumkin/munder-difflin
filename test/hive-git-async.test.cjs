@@ -40,13 +40,39 @@ function git(cwd, args) {
   return spawnSync('git', args, { cwd, encoding: 'utf8' });
 }
 
+async function initializeRepo(hive, root) {
+  hive.ensureHive();
+  await hive.flushGit();
+  const timeout = hive.logTail().find(event => event.kind === 'git-timeout');
+  assert.ok(!timeout, `hive setup failed: ${timeout?.message}`);
+  const head = git(root, ['log', '-1', '--format=%s']);
+  assert.equal(head.status, 0, `hive setup failed to read initial commit: ${head.error || head.stderr}`);
+  assert.equal(head.stdout.trim(), 'hive: init', 'hive setup is missing its initial commit');
+}
+
+test('a git init timeout is reported as a setup failure', async (t) => {
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-setup-'));
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  const cp = require('node:child_process');
+  const spawn = cp.spawn;
+  t.mock.method(cp, 'spawn', (file, args, options) => {
+    if (file === 'git' && args.includes('init')) {
+      return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+    }
+    return spawn(file, args, options);
+  });
+  hive.gitTimeoutMs = 100;
+  await assert.rejects(initializeRepo(hive, path.join(home, 'hive')), /setup.*git timed out.*git init/i);
+});
+
 test('many rapid unawaited commit() calls: no data lost, tree ends clean, no index.lock failures', async (t) => {
   const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-async-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
-  hive.ensureHive(); // queues the init commit
   const root = path.join(home, 'hive');
+  await initializeRepo(hive, root);
 
   for (let i = 0; i < 10; i++) {
     fs.writeFileSync(path.join(root, `file-${i}.txt`), String(i), 'utf8');
@@ -71,6 +97,7 @@ test('many rapid unawaited commit() calls: no data lost, tree ends clean, no ind
   assert.ok(log.stdout.includes('hive: init'), 'the init commit must still be present');
 
   const status = git(root, ['status', '--porcelain']);
+  assert.equal(status.status, 0, status.stderr);
   assert.equal(status.stdout.trim(), '', 'the working tree must be clean — nothing left uncommitted');
 });
 
@@ -79,9 +106,8 @@ test('a caller that awaits flushGit() between writes gets one distinct commit pe
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
-  hive.ensureHive();
-  await hive.flushGit(); // let the init commit fully land before writing anything else
   const root = path.join(home, 'hive');
+  await initializeRepo(hive, root);
 
   fs.writeFileSync(path.join(root, 'note.txt'), 'hi', 'utf8');
   hive.commit('add note');
@@ -101,9 +127,8 @@ test('flushGit() actually waits — a read right after resolves against the fini
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
-  hive.ensureHive();
-  await hive.flushGit(); // isolate: the init commit must not be the one we observe below
   const root = path.join(home, 'hive');
+  await initializeRepo(hive, root);
   fs.writeFileSync(path.join(root, 'note.txt'), 'hi', 'utf8');
   hive.commit('add note');
 
