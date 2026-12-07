@@ -48,6 +48,7 @@ export function runTaskHygiene(hive: HiveManager, now = Date.now()): HygieneRun 
   const raw = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
   const cards = raw.filter(isHygieneCard) as HygieneCard[];
   const plan = planSweep(cards, cfg, now);
+  if (plan.duplicateIds.length) console.warn('[hygiene] Skipped duplicate card IDs:', plan.duplicateIds);
   if (plan.archive.length || plan.stampDone.length) {
     const r = hive.applyTaskHygiene(raw, (archive) => applySweepPlan(raw, archive, plan, new Date(now).toISOString()));
     out.archived = r.archived;
