@@ -113,13 +113,14 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
   const [changeBusy, setChangeBusy] = useState(false);
   const [changeErr, setChangeErr] = useState('');
 
+  const [saveBusy, setSaveBusy] = useState(false);
   // Desktop notifications (founder batch 3 #2): staged on the page's one draft
   // like every other row, so a click lights Save instead of writing at once.
   const notificationsSaved = (config as HarnessConfig & { notifications?: boolean }).notifications === true;
   const notifications = draft.value<boolean>('notifications', notificationsSaved);
   const toggleNotifications = (): void => {
     const next = !notifications;
-    if (next === notificationsSaved) draft.unstage(['notifications']);
+    if (!saveBusy && next === notificationsSaved) draft.unstage(['notifications']);
     else draft.stage({ notifications: next });
   };
 
@@ -148,7 +149,6 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
   /** Auto-compact lives inside the missions array, so it is resolved at save
    *  time against the config on disk rather than staged as a whole array. */
   const [autoCompactPending, setAutoCompactPending] = useState<boolean | null>(null);
-  const [saveBusy, setSaveBusy] = useState(false);
   const [saveNote, setSaveNote] = useState('');
   /** The note is a failure (a partial save or a thrown write): the error colour, not the success one. */
   const [saveBad, setSaveBad] = useState(false);
@@ -176,7 +176,7 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
   const openLastHive = draft.value<boolean>('openLastHiveOnLaunch', openLastHiveSaved);
   const toggleOpenLastHive = () => {
     const next = !openLastHive;
-    if (next === openLastHiveSaved) draft.unstage(['openLastHiveOnLaunch']);
+    if (!saveBusy && next === openLastHiveSaved) draft.unstage(['openLastHiveOnLaunch']);
     else draft.stage({ openLastHiveOnLaunch: next });
   };
   const [simpleMode, setSimpleMode] = useState<boolean>(cfgX.audience === 'non-technical');

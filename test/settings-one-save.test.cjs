@@ -160,3 +160,70 @@ test('a connection replacement and addition during a config write wait for the n
   assert.deepEqual(ran, ['original', 'replacement', 'new key']);
   assert.equal(draft.dirty(), false);
 });
+
+function settingsHandler(source, component, name, ctx) {
+  const tree = ts.createSourceFile('settings.tsx', source, ts.ScriptTarget.Latest, true);
+  const fn = tree.statements.find(s => s.name?.text === component);
+  const decl = fn.body.statements.find(s => ts.isVariableStatement(s) &&
+    s.declarationList.declarations[0].name.text === name);
+  const js = ts.transpile(decl.getText(tree), { target: ts.ScriptTarget.ES2022 });
+  return Function(...Object.keys(ctx), js + '\nreturn ' + name)(...Object.values(ctx));
+}
+
+for (const [key, handler, value, saved] of [
+  ['notifications', 'toggleNotifications', 'notifications', 'notificationsSaved'],
+  ['openLastHiveOnLaunch', 'toggleOpenLastHive', 'openLastHive', 'openLastHiveSaved']
+]) test(key + ' toggled back during a save persists on the following save', async () => {
+  const draft = createSettingsDraft();
+  let stored = false;
+  function toggle(saveBusy) {
+    settingsHandler(MODAL, 'SettingsModal', handler, {
+      draft, saveBusy, [saved]: stored, [value]: draft.value(key, stored)
+    })();
+  }
+  toggle(false);
+  let release;
+  const first = draft.commit({}, patch => new Promise(resolve => {
+    release = () => { stored = patch[key]; resolve(); };
+  }));
+  toggle(true);
+  release();
+  await first;
+  assert.equal(stored, true);
+  assert.equal(draft.value(key, stored), false);
+  assert.equal(draft.dirty(), true);
+  await draft.commit({}, async patch => { stored = patch[key]; });
+  assert.equal(stored, false);
+  assert.equal(draft.dirty(), false);
+});
+
+test('an earlier secret write keeps the newer secret visible and staged', async () => {
+  const source = read('src/renderer/src/components/settings/ServiceConnections.tsx');
+  const draft = createSettingsDraft();
+  let editor = { secret: 'first', isNew: false, hasSecret: false };
+  const writes = [];
+  let release;
+  const saveTask = settingsHandler(source, 'useConnectionDraft', 'saveTask', {
+    validate: () => null, idOf: () => 'test', recordOf: () => ({}),
+    integrationsClient: { save: (_record, secret) => new Promise(resolve => {
+      writes.push(secret); release = () => resolve({ ok: true });
+    }) },
+    recordConnTest() {}, onSaved() {}, setDraft: update => { editor = update(editor); }
+  });
+  draft.setTask('conn:test', saveTask(editor));
+  const first = draft.commit({}, async () => {});
+  await new Promise(setImmediate);
+  editor = { ...editor, secret: 'second' };
+  draft.setTask('conn:test', saveTask(editor));
+  release();
+  await first;
+  assert.equal(editor.secret, 'second');
+  assert.equal(draft.dirty(), true);
+  const second = draft.commit({}, async () => {});
+  await new Promise(setImmediate);
+  release();
+  await second;
+  assert.deepEqual(writes, ['first', 'second']);
+  assert.equal(editor.secret, '');
+  assert.equal(draft.dirty(), false);
+});

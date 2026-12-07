@@ -197,7 +197,10 @@ export function useConnectionDraft({ record, template, templates, records, onSav
     if (!res.ok) throw new Error(res.error || t('pro.conn.saveFailed'));
     // A new key has not been tested; the old verdict was for the old key.
     if (d.secret.trim()) recordConnTest(id, null);
-    setDraft((x) => (x ? { ...x, secret: '', hasSecret: x.hasSecret || !!d.secret.trim(), isNew: false } : x));
+    setDraft((x) => (x ? {
+      ...x, secret: x.secret === d.secret ? '' : x.secret,
+      hasSecret: x.hasSecret || !!d.secret.trim(), isNew: false
+    } : x));
     onSaved(id);
   };
 
