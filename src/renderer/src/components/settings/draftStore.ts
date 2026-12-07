@@ -110,6 +110,7 @@ export function createSettingsDraft(): SettingsDraft {
     },
     async commit<P extends object>(base: P, write: (patch: P) => Promise<unknown>) {
       const sent = fields;
+      const sentTasks = [...tasks];
       const errors: DraftCommitResult['errors'] = [];
       try {
         await write({ ...base, ...sent } as P);
@@ -124,7 +125,7 @@ export function createSettingsDraft(): SettingsDraft {
       }
       if (cleared) { fields = next; changed(); }
 
-      for (const [id, run] of [...tasks]) {
+      for (const [id, run] of sentTasks) {
         try {
           await run();
           if (tasks.get(id) === run) { tasks.delete(id); changed(); }

@@ -29,7 +29,7 @@ test('the one writer is saveAll, and it sends a single merged patch', () => {
   const body = MODAL.slice(i, MODAL.indexOf('\n  };', i));
   assert.match(body, /window\.cth\.updateConfig\(patch\)/,
     'saveAll must write one patch, not several calls');
-  for (const part of ['maxTurnsPatch()', 'budgetPatch()', '...pending']) {
+  for (const part of ['maxTurnsPatch()', 'budgetPatch()', 'draft.commit(base,']) {
     assert.ok(body.includes(part), `saveAll does not include ${part}`);
   }
 });
@@ -100,4 +100,63 @@ test('no integration was removed from Connections', () => {
     assert.match(conn, re, `${re} vanished from the Connections tab`);
   }
   assert.match(conn, /slackStart|slackStop/, 'the Slack lifecycle controls are gone');
+});
+
+const ts = require('typescript');
+const loadTs = require('./load-ts.cjs');
+const { createSettingsDraft } = loadTs('src/renderer/src/components/settings/draftStore.ts');
+
+test('Auto mode changed during Save stays staged for the next config write', async () => {
+  // Exercise the modal's stage and save handlers with a held updateConfig.
+  const source = ts.createSourceFile('SettingsModal.tsx', MODAL, ts.ScriptTarget.Latest, true);
+  const modal = source.statements.find(s => s.name?.text === 'SettingsModal');
+  const declarations = modal.body.statements.filter(s => ts.isVariableStatement(s) &&
+    ['stage', 'saveAll'].includes(s.declarationList.declarations[0].name.text));
+  const js = ts.transpile(declarations.map(d => d.getText(source)).join('\n'), { target: ts.ScriptTarget.ES2022 });
+  const draft = createSettingsDraft();
+  let pending = {};
+  let stored = {};
+  let release;
+  const window = { cth: { updateConfig: patch => new Promise(resolve => {
+    release = () => { stored = { ...stored, ...patch }; resolve(); };
+  }) } };
+  const noop = () => {};
+  function render() {
+    const ctx = {
+      pending, draft, window, autoCompactPending: null, formPatchKey: '', formBase: {},
+      setPending: change => { pending = typeof change === 'function' ? change(pending) : change; },
+      maxTurnsPatch: () => ({}), budgetPatch: () => ({}), setSaveBad: noop,
+      setSaveBusy: noop, setSaveNote: noop, setAutoCompactPending: noop, setTimeout: noop, t: noop
+    };
+    return Function(...Object.keys(ctx), js + '\nreturn { stage, saveAll };')(...Object.values(ctx));
+  }
+  render().stage({ autoMode: true });
+  const first = render().saveAll();
+  render().stage({ autoMode: false });
+  release();
+  await first;
+  assert.equal(stored.autoMode, true);
+  assert.equal(Object.keys(pending).length > 0 || draft.dirty(), true);
+  const second = render().saveAll();
+  release();
+  await second;
+  assert.equal(stored.autoMode, false);
+  assert.equal(Object.keys(pending).length > 0 || draft.dirty(), false);
+});
+
+test('a connection replacement and addition during a config write wait for the next Save', async () => {
+  const draft = createSettingsDraft();
+  const ran = [];
+  draft.setTask('connection', async () => { ran.push('original'); });
+  let release;
+  const first = draft.commit({}, () => new Promise(resolve => { release = resolve; }));
+  draft.setTask('connection', async () => { ran.push('replacement'); });
+  draft.setTask('key', async () => { ran.push('new key'); });
+  release();
+  assert.equal((await first).ok, true);
+  assert.deepEqual(ran, ['original']);
+  assert.deepEqual(draft.taskIds(), ['connection', 'key']);
+  assert.equal((await draft.commit({}, async () => {})).ok, true);
+  assert.deepEqual(ran, ['original', 'replacement', 'new key']);
+  assert.equal(draft.dirty(), false);
 });

@@ -144,7 +144,7 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
    * value to hold. Slack and webhooks keep their own controls too: those connect and
    * disconnect live rather than storing a preference.
    */
-  const [pending, setPending] = useState<Partial<HarnessConfig>>({});
+  const stage = (patch: Partial<HarnessConfig>): void => draft.stage(patch);
   /** Auto-compact lives inside the missions array, so it is resolved at save
    *  time against the config on disk rather than staged as a whole array. */
   const [autoCompactPending, setAutoCompactPending] = useState<boolean | null>(null);
@@ -152,12 +152,6 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
   const [saveNote, setSaveNote] = useState('');
   /** The note is a failure (a partial save or a thrown write): the error colour, not the success one. */
   const [saveBad, setSaveBad] = useState(false);
-  /** True once a control that USED to persist on click has been changed. Only
-   *  those need the close guard: the text fields always needed a Save. */
-  const stagedDirty = Object.keys(pending).length > 0 || autoCompactPending !== null;
-  const stage = (patch: Partial<HarnessConfig>): void =>
-    setPending((prev) => ({ ...prev, ...patch }));
-
   const [idleMinutes, setIdleMinutes] = useState(config.agentIdleMinutes ?? 60);
   // How long an idle voice session stays open before it closes; the spend cap stays the runaway guard.
   const [idleDisconnectMs, setIdleDisconnectMs] = useState<number>(config.realtimeIdleDisconnectMs ?? 180_000);
@@ -339,27 +333,24 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
      something, here or in a section's draft, is actually different. */
   const formPatchKey = JSON.stringify({ ...maxTurnsPatch(), ...budgetPatch() });
   const formBase = useRef(formPatchKey);
-  const dirty = stagedDirty || draft.dirty() || formPatchKey !== formBase.current;
+  const dirty = autoCompactPending !== null || draft.dirty() || formPatchKey !== formBase.current;
   const saveAll = async (): Promise<void> => {
     setSaveBusy(true); setSaveNote(''); setSaveBad(false);
     try {
       const base: Partial<HarnessConfig> = {
         ...maxTurnsPatch(),
-        ...budgetPatch(),
-        ...pending
+        ...budgetPatch()
       };
-      if (autoCompactPending !== null) {
-        // The context trigger's compact half, saved the way Automations saves it (triggers:setContext re-arms
-        // its timer). Read first, so the rest of the rule is what is stored now, not this window's copy.
-        const trigger = await window.cth.getContextTrigger();
-        await window.cth.setContextTrigger({ ...trigger, compact: { ...trigger.compact, enabled: autoCompactPending } });
-      }
-      // One write: this form's patch with every section's staged fields on
-      // top, then the sections' tasks (keys, connections) in order.
-      const result = await draft.commit(base, (patch) => window.cth.updateConfig(patch));
+      // Capture staged fields and tasks before even the first trigger IPC.
+      const result = await draft.commit(base, async (patch) => {
+        if (autoCompactPending !== null) {
+          const trigger = await window.cth.getContextTrigger();
+          await window.cth.setContextTrigger({ ...trigger, compact: { ...trigger.compact, enabled: autoCompactPending } });
+        }
+        return window.cth.updateConfig(patch);
+      });
       if (result.errors.some((e) => e.id === 'config')) throw new Error(result.errors[0].message);
-      setPending({});
-      setAutoCompactPending(null);
+      setAutoCompactPending((current) => current === autoCompactPending ? null : current);
       formBase.current = formPatchKey;
       if (!result.ok) { setSaveBad(true); setSaveNote(t('settings.frame.partlySaved', { error: result.errors[0].message })); return; }
       setSaveNote(t('settings.saved'));
