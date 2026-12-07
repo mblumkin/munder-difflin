@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { workerMailSummary } from './workerMailSummary';
 import { join } from 'node:path';
 
 /**
@@ -126,22 +126,7 @@ async function unpushed(worktree: string, baseBranch: string): Promise<string | 
 /** The worker sent an inform naming HANDOFF.md at or after `since`. */
 export function sentHandoffInform(hiveRoot: string, workerId: string, since: number): boolean {
   const base = join(hiveRoot, 'agents', workerId, 'outbox');
-  for (const dir of [base, join(base, '.sent')]) {
-    if (!existsSync(dir)) continue;
-    let files: string[];
-    try { files = readdirSync(dir); } catch { continue; }
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      try {
-        const m = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { act?: unknown; subject?: unknown; body?: unknown; created_at?: unknown };
-        if (m.act !== 'inform') continue;
-        const at = Date.parse(String(m.created_at ?? ''));
-        if (Number.isFinite(at) && at < since) continue;
-        if (/HANDOFF\.md/.test(`${m.subject ?? ''}\n${m.body ?? ''}`)) return true;
-      } catch { /* unreadable message: not evidence */ }
-    }
-  }
-  return false;
+  return [base, join(base, '.sent')].some(dir => workerMailSummary(dir).handoffAt >= since);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { workerMailSummary } from './workerMailSummary';
 // First, for its side effect: the office's data folder is registered before any
 // other module here is evaluated (src/core/paths.ts).
 import './electronPaths';
@@ -7288,19 +7289,7 @@ function workerFollowUpAfter(workerId: string, doneAt: number): boolean {
   const root = hive.root();
   if (!root) return false;
   const base = join(root, 'agents', workerId, 'inbox');
-  for (const dir of [base, join(base, '.done')]) {
-    if (!existsSync(dir)) continue;
-    let files: string[];
-    try { files = readdirSync(dir); } catch { continue; }
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      try {
-        const msg = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { from?: string; created_at?: string };
-        if (msg.from === 'god' && Date.parse(msg.created_at ?? '') > doneAt) return true;
-      } catch { /* skip unreadable/partial */ }
-    }
-  }
-  return false;
+  return [base, join(base, '.done')].some(dir => workerMailSummary(dir).godAt > doneAt);
 }
 
 /** God requests and queries still unread in the worker's inbox, other than its own work order (conversation
@@ -7347,27 +7336,8 @@ function workerSignaledDone(workerId: string, spawnedAt: number): { body: string
   const base = join(root, 'agents', workerId, 'outbox');
   let found: { body: string; at: number } | null = null;
   for (const dir of [base, join(base, '.sent')]) {
-    if (!existsSync(dir)) continue;
-    let files: string[];
-    try { files = readdirSync(dir); } catch { continue; }
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      const fp = join(dir, f);
-      try {
-        const msg = JSON.parse(readFileSync(fp, 'utf8')) as { act?: string; created_at?: string; body?: unknown; subject?: unknown };
-        if (msg.act !== 'done') continue;
-        let ts = Date.parse(msg.created_at ?? '');
-        if (!Number.isFinite(ts)) {
-          try { ts = statSync(fp).mtimeMs; } catch { ts = NaN; }
-        }
-        // The body is the temp's own summary: a Slack card's `result` (0.4.11),
-        // which the done poller posts in thread when the temp did not reply itself.
-        if (Number.isFinite(ts) && ts > spawnedAt && (found === null || ts > found.at)) {
-          const body = typeof msg.body === 'string' && msg.body.trim() ? msg.body : typeof msg.subject === 'string' ? msg.subject : '';
-          found = { body, at: ts };
-        }
-      } catch { /* skip unreadable/partial */ }
-    }
+    const candidate = workerMailSummary(dir).done;
+    if (candidate && candidate.at > spawnedAt && (!found || candidate.at > found.at)) found = candidate;
   }
   return found;
 }

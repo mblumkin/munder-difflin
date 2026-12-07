@@ -55,6 +55,7 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
   const calls = { kill: [], teardown: [], notices: [], submits: [], inbox: [], askers: {} };
   const rehydrate = fs.existsSync(rehydratePath) ? require('./load-ts.cjs')(rehydratePath) : {};
   const context = {
+    workerMailSummary: dir => require('./load-ts.cjs')('src/main/workerMailSummary.ts').workerMailSummary(dir),
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: clock, GC_SWEEP_MS: 60_000,
     process, Date: FakeDate, Set, Map, Math, JSON, Object,
     // The tick logs '[worker] tick error:', e: throw e itself, or a body missing from the vm hides behind that label.
