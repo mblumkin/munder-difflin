@@ -8,7 +8,7 @@ const tempDir = require('./temp-dir.cjs');
 const loadTs = require('./load-ts.cjs');
 const { processConnectionRequests } = loadTs('src/main/connectionRequests.ts');
 
-for (const failure of ['publish', 'unlink']) {
+for (const failure of ['read', 'stat', 'publish', 'unlink']) {
   test('webhook add survives a failed ' + failure + ' and a second poll', (t) => {
     const root = tempDir(join(tmpdir(), 'md-conn-retry-'));
     const dir = join(root, 'agents', 'pam', 'connections');
@@ -19,6 +19,7 @@ for (const failure of ['publish', 'unlink']) {
     let hooks = [];
     const markers = new Map();
     let saves = 0;
+    const logs = [];
     const deps = {
       hiveRoot: () => root, now: Date.now, listWebhooks: () => hooks,
       newWebhookId: () => 'wh-' + (saves + 1), mintSecret: () => 'secret-' + (saves + 1),
@@ -29,19 +30,27 @@ for (const failure of ['publish', 'unlink']) {
         return hooks;
       },
       receiptDigest: key => markers.get(key), forgetReceipt: key => markers.delete(key),
-      endpointUrl: id => 'https://example.invalid/' + id, snapshot: () => ({}), log() {}
+      endpointUrl: id => 'https://example.invalid/' + id, snapshot: () => ({}), log: event => logs.push(event)
     };
-    const method = failure === 'publish' ? 'renameSync' : 'unlinkSync';
+    const method = { read: 'readFileSync', stat: 'lstatSync', publish: 'renameSync', unlink: 'unlinkSync' }[failure];
     const original = fs[method];
     const fault = t.mock.method(fs, method, (...args) => {
-      if ((failure === 'publish' && args[1] === receipt) || (failure === 'unlink' && args[0] === request)) {
-        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      if ((failure === 'publish' && args[1] === receipt) || (failure !== 'publish' && args[0] === request)) {
+        throw Object.assign(new Error('temporary failure'), { code: failure === 'read' ? 'EIO' : 'EBUSY' });
       }
       return original(...args);
     });
     assert.equal(processConnectionRequests(deps), 0);
     assert.equal(fs.existsSync(request), true);
-    assert.equal(saves, 1);
+    if (failure === 'read' || failure === 'stat') {
+      assert.equal(processConnectionRequests(deps), 0);
+      assert.equal(logs.filter(event => event.kind === 'connection-request-deferred').length, 1);
+      assert.equal(saves, 0);
+      assert.equal(fs.existsSync(join(dir, 'results', 'input.json')), false);
+      assert.equal(fs.existsSync(receipt), false);
+    } else {
+      assert.equal(saves, 1);
+    }
     fault.mock.restore();
     assert.equal(processConnectionRequests({ ...deps }), 1);
     assert.equal(saves, 1);
@@ -76,4 +85,39 @@ test('a webhook dropped by the store sanitizer receives an error receipt', () =>
   assert.equal(result.ok, false);
   assert.equal(result.error, 'the webhook was not stored');
   assert.equal(saves, 0);
+});
+
+test('malformed bytes still produce a terminal error receipt', () => {
+  const root = tempDir(join(tmpdir(), 'md-conn-invalid-'));
+  const dir = join(root, 'agents', 'pam', 'connections');
+  const file = join(dir, 'requests', 'bad.json');
+  fs.mkdirSync(join(dir, 'requests'), { recursive: true });
+  fs.writeFileSync(file, '{');
+  const deps = { hiveRoot: () => root, now: Date.now, receiptDigest: () => undefined,
+    snapshot: () => ({}), log() {} };
+  assert.equal(processConnectionRequests(deps), 1);
+  assert.equal(fs.existsSync(file), false);
+  const result = JSON.parse(fs.readFileSync(join(dir, 'results', 'bad.json')));
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'not valid JSON');
+});
+
+test('permission denied produces a terminal receipt naming the read error', (t) => {
+  const root = tempDir(join(tmpdir(), 'md-conn-perms-'));
+  const dir = join(root, 'agents', 'pam', 'connections');
+  const file = join(dir, 'requests', 'blocked.json');
+  fs.mkdirSync(join(dir, 'requests'), { recursive: true });
+  fs.writeFileSync(file, '{}');
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (...args) => {
+    if (args[0] === file) throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    return read(...args);
+  });
+  const deps = { hiveRoot: () => root, now: Date.now, receiptDigest: () => undefined,
+    snapshot: () => ({}), log() {} };
+  assert.equal(processConnectionRequests(deps), 1);
+  assert.equal(fs.existsSync(file), false);
+  const result = JSON.parse(fs.readFileSync(join(dir, 'results', 'blocked.json')));
+  assert.equal(result.ok, false);
+  assert.match(result.error, /EACCES/);
 });
