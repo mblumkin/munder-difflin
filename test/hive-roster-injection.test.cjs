@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * God has to know the LIVE floor across its own restarts — a roster it read once
@@ -33,7 +34,7 @@ const { HookServer } = loadTs('src/core/hookServer.ts');
 const CONFIG = { notifications: false };
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-roster-inj-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-roster-inj-'));
 }
 
 async function floor(t, { steer } = {}) {

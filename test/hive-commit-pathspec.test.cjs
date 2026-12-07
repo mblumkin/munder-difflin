@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1522 — the pathspec-add follow-up `gitQueue`'s own doc comment
@@ -33,7 +34,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-pathspec-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-hive-pathspec-'));
 }
 
 function commitLog(root) {

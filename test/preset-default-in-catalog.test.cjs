@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Every preset's recommendedOrchestratorModel must be a row in the baked catalog for its own
  * provider. Run with `node test/preset-default-in-catalog.test.cjs` (mirrors
@@ -31,7 +32,7 @@ const path = require('node:path');
 const ts = require('typescript');
 
 const SHARED = path.join(__dirname, '..', 'src', 'shared');
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'presetcat-'));
+const out = makeTempDir(path.join(os.tmpdir(), 'presetcat-'));
 for (const name of ['claudeCommands', 'codexCommands', 'grokCommands', 'agentProvider']) {
   const js = ts.transpileModule(fs.readFileSync(path.join(SHARED, `${name}.ts`), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }

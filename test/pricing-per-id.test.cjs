@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * priceFor tests — run with `node test/pricing-per-id.test.cjs` (mirrors test/transcript-usage.test.cjs).
  *
@@ -14,7 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const ts = require('typescript');
 
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pricing-'));
+const out = makeTempDir(path.join(os.tmpdir(), 'pricing-'));
 const js = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'pricing.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true }
 }).outputText;

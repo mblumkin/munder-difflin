@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Ingestion guarantee: whatever the user types, the hive registry stores an
@@ -16,7 +17,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-cwd-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-hive-cwd-'));
 }
 
 function registryOf(home) {

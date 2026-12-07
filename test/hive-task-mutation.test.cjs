@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Regression for the 2026-08-15 webhook-card loss: ASK ME had read an eight-card
@@ -18,7 +19,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-task-mutate-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-task-mutate-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   return hive;

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * D11 — the circuit breaker's per-agent token cap is measured off
@@ -27,7 +28,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+const FAKE_HOME = makeTempDir(path.join(os.tmpdir(), 'home-'));
 process.env.HOME = FAKE_HOME;
 process.env.USERPROFILE = FAKE_HOME;
 
@@ -54,7 +55,7 @@ function assistantRecord(sessionId, outputTokens) {
 /** A fresh cwd with a project dir standing in for a long-lived, shared repo:
  *  one foreign/older session already left tens of millions of tokens behind. */
 function makeSharedProject() {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-'));
+  const cwd = makeTempDir(path.join(os.tmpdir(), 'proj-'));
   const dir = projectDir(cwd);
   fs.mkdirSync(dir, { recursive: true });
   const foreignLines = Array.from({ length: 20 }, () => assistantRecord('foreign-session', 50_000));

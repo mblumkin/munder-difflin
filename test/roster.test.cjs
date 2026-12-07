@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,7 +11,7 @@ const loadTs = require('./load-ts.cjs');
 const { RosterStore, rosterPath, rosterBackupDir } = loadTs('src/main/roster.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-roster-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-roster-'));
 }
 
 /** A store bound to `home`. A fresh instance is a fresh RUN — which is what the

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,7 +11,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-hive-pi-bootstrap-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-hive-pi-bootstrap-'));
 }
 
 test('Pi fresh spawn receives exactly one positional hive bootstrap', async (t) => {

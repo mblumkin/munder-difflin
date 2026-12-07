@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Circuit-breaker policy tests. Self-contained, no test framework — run with
  * `node test/breaker.test.cjs` (mirrors test/agent-provider.test.cjs). breaker.ts
@@ -23,7 +24,7 @@ const os = require('node:os');
 const path = require('node:path');
 const ts = require('typescript');
 
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'breaker-'));
+const out = makeTempDir(path.join(os.tmpdir(), 'breaker-'));
 // breaker.ts imports ./tokenUsage at run time (upstream 0.6.0), so it ships beside it.
 for (const name of ['breaker', 'tokenUsage']) {
   const js = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', 'src', 'main', `${name}.ts`), 'utf8'), {

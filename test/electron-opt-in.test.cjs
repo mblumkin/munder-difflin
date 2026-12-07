@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3713: a seat-run suite must never boot Electron. Each Electron-launching
 // test skips unless MUNDER_ELECTRON_TESTS=1. The trap preload fakes win32 and
 // throws on any Electron spawn, so this test cannot start Electron itself.
@@ -20,7 +21,7 @@ const ELECTRON_TESTS = [
 const INSTALL_GUARD = path.join(__dirname, 'fixtures', 'electron-install-guard.cjs');
 
 function probe(name, trap = TRAP) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3713-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'aeon3713-'));
   const spawnFile = path.join(dir, 'spawns.txt');
   const installFile = path.join(dir, 'installs.txt');
   const env = { ...process.env, ELECTRON_TRAP_FILE: spawnFile, ELECTRON_INSTALL_FILE: installFile,
@@ -51,7 +52,7 @@ for (const name of ELECTRON_TESTS) {
 test('with no Electron binary downloaded, the trap never spawns electron install.js', () => {
   // What a fresh `npm ci` leaves: electron's index.js with no dist/ or path.txt, so
   // require('electron') would spawn install.js to download.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3713-nodist-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'aeon3713-nodist-'));
   const pkg = path.join(dir, 'node_modules', 'electron');
   fs.mkdirSync(pkg, { recursive: true });
   const real = path.dirname(require.resolve('electron/package.json'));
@@ -84,7 +85,7 @@ test('the launcher detector sees either quote style and a path.join, not require
 });
 
 test('the trap refuses an Electron launch through exec and execSync too', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon3713-exec-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'aeon3713-exec-'));
   const spawnFile = path.join(dir, 'spawns.txt');
   // echo only: should the trap let it through, nothing is launched.
   const script = "const cp=require('node:child_process');for(const f of [()=>cp.execSync('echo electron-probe'),()=>cp.exec('echo electron-probe',()=>{})]){try{f()}catch{}}";

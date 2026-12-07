@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-3837 (scope v2): no worker is reaped at its token cap with unsaved work.
 // 11-27: worker-w38-hivetools hit its 20M cap and was killed with four patches
 // existing only as uncommitted clone diffs. Notices at 70% and 90%; at the cap a
@@ -25,7 +26,7 @@ function git(cwd, ...args) {
 
 /** A worker's world: a hive root, a bare remote, and a worktree clone on its own branch. */
 function world(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-3837-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'md-3837-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const remote = path.join(dir, 'remote.git');
   const wt = path.join(dir, 'wt');

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,7 @@ const { codexCliVersion, watchCodexLaunch } = require('./load-ts.cjs')('src/main
 
 for (const fails of [true, false]) {
   test('Codex first turn ' + (fails ? 'reports a catalog refusal once' : 'finishes without a notice'), { timeout: 5000 }, async t => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-catalog-'));
+    const home = makeTempDir(path.join(os.tmpdir(), 'codex-catalog-'));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const root = path.join(home, 'sessions');
     fs.mkdirSync(root);
@@ -45,7 +46,7 @@ for (const fails of [true, false]) {
 }
 
 test('reads the version from the selected executable with its arguments and working directory', async t => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-version-'));
+  const cwd = makeTempDir(path.join(os.tmpdir(), 'codex-version-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(path.join(cwd, 'cli.cjs'), "if (process.argv[2] === '--version') console.log('codex-cli 0.174.0-alpha.17')");
   assert.equal(await codexCliVersion({ file: process.execPath, args: ['cli.cjs'] }, cwd, process.env), '0.174.0-alpha.17');
@@ -53,7 +54,7 @@ test('reads the version from the selected executable with its arguments and work
 });
 
 test('a hook cannot report a catalog error from another seat’s rollout', { timeout: 5000 }, async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-seat-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'codex-seat-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'sessions'));
   const file = path.join(root, 'rollout-other.jsonl');
@@ -67,7 +68,7 @@ test('a hook cannot report a catalog error from another seat’s rollout', { tim
 
 test('a telemetry tick reads usage and missing limits through one transcript open', { timeout: 5000 }, async t => {
   const { CodexUsageScheduler } = require('./load-ts.cjs')('src/main/codexUsage.ts');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-tick-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'codex-tick-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, 'sessions'));
   const file = path.join(home, 'sessions', 'rollout-test.jsonl');

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2512: routeOnce delivers an agent's outbox in file-name order. Agents name outbox
@@ -16,7 +17,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 test('routeOnce routes outbox files in name order whatever order readdir returns', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-outbox-order-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-outbox-order-'));
   const hive = new HiveManager(() => home);
   const realReaddir = fs.readdirSync;
   t.after(async () => {

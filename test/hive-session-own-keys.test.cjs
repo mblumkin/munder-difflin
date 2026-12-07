@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * A hook payload names the agent whose session id is being recorded. That name
@@ -46,7 +47,7 @@ function readRegistry(home) {
 }
 
 async function freshHive(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-own-keys-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-own-keys-'));
   // A regression here pollutes every object in this process, which would then
   // break unrelated tests in the same run. Clean up whatever leaked, after the
   // assertions have already seen it.

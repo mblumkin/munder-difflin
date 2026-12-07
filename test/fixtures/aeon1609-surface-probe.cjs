@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('../temp-dir.cjs');
 /**
  * AEON-1609 fixture: runs as an Electron MAIN process and probes the security
  * surfaces the AEON-1607 upgrade moves, writing one JSON result file.
@@ -94,7 +95,7 @@ app.whenReady().then(async () => {
   // BEFORE the permission request handler is consulted — the handler looks
   // broken when it is simply never asked. A file:// origin is a secure context,
   // reaches the handler, and is also what the packaged app actually loads.
-  const docDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon1609-doc-'));
+  const docDir = makeTempDir(path.join(os.tmpdir(), 'aeon1609-doc-'));
   const docPath = path.join(docDir, 'probe.html');
   fs.writeFileSync(docPath, '<!doctype html><html><head><title>aeon1609</title></head><body></body></html>');
 

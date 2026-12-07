@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * procKill tests — prove the PID-release hardening works on a REAL process
  * tree. Self-contained, no framework — run with `node test/proc-kill.test.cjs`
@@ -19,7 +20,7 @@ const ts = require('typescript');
 const { spawn, execFileSync } = require('node:child_process');
 
 const SRC = path.join(__dirname, '..', 'src', 'main', 'procKill.ts');
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'prockill-'));
+const out = makeTempDir(path.join(os.tmpdir(), 'prockill-'));
 const js = ts.transpileModule(fs.readFileSync(SRC, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText;

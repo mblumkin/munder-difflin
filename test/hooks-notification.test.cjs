@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * HookServer's Notification/Stop branches are what tell the harness an agent is
  * idle and safe to deliver queued mail to. Both branches call notify() but
@@ -36,7 +37,7 @@ const { HookServer } = loadTs('src/core/hookServer.ts');
 const CONFIG = { notifications: true };
 
 function tmpHome() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-hooks-notif-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-hooks-notif-'));
 }
 
 async function floor(t) {

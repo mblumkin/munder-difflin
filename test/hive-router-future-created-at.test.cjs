@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3670: an outbox message written by hand with a typed created_at minutes ahead of the clock was delivered
@@ -17,7 +18,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 async function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-future-stamp-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-future-stamp-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);
   await hive.ensureAgent({ id: 'god', name: 'Michael', provider: 'claude', cwd: home, isGod: true });

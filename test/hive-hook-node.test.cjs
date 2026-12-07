@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Hooks run under `/bin/sh` with a bare PATH (`/usr/bin:/bin:…`). A hook command
@@ -29,7 +30,7 @@ const POSIX = process.platform !== 'win32';
 const STRIPPED_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 function tmpHome(prefix = 'md-hive-node-', root = os.tmpdir()) {
-  return fs.mkdtempSync(path.join(root, prefix));
+  return makeTempDir(path.join(root, prefix));
 }
 
 // macOS caps a Unix socket path (sun_path) at 104 bytes, and os.tmpdir() can be
@@ -259,7 +260,7 @@ test('Codex hook commands survive a hive path containing spaces', { skip: !POSIX
 test('POSIX Gemini and Antigravity hooks survive a hive path containing spaces', { skip: !POSIX }, async (t) => {
   // Keep the socket short enough for macOS sun_path while retaining a literal
   // space in the user-selected harness root.
-  const base = fs.mkdtempSync(path.join(socketRoot('md-provider-space-', 'harness space/hive/hooks.sock'), 'md-provider-space-'));
+  const base = makeTempDir(path.join(socketRoot('md-provider-space-', 'harness space/hive/hooks.sock'), 'md-provider-space-'));
   const home = path.join(base, 'user');
   const harness = path.join(base, 'harness space');
   t.after(async () => { await hive.flushGit(); fs.rmSync(base, { recursive: true, force: true }); });

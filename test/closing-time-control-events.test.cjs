@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // AEON-1761: closing-time STOP and RESUME are app-owned control events with a
 // persisted monotonic seq, so a stop can be lifted in the same conversation.
@@ -34,7 +35,7 @@ function session(root) {
     hive, () => Object.keys(AGENTS), () => null, () => {}, control, fileControlStore(() => root));
   return { control, controller, sent };
 }
-const tmpRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), 'md-1761-'));
+const tmpRoot = () => makeTempDir(path.join(os.tmpdir(), 'md-1761-'));
 const drain = (control, id) => { const out = []; let n; while ((n = control.takeSteer(id)) !== undefined) out.push(n); return out; };
 
 test('a stop tells every agent to start no new work, names itself temporary, and is persisted', () => {

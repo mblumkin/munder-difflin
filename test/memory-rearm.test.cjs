@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Semantic memory must not be stuck on "getting ready" until the app restarts.
@@ -26,7 +27,7 @@ const { MemoryManager } = loadTs('src/main/memory.ts');
 
 /** A manager over an empty temp home whose CLI resolution we control. */
 function managerWithCli(t, opts = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-memory-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-memory-'));
   const state = { bin: opts.bin ?? null, enabled: opts.enabled !== false };
   const memory = new MemoryManager(() => home, () => ({ enabled: state.enabled, model: 'minilm' }));
   memory.bin = () => state.bin; // the real one shells out to `which mempalace`

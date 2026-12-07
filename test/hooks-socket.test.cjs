@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * The hook socket (HIVE_SOCK) is the ONE endpoint every lifecycle hook, proxy
  * emit and cost sample travels through. Upstream issue #277: it was silently
@@ -44,7 +45,7 @@ const CONFIG = { notifications: true };
 const posixOnly = { skip: process.platform === 'win32' ? 'named pipes have no socket file' : seat.unixSocket() };
 
 async function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'mdh-'));
   const hive = new HiveManager(() => home);
   await hive.ensureAgent({ id: 'jim-1', name: 'Jim', provider: 'claude', cwd: home });
   const servers = [];

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Regression coverage for #430: agents can publish JSON manually and leave
@@ -17,7 +18,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 async function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-malformed-outbox-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-malformed-outbox-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
   const hive = new HiveManager(() => home);

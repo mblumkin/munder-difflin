@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-3615: the spawn queue caps live workers at config maxConcurrentWorkers (default 4), but nothing in Settings
@@ -14,7 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const loadTs = require('./load-ts.cjs');
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'md-worker-cap-'));
+const userData = makeTempDir(path.join(os.tmpdir(), 'md-worker-cap-'));
 const electron = require.resolve('electron');
 require.cache[electron] = { id: electron, filename: electron, loaded: true, exports: { app: { getPath: () => userData } } };
 const { readConfig, writeConfig } = loadTs('src/main/config.ts');
@@ -38,7 +39,7 @@ test('a saved worker cap round-trips through config', () => {
 });
 
 test('the generated protocol names the worker cap and says a request waits while that many run', (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-worker-cap-hive-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-worker-cap-hive-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   hive.ensureHive();

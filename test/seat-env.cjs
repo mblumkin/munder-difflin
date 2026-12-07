@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-2686: what a sandboxed agent seat denies. Each probe returns false when the
 // primitive works, or a SKIP-ENV reason naming the precondition when this seat
 // refuses it. Pass the result as node:test's `skip` option, so a sandboxed run
@@ -19,7 +20,7 @@ const reason = (what) => `SKIP-ENV: ${what}; run on an unsandboxed host to measu
 
 // listen() on a Unix socket in os.tmpdir() (the dir every socket test uses first).
 const unixSocket = once('unixSocket', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'seat-'));
   const sock = path.join(dir, 's.sock');
   const r = spawnSync(process.execPath, ['-e',
     `const s=require('node:net').createServer();s.on('error',e=>{console.log(e.code);process.exit(1)});s.listen(${JSON.stringify(sock)},()=>s.close(()=>process.exit(0)))`],

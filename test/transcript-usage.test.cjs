@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * readAgentUsage incremental-cache tests. Self-contained, no framework — run
  * with `node test/transcript-usage.test.cjs` (mirrors test/breaker.test.cjs).
@@ -20,7 +21,7 @@ const ts = require('typescript');
 
 // Sandbox HOME so projectDir() maps into a throwaway dir, never the user's
 // real ~/.claude/projects. os.homedir() reads $HOME/$USERPROFILE per call.
-const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+const FAKE_HOME = makeTempDir(path.join(os.tmpdir(), 'home-'));
 process.env.HOME = FAKE_HOME;
 process.env.USERPROFILE = FAKE_HOME;
 
@@ -29,7 +30,7 @@ const { readAgentUsage, projectDir } = require('./load-ts.cjs')('src/main/transc
 
 /** A fake cwd whose projectDir we can write transcripts into. */
 function makeProject() {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-'));
+  const cwd = makeTempDir(path.join(os.tmpdir(), 'proj-'));
   const dir = projectDir(cwd);
   fs.mkdirSync(dir, { recursive: true });
   return { cwd, dir };

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2553: fork commit 61497a29f (the AEON-2501 fix) named no card, so a card-id sweep missed a shipped fix and
@@ -18,7 +19,7 @@ const ROOT = path.resolve(__dirname, '..');
 const HOOKS = path.join(ROOT, 'tools', 'git-hooks');
 
 function repo(t, hooks = HOOKS) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2553-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'aeon2553-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const git = (args, env = {}) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, MD_COMMIT_NO_CARD: '', ...env } });
   assert.equal(git(['init', '-q', '-b', 'main']).status, 0);

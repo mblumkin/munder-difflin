@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,7 +12,7 @@ const { MAX_AGENT_TOKEN_CAP } = loadTs('src/shared/tokenCaps.ts');
 // config.ts resolves its file through Electron's app.getPath(). Point that one
 // dependency at a throwaway userData root so this test never touches the real
 // application config.
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'md-agent-cap-'));
+const userData = makeTempDir(path.join(os.tmpdir(), 'md-agent-cap-'));
 const electron = require.resolve('electron');
 require.cache[electron] = {
   id: electron,

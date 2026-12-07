@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('../temp-dir.cjs');
 
 // Repro for: postSlackReply and downloadSlackFile have no socket timeout, so a
 // stalled Slack connection permanently wedges the done-summary poller and hangs
@@ -150,10 +151,10 @@ const STALL_CERT = [
 
 // ─── throwaway homes so nothing touches the real user profile ───────────────
 const ROOTS = {
-  userData: fs.mkdtempSync(path.join(os.tmpdir(), 'md-bug12-userdata-')),
+  userData: makeTempDir(path.join(os.tmpdir(), 'md-bug12-userdata-')),
   harnessHome: null,
 };
-ROOTS.harnessHome = fs.mkdtempSync(path.join(os.tmpdir(), 'md-bug12-hive-'));
+ROOTS.harnessHome = makeTempDir(path.join(os.tmpdir(), 'md-bug12-hive-'));
 
 // ─── electron stub (same pattern as test/repro/bug-7.repro.cjs) ─────────────
 const ipcHandlers = new Map(); // channel -> handler

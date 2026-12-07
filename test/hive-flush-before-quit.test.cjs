@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1523 (Pam's production-base review, 2026-09-14, two rounds on this
@@ -101,7 +102,7 @@ process.exit(r.status ?? 1);
 }
 
 test('flushGitBeforeQuit waits for a commit that settles well within the bound', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-flush-quit-fast-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-flush-quit-fast-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
 
   const hive = new HiveManager(() => home);
@@ -119,7 +120,7 @@ test('flushGitBeforeQuit waits for a commit that settles well within the bound',
 });
 
 test('when the deadline wins: the killed child stops running, and no queued successor starts', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-flush-quit-shutdown-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-flush-quit-shutdown-'));
   const logPath = path.join(home, 'log.txt');
   const heartbeatFile = path.join(home, 'heartbeat.txt');
   fs.writeFileSync(logPath, '');
@@ -188,7 +189,7 @@ test('when the deadline wins: the killed child stops running, and no queued succ
 });
 
 test('round 4: killing an EARLY phase inside a real doCommit() must not let it spawn the NEXT phase', async (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-flush-quit-internal-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-flush-quit-internal-'));
   const logPath = path.join(home, 'log.txt');
   const heartbeatFile = path.join(home, 'heartbeat.txt');
   fs.writeFileSync(logPath, '');
@@ -248,7 +249,7 @@ test('round 5: a slow maintenance gc is killed by shutdown exactly like any othe
   // the same shutdown treatment as a commit's `add`/`commit` phases already
   // got in the round-4 test above — same instrument, same rigor, this time
   // aimed at the phase Dwight named specifically.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-flush-quit-gc-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-flush-quit-gc-'));
   const logPath = path.join(home, 'log.txt');
   const heartbeatFile = path.join(home, 'heartbeat.txt');
   fs.writeFileSync(logPath, '');
@@ -325,7 +326,7 @@ test('round 6: the flushed (fast) path must also gate — a commit queued right 
   // without ever seeing — `will-quit`'s synchronous `app.exit(0)` would then
   // kill that child mid-spawn with none of this method's protections
   // applied. Fixed by setting the gate unconditionally, before the race.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-flush-quit-gate-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-flush-quit-gate-'));
   const logPath = path.join(home, 'log.txt');
   fs.writeFileSync(logPath, '');
   t.after(() => { fs.rmSync(home, { recursive: true, force: true }); });

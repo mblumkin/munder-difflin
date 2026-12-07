@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // Every spawned agent (god, worker, assistant) must get the fix-or-card core directive in its
 // boot prompt: POLICY.md alone reaches only agents that happen to read it (AEON-1608).
@@ -20,7 +21,7 @@ function promptOf(inj) {
 
 for (const [label, meta] of [['god', { isGod: true }], ['worker', {}], ['assistant', { isAssistant: true }]]) {
   test(`the ${label} boot prompt carries the fix-or-card core directive`, async (t) => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-coredir-'));
+    const home = makeTempDir(path.join(os.tmpdir(), 'md-coredir-'));
     const hive = new HiveManager(() => home);
     t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
     const inj = await hive.ensureAgent({ id: `${label}-1`, name: 'X', provider: 'claude', cwd: home, ...meta }, {});

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * Layer 1 fixed the commands WE generate (every hook shim runs through
@@ -28,7 +29,7 @@ const STRIPPED_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 const SEP = path.delimiter;
 
 async function hiveIn(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-runtime-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-runtime-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);
   await hive.ensureAgent({ id: 'a1', name: 'A', provider: 'claude', cwd: home });
@@ -74,7 +75,7 @@ test('no hive root, or no runtime dir, leaves PATH exactly as it was', async (t)
   const original = `/usr/local/bin${SEP}/usr/bin`;
   assert.equal(withHiveRuntimeFallback(original, undefined), original, 'plain terminals are untouched');
 
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'md-runtime-none-'));
+  const empty = makeTempDir(path.join(os.tmpdir(), 'md-runtime-none-'));
   t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
   assert.equal(withHiveRuntimeFallback(original, empty), original,
     'a pre-fix hive that never wrote the dir must degrade, not point PATH at nothing');

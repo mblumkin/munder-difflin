@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2553: tools/release-card-status.cjs lists, for a tag range, every AEON id its commits name with the hive card
@@ -17,7 +18,7 @@ const TOOL = path.resolve(__dirname, '..', 'tools', 'release-card-status.cjs');
 
 test('a tag range lists each named card with its status, and the commits that name none', (t) => {
   assert.ok(fs.existsSync(TOOL), 'no tools/release-card-status.cjs');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2553r-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'aeon2553r-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, encoding: 'utf8' });
   let n = 0;

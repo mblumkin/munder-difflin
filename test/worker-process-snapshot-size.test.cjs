@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * A busy host's full process table outgrew spawnSync's default 1 MB buffer (1,076,714 bytes measured on 2026-10-21:
@@ -16,7 +17,7 @@ const loadTs = require('./load-ts.cjs');
 
 test('a process table past 1 MB still snapshots', (t) => {
   if (process.platform === 'win32') return t.skip('POSIX ps only');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-buffer-'));
+  const dir = makeTempDir(path.join(os.tmpdir(), 'ps-buffer-'));
   const rows = path.join(dir, 'rows.txt');
   const long = 'x'.repeat(10_000);
   const lines = [];

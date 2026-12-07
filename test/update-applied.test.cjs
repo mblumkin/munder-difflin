@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -28,7 +29,7 @@ const { updateTransition, readVersionStamp, writeVersionStamp, updateVia, readUp
   loadTs('src/main/analytics.ts');
 
 function stateDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-update-applied-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-update-applied-'));
 }
 
 // ── the decision ────────────────────────────────────────────────────────────
@@ -233,7 +234,7 @@ test('e2e: an unwritable state dir reports no transition, on any boot', () => {
   // path as a real state DIRECTORY, and the cleanup below throws EISDIR. Worse,
   // the directory outlives the run and every later suite on that machine fails
   // here until someone deletes it by hand. Per-run name, so runs cannot collide.
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'md-update-applied-')), 'file-not-a-dir');
+  const dir = path.join(makeTempDir(path.join(os.tmpdir(), 'md-update-applied-')), 'file-not-a-dir');
   fs.writeFileSync(dir, 'x');                  // mkdirSync/writeFileSync will throw
   try {
     for (let i = 0; i < 3; i++) {

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-1513: a corrupt chromadb compactor made an ordinary mine/search balloon
@@ -47,7 +48,7 @@ const memoryModule = loadTs('src/main/memory.ts');
 const { MemoryManager, readRssKb, startMemoryWatchdog } = memoryModule;
 
 function managerWithCli(t, opts = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-memory-guards-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-memory-guards-'));
   const state = { bin: opts.bin ?? '/fake/bin/mempalace', enabled: opts.enabled !== false };
   const memory = new MemoryManager(() => home, () => ({ enabled: state.enabled, model: 'minilm' }));
   memory.bin = () => state.bin;

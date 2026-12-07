@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // Activation-funnel telemetry (v0.4.7): the 5 new events must pass the analytics
 // allowlist, enforce their closed enums (drop any unknown key), stay anonymous, and
@@ -32,7 +33,7 @@ require.cache[posthogPath] = {
 const { Analytics } = loadTs('src/main/analytics.ts');
 
 function freshDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'md-telemetry-funnel-'));
+  return makeTempDir(path.join(os.tmpdir(), 'md-telemetry-funnel-'));
 }
 
 function bootedAnalytics() {

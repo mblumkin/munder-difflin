@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-2559: a respawn that clears an agent's archived flag says so in log.jsonl.
 //
 // At app start every live agent is archived (log: archive archived:true), then respawned. ensureAgent
@@ -14,7 +15,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 async function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-unarchive-log-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-unarchive-log-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);
   return { home, hive };

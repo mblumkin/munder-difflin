@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,8 +13,8 @@ const { HiveManager } = loadTs('src/main/hive.ts');
 const { CircuitBreaker } = loadTs('src/main/breaker.ts');
 
 async function installedPiBridge(t) {
-  const hiveHome = fs.mkdtempSync(path.join(os.tmpdir(), 'md-pi-bridge-hive-'));
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'md-pi-bridge-user-'));
+  const hiveHome = makeTempDir(path.join(os.tmpdir(), 'md-pi-bridge-hive-'));
+  const fakeHome = makeTempDir(path.join(os.tmpdir(), 'md-pi-bridge-user-'));
   let hive = null;
   // The hive commits in the background; removing its folder before that commit ends races it (ENOTEMPTY).
   t.after(async () => {

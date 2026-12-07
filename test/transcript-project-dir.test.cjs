@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 // Originally contributed by Vyapak Goyal (@gts-47) in #123, extended here with
 // the dotted-path cases that the first version's dot-free fixtures could not
@@ -16,7 +17,7 @@ const { projectDir } = loadTs('src/main/transcript.ts');
 /** Give projectDir() a throwaway home so no case touches the real ~/.claude.
  *  os.homedir() reads HOME on POSIX and USERPROFILE on Windows. */
 function withHome(run) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-transcript-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-transcript-'));
   const homeEnv = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
   const prev = process.env[homeEnv];
   process.env[homeEnv] = home;

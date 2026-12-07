@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2507: releasing an ephemeral worker deleted hive/agents/<worker>/, untracked wip included. At 06:06Z
@@ -22,7 +23,7 @@ function archive(root, id, now) {
 }
 
 function hive(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aeon2507-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'aeon2507-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
   const dir = path.join(root, 'agents', 'worker-w2492');

@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -32,7 +33,7 @@ function socketPath(base) {
 }
 
 async function openServer(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mdhf-'));
+  const base = makeTempDir(path.join(os.tmpdir(), 'mdhf-'));
   const sock = socketPath(base);
   const routed = [];
   const logs = [];

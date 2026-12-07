@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 // AEON-2586: every Claude model the app picks by default is a row in the Claude picker.
 //
 // The 4.x rows left the catalog while godModel and the role tiers still named 4.x ids. A
@@ -12,7 +13,7 @@ const path = require('node:path');
 const loadTs = require('./load-ts.cjs');
 const catalog = require('../src/shared/modelCatalog.json');
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'md-claude-defaults-'));
+const userData = makeTempDir(path.join(os.tmpdir(), 'md-claude-defaults-'));
 const electron = require.resolve('electron');
 require.cache[electron] = {
   id: electron,

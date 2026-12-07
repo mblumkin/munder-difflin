@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * AEON-2694: a status change made in the app (the task detail status select, voice
@@ -17,7 +18,7 @@ const loadTs = require('./load-ts.cjs');
 const { HiveManager } = loadTs('src/main/hive.ts');
 
 function floor(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-status-trace-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-status-trace-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   return hive;

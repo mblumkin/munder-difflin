@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 /**
  * Before/after benchmark for the usage-cache cross-agent amplification fix.
  * Simulates a DUMMY hive (throwaway HOME, fake transcripts) — never touches
@@ -42,12 +43,12 @@ const N_AGENTS = benchCount('BENCH_AGENTS', 10);
 const N_ROUNDS = benchCount('BENCH_ROUNDS', 30);
 
 // Sandbox HOME so projectDir() never touches the real ~/.claude/projects.
-const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-home-'));
+const FAKE_HOME = makeTempDir(path.join(os.tmpdir(), 'bench-home-'));
 process.env.HOME = FAKE_HOME;
 process.env.USERPROFILE = FAKE_HOME;
 
 const srcDir = path.dirname(transcriptTsPath);
-const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-out-'));
+const outDir = makeTempDir(path.join(os.tmpdir(), 'bench-out-'));
 for (const name of ['pricing', path.basename(transcriptTsPath, '.ts')]) {
   const srcFile = path.join(srcDir, `${name}.ts`);
   const js = ts.transpileModule(fs.readFileSync(srcFile, 'utf8'), {
@@ -57,7 +58,7 @@ for (const name of ['pricing', path.basename(transcriptTsPath, '.ts')]) {
 }
 const { readAgentUsage, projectDir } = require(path.join(outDir, path.basename(transcriptTsPath, '.ts') + '.js'));
 
-const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-proj-'));
+const cwd = makeTempDir(path.join(os.tmpdir(), 'bench-proj-'));
 const dir = projectDir(cwd);
 fs.mkdirSync(dir, { recursive: true });
 

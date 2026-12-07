@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * getStatus() parses `git status --porcelain=v1 -z` by splitting on NUL and
@@ -35,7 +36,7 @@ const { getStatus } = loadTs('src/main/git.ts');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
 function makeRepo() {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'git-status-rename-'));
+  const repo = makeTempDir(path.join(os.tmpdir(), 'git-status-rename-'));
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'config', 'user.email', 'test@example.com');
   git(repo, 'config', 'user.name', 'Test');

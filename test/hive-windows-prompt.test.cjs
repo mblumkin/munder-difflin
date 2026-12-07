@@ -1,4 +1,5 @@
 'use strict';
+const makeTempDir = require('./temp-dir.cjs');
 
 /**
  * The agent-facing text the hive injects has to be runnable BY THE AGENT, on the
@@ -28,7 +29,7 @@ const { argsToCommandLine } = require('node-pty/lib/windowsPtyAgent.js');
 const KG_CLI = path.join('/Applications', 'Munder Difflin.app', 'Contents', 'Resources', 'kg.cjs');
 
 async function floor(t, opts = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'md-winprompt-'));
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-winprompt-'));
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
   const hive = new HiveManager(() => home);
   const inj = await hive.ensureAgent(
