@@ -71,6 +71,47 @@ test('installCodexHooks writes the mirrored guards into the worker config', () =
   assert.ok(!bashGroup.includes('write-only.sh'), 'and not under Bash');
 });
 
+test('a fresh worker turn hook delivers configured decision rules and writes the worker receipt', { skip: process.platform === 'win32' }, () => {
+  const dir = makeTempDir(path.join(home, 'rules fixture '));
+  const script = path.join(dir, 'inject-decision-rules.sh');
+  const receipt = path.join(dir, 'receipts');
+  fs.writeFileSync(script, [
+    'read -r payload',
+    'printf "%s\\n" "$AGENT_ID" >> "$RECEIPT"',
+    `printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"decision rule fixture"}}'`,
+  ].join('\n'));
+  const command = `bash "${script}"`;
+  const configDir = makeTempDir(path.join(home, 'rules-config-'));
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  try {
+    fs.writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ hooks: {
+      UserPromptSubmit: [{ hooks: [
+        { type: 'command', command, timeout: 15 },
+        { type: 'command', command: 'echo unrelated' },
+      ] }],
+    } }));
+    const hive = new HiveManager(() => home);
+    const agentDir = path.join(home, 'agents', 'worker-fixture');
+    hive.installCodexHooks(agentDir, 'worker-fixture');
+    const worker = hive.installCodexHooks(agentDir, 'worker-fixture');
+    const config = fs.readFileSync(path.join(worker.home, 'config.toml'), 'utf8');
+    const commands = [...config.matchAll(/\[\[hooks\.UserPromptSubmit\.hooks\]\]\ntype = "command"\ncommand = (.+)/g)]
+      .map(m => JSON.parse(m[1]));
+    assert.equal(commands.filter(c => c === command).length, 1);
+    assert.ok(!commands.includes('echo unrelated'));
+    const result = spawnSync('sh', ['-c', commands.find(c => c === command)], {
+      input: '{"prompt":"hello"}\n', encoding: 'utf8', env: { ...process.env, AGENT_ID: 'worker-fixture', RECEIPT: receipt },
+    });
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, 'decision rule fixture');
+    assert.equal(fs.readFileSync(receipt, 'utf8').trim(), 'worker-fixture');
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+  }
+});
+
 test('CLAUDE_CONFIG_DIR is honoured the way Claude Code honours it', () => {
   const alt = makeTempDir(path.join(home, 'claudecfg-'));
   fs.writeFileSync(path.join(alt, 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [
