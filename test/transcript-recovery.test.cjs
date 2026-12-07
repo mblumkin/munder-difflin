@@ -62,6 +62,53 @@ test('same-size rewrite replaces totals and large rewrites go through the async 
   await settled(66);
 });
 
+test('a complete multi-block usage line is joined only once', async t => {
+  const line = JSON.stringify({type:'assistant', padding:'x'.repeat(8 * 1024 * 1024), message:{usage:{input_tokens:43}}})+'\n';
+  write('/long', 's', line);
+  let joined = 0;
+  const concat = Buffer.concat;
+  t.mock.method(Buffer, 'concat', (parts, len) => {
+    joined += parts.reduce((sum,p) => sum+p.length,0);
+    return concat(parts,len);
+  });
+  let result;
+  for (let i=0; i<500 && !result; i++) {
+    result=readAgentUsage('/long');
+    if (!result) await new Promise(r=>setTimeout(r,5));
+  }
+  assert.equal(result?.inputTokens,43);
+  assert.ok(joined <= 2 * line.length, 'copies across the line: '+joined);
+});
+
+test('a cold folder bounds first-pass work then reports all files', async t => {
+  const body = record(9) + ' '.repeat(280000) + '\n';
+  for (let i=0; i<12; i++) write('/many',String(i),body);
+  const read = fs.readSync;
+  let bytes = 0;
+  t.mock.method(fs,'readSync',(...args) => { const n=read(...args); bytes+=n; return n; });
+  let result = readAgentUsage('/many');
+  assert.ok(bytes <= 1024*1024, 'first-pass synchronous bytes: '+bytes);
+  assert.equal(result,null);
+  for (let i=0;i<20 && !result;i++) result=readAgentUsage('/many');
+  assert.equal(result?.inputTokens,108);
+});
+
+test('a cold folder admits only one large first read at a time', async t => {
+  const data = record(5) + ' '.repeat(1024 * 1024) + '\n';
+  for (const name of ['a', 'b', 'c']) write('/large-folder', name, data);
+  const promises = require('node:fs/promises');
+  const open = t.mock.method(promises, 'open');
+  let usage = readAgentUsage('/large-folder');
+  assert.equal(usage, null);
+  assert.equal(open.mock.callCount(), 1);
+  for (let i = 0; i < 500 && !usage; i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+    usage = readAgentUsage('/large-folder');
+  }
+  assert.equal(usage?.inputTokens, 15);
+  assert.equal(open.mock.callCount(), 3);
+});
+
 test('resume seeds the newest usable copy and preserves a live target', () => {
   const id = 'duplicate';
   const old = write('/a', id, '{"cwd":"/old"}\n');
