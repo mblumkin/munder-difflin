@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.34] - 2026-12-07 (local-only, not a public release)
+
+### Fixed
+
+- The app no longer freezes for seconds at a time once an agent's transcript grows past 512 MB. Each 30-second beat re-read every such transcript whole on the main thread, and a read that large failed before it could move on, so the same gigabytes were read again on the next beat. Transcripts are now read in 1 MB pieces from where the last read stopped (AEON-3931, 4090).
+- Saved data survives a crash or an interrupted write: Claude settings and project config, Slack, trigger and worker history, the token ledger, lifetime spend, the last-session handoff, connection requests and sealed-store migrations are written so that a half-finished write cannot truncate or lose them, and a malformed history ledger is set aside instead of stopping all recording (AEON-3972, 3989, 3991, 3993, 4017, 4018, 4027, 4030, 4040, 4051).
+- Slack delivery no longer drops or repeats messages: polling reads every unread page and cannot stall on a dropped response, socket and HTTP events count as delivered only after the handoff succeeds, and Stop always wins over a connection that is still starting (AEON-4036, 4037, 4042, 4052, 4062).
+- The file editor never destroys data: a failed save or rename keeps the original, a rename cannot replace a file created at the same moment, symlinks stay symlinks, names that are empty, "." or ".." are refused, and saves for one file run in order (AEON-4039, 4049, 4060, 4070).
+- Settings Save writes exactly what was staged at the click; a secret typed or a toggle flipped while it runs stays staged for the next Save, and adding a connection whose id is already taken no longer freezes the page (AEON-4041, 4044, 4058).
+- Agents start and stop cleanly: a duplicate start cannot erase the running agent's record, a failed spawn leaves no trace of a running worker, queued terminal input never reaches a replaced process, and a resize is no longer undone by a late redraw (AEON-4053, 4054, 4057).
+- A context clear waits for an agent's background children, including Codex sub agents, and a lost stop or a finished launch can no longer hold it forever (AEON-4067, 4072, 4075, 4076, 4089, 4097).
+- The Codex session pruner never deletes a saved conversation because of a bad registry entry or a session archived mid-pass, and says so when it cannot read its keep list (AEON-4066, 4071).
+- Usage and limits stay right: transcript usage retries after a failed read and notices a replaced file, Grok, OpenCode and Antigravity readers recover from failed or overlapping reads, and a Codex model the account cannot use is reported on the first turn with the model and CLI version (AEON-3955, 3956, 4022, 4025, 4028, 4084).
+- Hive backups and compaction: a failed git add keeps the backup pending, compaction never plans from an unreadable index or reports an unknown outcome as success, a fresh backup covers its own day, and on Windows private packed-refs are published only under git's lock (AEON-3990, 4079, 4081, 4082, 4087).
+- Smaller fixes: a weekly mission set inside a spring-forward gap runs at the next valid time, closing-time replies are tied to their own run, the git panel shows exact commit ids and remote branches as remote, voice schedule edits change only the schedule asked for, and memory mining stops for real before a home change (AEON-4035, 4038, 4050, 4063, 4083).
+
+### Added
+
+- Upstream 0.6.0's engine, merged into the fork. The fork keeps its own update channel, automatic install of updates, and Free Flow (AEON-3931).
+- A worker is woken when its token cap crosses a threshold, and an orchestrator can save a Claude or Codex seat's model for its next start (AEON-3945, 3957).
+- A spawn request can ask for a patch handoff instead of a push, and a custom webhook that retries an accepted delivery gets its original response back (AEON-4023, 4064).
+- Thread videos open with their real type (MP4, QuickTime or WebM) (AEON-3931).
+
 ## [0.5.33] - 2026-11-28 (local-only, not a public release)
 
 ### Fixed
