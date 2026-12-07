@@ -150,9 +150,9 @@ test('a failed first read reports unavailable and the next call retries', t => {
   assert.equal(readAgentUsage('/first').inputTokens, 10);
 });
 
-for (const large of [false, true]) {
-  test('persistent unreadable sibling is skipped until its stat changes: ' + (large ? 'async' : 'sync'), async t => {
-    const cwd = '/persistent-' + large;
+for (const [large, code] of [[false,'EACCES'], [true,'EACCES'], [false,'EIO'], [true,'EISDIR']]) {
+  test('persistent unreadable sibling is skipped until its stat changes: ' + (large ? 'async' : 'sync') + ' ' + code, async t => {
+    const cwd = '/persistent-' + large + '-' + code;
     write(cwd, 'good', record(15));
     const file = write(cwd, 'bad', record(20) + (large ? ' '.repeat(2 ** 20) + '\n' : ''));
     const api = large ? fs.promises : fs;
@@ -160,7 +160,7 @@ for (const large of [false, true]) {
     const original = api[method];
     let attempts = 0;
     const fault = t.mock.method(api, method, (...args) => {
-      if (args[0] === file) { attempts++; throw Object.assign(new Error('permission denied'), {code: 'EACCES'}); }
+      if (args[0] === file) { attempts++; throw Object.assign(new Error(code), {code}); }
       return original.apply(api, args);
     });
     const warn = t.mock.method(console, 'warn', () => {});
