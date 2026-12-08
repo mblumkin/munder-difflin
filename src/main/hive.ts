@@ -82,7 +82,7 @@ import { codexNetworkToml, codexWritableRootsToml } from '../shared/codexRemote'
 import { codexWindowsSandboxToml } from '../shared/codexWindowsSandbox';
 import { resolveGodName } from '../shared/godIdentity';
 import {
-  AGENT_IGNORE_LINES, HIVE_IGNORE_LINES, REPO_SIZE_WARN_BYTES, boundGcMemory, ignoreOversized,
+  AGENT_IGNORE_LINES, mergeHiveIgnore, REPO_SIZE_WARN_BYTES, boundGcMemory, ignoreOversized,
   mergeIgnoreLines, packedBytes, setUntrackedCache, untrackIgnored, type GitRun, type RepoFs
 } from '../shared/hiveRepo';
 import { archiveFileName, PINNED_NOTES_CAP_BYTES, RAW_ARCHIVE_BASE, RULES_CAP_BYTES, RULES_HEADING, noticeDue, pinnedNeedsSort, rulesOverLimit } from '../shared/memoryShape';
@@ -1632,8 +1632,7 @@ export class HiveManager {
     // Fork: rotated cost ledgers (cost-ledger-<n>.jsonl) and latency `diagnostics/` captures stay local too.
     // log.jsonl stays TRACKED: every scoped commit records its log line there (AEON-1522), and the hive reads its
     // history. Upstream ignores it; an ignored, untracked log.jsonl makes every scoped commit empty.
-    const mergedIgnore = mergeIgnoreLines(existingIgnore,
-      [...HIVE_IGNORE_LINES.filter((l) => l !== 'log.jsonl'), 'cost-ledger*.jsonl', 'diagnostics/']);
+    const mergedIgnore = mergeHiveIgnore(existingIgnore);
     if (mergedIgnore !== null) writeFileSync(gitignore, mergedIgnore, 'utf8');
 
     // The hook shim: a dumb pipe between a `claude` hook and our UDS. Refreshed
