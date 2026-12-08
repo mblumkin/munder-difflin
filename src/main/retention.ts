@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { isRotationSegment } from './rotationSegment';
 import { withTaskLock } from './taskLock';
@@ -457,8 +456,13 @@ function capLockedArchive(root: string, path: string, policy: RetentionPolicy): 
   const tasks = Array.isArray(doc?.tasks) ? doc.tasks : null;
   if (!tasks || tasks.length <= policy.max) return NOTHING;
 
-  // The writer keeps this list newest first (hive.ts:1845), so the newest cards
-  // are the head of the array and the cut is a plain slice.
+  // Hygiene stamps archivedAt. Legacy migrations append numbered cards without
+  // that stamp. Use one ordering for the whole pass so mixed archives sort consistently.
+  const dated = tasks.every(card => Number.isFinite(Date.parse(card?.archivedAt)));
+  const ageKey = (card: { id?: string; archivedAt?: string }): number => dated
+    ? Date.parse(card.archivedAt!)
+    : Number(/-(\d+)$/.exec(card.id ?? '')?.[1] ?? 0);
+  const ordered = [...tasks].sort((a, b) => ageKey(b) - ageKey(a));
   const coldPath = join(root, 'tasks-archive-cold.json');
   const coldStat = lstatSync(coldPath, { throwIfNoEntry: false });
   if (coldStat && !coldStat.isFile()) throw new Error('cold archive is not a plain file');
@@ -466,17 +470,21 @@ function capLockedArchive(root: string, path: string, policy: RetentionPolicy): 
   if (!Array.isArray(cold?.tasks)) throw new Error('cold archive has no tasks array');
 
   // A crash after the cold rename can leave the same cards in both files.
-  // Collapse exact repeats, but keep both originals intact if their contents disagree.
-  const merged = new Map<string, unknown>();
-  for (const card of [...tasks.slice(policy.max), ...cold.tasks]) {
+  // Prefer the latest dated copy. When dates are missing or tied, the incoming
+  // hot record comes first, as it does in the hygiene writer.
+  const merged = new Map<string, { archivedAt?: string }>();
+  for (const card of [...ordered.slice(policy.max), ...cold.tasks]) {
     if (typeof card?.id !== 'string' || !card.id) throw new Error('archived card has no id');
-    if (merged.has(card.id) && !isDeepStrictEqual(merged.get(card.id), card)) {
-      throw new Error(`conflicting archived cards for ${card.id}`);
+    const prior = merged.get(card.id);
+    if (prior) {
+      const previousTime = Date.parse(prior.archivedAt ?? '');
+      const candidateTime = Date.parse(card.archivedAt ?? '');
+      if (!(candidateTime > previousTime)) continue;
     }
     merged.set(card.id, card);
   }
   replaceArchive(coldPath, { ...cold, tasks: [...merged.values()] });
-  replaceArchive(path, { ...doc, tasks: tasks.slice(0, policy.max) });
+  replaceArchive(path, { ...doc, tasks: ordered.slice(0, policy.max) });
   const before = st.size + (coldStat?.size ?? 0);
   return { removed: tasks.length - policy.max, freedBytes: Math.max(0, before - statSync(path).size - statSync(coldPath).size) };
 }
@@ -593,7 +601,8 @@ let running = false;
 export function startRetention(
   getRoots: () => RetentionRoots,
   intervalMs = RETENTION_INTERVAL_MS,
-  firstDelayMs = RETENTION_FIRST_DELAY_MS
+  firstDelayMs = RETENTION_FIRST_DELAY_MS,
+  logEvent?: (event: { kind: 'retention-refused'; store: string; reason: string }) => void
 ): void {
   stopRetention();
   const tick = (): void => {
@@ -607,6 +616,9 @@ export function startRetention(
         if (worked.length) console.log('[retention]', retentionSummary(outcomes), worked.map(retentionLine).join(' '));
         const refused = outcomes.filter((o) => o.refused);
         if (refused.length) console.warn('[retention]', refused.map(retentionLine).join(' '));
+        for (const outcome of refused) {
+          logEvent?.({ kind: 'retention-refused', store: outcome.id, reason: outcome.refused! });
+        }
       })
       .catch((e) => console.error('[retention]', e))
       .finally(() => { running = false; });

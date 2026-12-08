@@ -108,13 +108,62 @@ test('retry after a failed hot rename preserves each cold card exactly once', t 
   assert.deepEqual(read(cold), cards.slice(2));
 });
 
-test('damaged cold data or conflicting copies refuse the trim without replacing either file', t => {
-  const { hot, cold, cards, trim } = spillFixture(t);
+test('damaged cold data refuses the trim without replacing either file', t => {
+  const { hot, cold, trim } = spillFixture(t);
   const original = fs.readFileSync(hot);
-  for (const bytes of ['{', '{"tasks":{}}', JSON.stringify({ tasks: [{ ...cards[2], notes: ['different'] }] })]) {
+  for (const bytes of ['{', '{"tasks":{}}']) {
     fs.writeFileSync(cold, bytes);
     assert.ok(trim().refused);
     assert.deepEqual(fs.readFileSync(hot), original);
     assert.equal(fs.readFileSync(cold, 'utf8'), bytes);
   }
+});
+
+test('retention keeps the newest numbered cards from an ascending legacy archive', t => {
+  const { hot, cold, read, write, trim } = spillFixture(t);
+  const rows = [9, 10, 100].map(n => ({ id: 'AEON-' + n }));
+  write(hot, rows);
+  assert.equal(trim().removed, 2);
+  assert.deepEqual(read(hot), [rows[2]]);
+  assert.deepEqual(read(cold), [rows[1], rows[0]]);
+});
+
+test('archive timestamps order dated cards and resolve a re-archived cold copy', t => {
+  const { hot, cold, read, write, trim } = spillFixture(t);
+  const older = { id: 'AEON-19', archivedAt: '2026-10-01T00:00:00Z', title: 'original' };
+  const newer = { ...older, archivedAt: '2026-11-01T00:00:00Z', title: 'updated' };
+  const newest = { id: 'AEON-5', archivedAt: '2026-12-01T00:00:00Z' };
+  for (const [hotCopy, coldCopy] of [[newer, older], [older, newer]]) {
+    write(hot, [hotCopy, newest]);
+    write(cold, [coldCopy]);
+    assert.equal(trim().removed, 1);
+    assert.deepEqual(read(hot), [newest]);
+    assert.deepEqual(read(cold), [newer]);
+  }
+});
+
+test('a legacy hot copy supersedes a stale undated cold copy', t => {
+  const { cold, cards, write, read, trim } = spillFixture(t);
+  write(cold, [{ ...cards[2], notes: ['original'] }]);
+  assert.equal(trim().removed, 2);
+  assert.deepEqual(read(cold), cards.slice(2));
+});
+
+test('a scheduled retention refusal reaches the floor log', async t => {
+  const { startRetention, stopRetention } = load('src/main/retention.ts');
+  const hive = floor(t);
+  delete hive.appendLog; // Use the floor’s real log writer.
+  const hiveRoot = hive.root();
+  fs.writeFileSync(path.join(hiveRoot, 'tasks-archive.json'), '{');
+  let received;
+  const logged = new Promise(resolve => { received = resolve; });
+  t.after(stopRetention);
+  startRetention(() => ({ hiveRoot, harnessHome: path.dirname(hiveRoot) }), 60000, 0, event => {
+    hive.appendLog(event);
+    received();
+  });
+  const timeout = setTimeout(received, 1000);
+  try { await logged; } finally { clearTimeout(timeout); }
+  const entries = fs.readFileSync(path.join(hiveRoot, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(entries.some(e => e.kind === 'retention-refused' && e.store === 'tasksArchive' && /parsed/.test(e.reason)));
 });
