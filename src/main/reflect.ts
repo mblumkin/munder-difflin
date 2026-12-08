@@ -340,7 +340,7 @@ export class MemoryReflector {
         lines, what: `the old ${archiveFileName()}, a summary a model wrote (moved once)`, dates: [],
         source: `its old summary in ${archiveFileName()}, written by a model`
       }));
-      const raw = archiveBatches(agentDir, batches, iso);
+      const raw = archiveBatches(agentDir, batches, iso, archiveFileName());
       if (!raw.ok) return fail(raw.reason, raw.detail);
       const index = writeIndex(agentDir, raw.done, iso, backupDir, true);
       if (!index.ok) return fail('index-write-failed', index.detail);
@@ -934,10 +934,9 @@ export function planPinnedMove(
 
 /** The text one batch adds to the raw archive, and its id: the sha256 of its
  *  lines, so a retry of the same batch can find it. */
-export function rawBatch(lines: string[], isoTime: string, source?: string): { sha: string; text: string } {
+export function rawBatch(lines: string[], isoTime: string, source = 'memory.md'): { sha: string; text: string } {
   const sha = createHash('sha256').update(lines.join('\n'), 'utf8').digest('hex').slice(0, 16);
-  const from = source ? `memory.md (${source})` : 'memory.md';
-  const text = `<!-- proposed for removal from ${from} ${isoTime} batch ${sha} (${lines.length} lines) -->\n${lines.join('\n')}\n`;
+  const text = `<!-- proposed for removal from ${source} ${isoTime} batch ${sha} (${lines.length} lines) -->\n${lines.join('\n')}\n`;
   return { sha, text };
 }
 
@@ -1012,17 +1011,18 @@ const partNames = (done: Archived[]): string[] => [...new Set(done.map((d) => ba
  * gate lets memory.md lose.
  */
 function archiveBatches(
-  agentDir: string, batches: MoveBatch[], isoTime: string
+  agentDir: string, batches: MoveBatch[], isoTime: string, sourceFile = 'memory.md'
 ): { ok: true; done: Archived[]; held: string[] } | { ok: false; reason: string; detail?: string } {
   const done: Archived[] = [];
   // How many batches of this plan carry the same lines, by sha.
   const need = new Map<string, { lines: string[]; copies: number }>();
   for (const batch of batches) {
-    const sha = rawBatch(batch.lines, isoTime, batch.source).sha;
+    const source = batch.source ? `${sourceFile} (${batch.source})` : sourceFile;
+    const sha = rawBatch(batch.lines, isoTime, source).sha;
     const same = need.get(sha) ?? { lines: batch.lines, copies: 0 };
     same.copies += 1;
     need.set(sha, same);
-    const raw = putRawBatch(agentDir, batch.lines, isoTime, batch.source, same.copies);
+    const raw = putRawBatch(agentDir, batch.lines, isoTime, source, same.copies);
     if (!raw.ok) return { ok: false, reason: 'raw-write-failed', detail: raw.error };
     done.push({ batch, sha, part: raw.part, already: raw.already });
   }
@@ -1082,7 +1082,7 @@ function writeIndex(
       const moved = archiveBatches(agentDir, [{
         lines: oldest.map((i) => lines[i]), what: `${k} older lines of this index`, dates: [],
         source: `the oldest lines of the ${archiveFileName()} index`
-      }], isoTime);
+      }], isoTime, archiveFileName());
       if (!moved.ok) return { ok: false, detail: `${moved.reason}${moved.detail ? `: ${moved.detail}` : ''}` };
       const gone = new Set(oldest);
       const pointer = lineOf(moved.done[0]);
