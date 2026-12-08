@@ -290,11 +290,27 @@ export class TelemetryCollector {
     req.on('end', () => {
       if (aborted) return;
       const url = req.url ?? '';
+      const metrics = url === '/v1/metrics';
+      if (!metrics && url !== '/v1/logs') { res.writeHead(404); res.end(); return; }
+      let body;
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (url.includes('/v1/metrics')) this.ingestMetrics(body);
-        else if (url.includes('/v1/logs')) this.ingestLogs(body);
-      } catch { /* malformed batch — drop it, never throw into the socket */ }
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch { res.writeHead(400); res.end('Invalid JSON'); return; }
+      if (!Array.isArray(metrics ? body?.resourceMetrics : body?.resourceLogs)) {
+        res.writeHead(400); res.end('Invalid export payload'); return;
+      }
+      let applied = false;
+      const markApplied = (): void => { applied = true; };
+      try {
+        if (metrics) this.ingestMetrics(body, markApplied);
+        else this.ingestLogs(body, markApplied);
+      } catch {
+        // OTLP retries 503. Once a delta or event may have taken effect,
+        // return a non-retryable 500 so replay cannot double count it.
+        res.writeHead(applied ? 500 : 503);
+        res.end(applied ? 'Partial ingestion; do not replay' : 'Ingestion failed before applying data');
+        return;
+      }
       // OTLP success response is an empty JSON ExportServiceResponse.
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{}');
@@ -307,7 +323,7 @@ export class TelemetryCollector {
 
   // ─── OTLP decode → normalize → accumulate ──────────────────────────────────
 
-  private ingestMetrics(body: unknown): void {
+  private ingestMetrics(body: unknown, markApplied = (): void => {}): void {
     const root = body as { resourceMetrics?: ResourceMetrics[] };
     if (!Array.isArray(root?.resourceMetrics)) return;
     const touched = new Set<string>(); // agentIds with new data this batch
@@ -321,6 +337,7 @@ export class TelemetryCollector {
             const agentId = str(attrs['agent.id']) || str(resAttrs['agent.id']);
             const sessionId = str(attrs['session.id']);
             if (!agentId || !sessionId) continue;
+            markApplied();
             const accum = this.session(agentId, sessionId);
             const model = normalizeModel(str(attrs['model']));
             if (model) accum.model = model;
@@ -345,7 +362,7 @@ export class TelemetryCollector {
     for (const agentId of touched) this.publishUsage(agentId);
   }
 
-  private ingestLogs(body: unknown): void {
+  private ingestLogs(body: unknown, markApplied = (): void => {}): void {
     const root = body as { resourceLogs?: ResourceLogs[] };
     if (!Array.isArray(root?.resourceLogs)) return;
     for (const rl of root.resourceLogs) {
@@ -367,15 +384,17 @@ export class TelemetryCollector {
               durationMs: numAttr(attrs['duration_ms']),
               decision: undefined
             };
+            markApplied();
             this.pushSpan(span);
             this.emit?.('telemetry:event', { kind: 'tool_result', span } satisfies TelemetryEvent);
           } else if (name === 'tool_decision') {
             // Attach the accept/reject decision to the most recent span, and emit.
             const decision = str(attrs['decision']) === 'reject' ? 'reject' : 'accept';
             const ring = this.spans.get(agentId);
-            if (ring?.length) ring[ring.length - 1].decision = decision;
+            if (ring?.length) { markApplied(); ring[ring.length - 1].decision = decision; }
           } else if (name === 'api_error' || (name && name.includes('error'))) {
             const error = str(attrs['error']) || str(attrs['message']) || name;
+            markApplied();
             for (const cb of this.apiErrorSubs) { try { cb(agentId); } catch { /* subscriber threw */ } }
             this.emit?.('telemetry:event', { kind: 'api_error', agentId, sessionId, ts: Date.now(), error } satisfies TelemetryEvent);
           }

@@ -42,7 +42,7 @@ export interface WorkerHistoryEntry {
   hasSlack: boolean;
   spawnedAt: number;
   endedAt: number;
-  tokensUsed: number;
+  tokensUsed: number | null;
   /** The effective cap at teardown, or null when uncapped. */
   tokenCap: number | null;
   result: WorkerResult;
@@ -80,7 +80,7 @@ export function isWorkerHistoryEntry(v: unknown): v is WorkerHistoryEntry {
     && typeof e.hasSlack === 'boolean'
     && typeof e.spawnedAt === 'number'
     && typeof e.endedAt === 'number'
-    && typeof e.tokensUsed === 'number'
+    && (e.tokensUsed === null || typeof e.tokensUsed === 'number')
     && (e.tokenCap === null || typeof e.tokenCap === 'number')
     && isWorkerResult(e.result)
     && typeof e.ok === 'boolean'
@@ -124,7 +124,7 @@ export function withWorkerHistoryEntry(current: WorkerHistoryEntry[], input: Wor
     hasSlack: input.hasSlack,
     spawnedAt: input.spawnedAt,
     endedAt: input.endedAt ?? now,
-    tokensUsed: Math.max(0, Math.round(input.tokensUsed)),
+    tokensUsed: input.tokensUsed === null ? null : Math.max(0, Math.round(input.tokensUsed)),
     tokenCap: input.tokenCap != null && input.tokenCap > 0 ? input.tokenCap : null,
     result: input.result,
     ok: input.result === 'done',

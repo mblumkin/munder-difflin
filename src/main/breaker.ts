@@ -168,6 +168,8 @@ interface AgentBreakerState {
 }
 
 export class CircuitBreaker {
+  /** Latest floor-wide cap coverage, refreshed even on empty or disabled beats. */
+  floorCoverage = '';
   private agents = new Map<string, AgentBreakerState>();
 
   constructor(private getConfig: () => CircuitBreakerConfig & { costCapUsd?: number; costCapTokens?: number; agentTokenCaps?: Record<string, number> }) {}
@@ -303,6 +305,7 @@ export class CircuitBreaker {
   tick(inputs: BreakerInput[], nowMs: number): BreakerDecision[] {
     const cfg = this.cfg();
     const decisions: BreakerDecision[] = [];
+    this.floorCoverage = '';
     if (!cfg.enabled) {
       // Breaker off: report healthy for everyone, take no action.
       for (const { agentId } of inputs) {
@@ -316,13 +319,21 @@ export class CircuitBreaker {
 
     // Cost cap is floor-wide: sum cumulative usd, blame the single biggest spender
     // so one runaway doesn't trip the whole floor.
+    const coverage: string[] = [];
     let topSpender: string | null = null;
     if (typeof cfg.costCapUsd === 'number' && cfg.costCapUsd > 0) {
       let total = 0; let max = -1;
+      let measured = 0;
       for (const i of inputs) {
-        const usd = i.sample?.usd ?? 0;
+        if (!i.sample) continue;
+        measured++;
+        const usd = i.sample.usd;
         total += usd;
         if (usd > max) { max = usd; topSpender = i.agentId; }
+      }
+      if (measured < inputs.length) {
+        coverage.push(`USD subtotal: $${total.toFixed(2)} measured across ${measured} of ${inputs.length} agents`);
+        topSpender = null;
       }
       if (total <= cfg.costCapUsd) topSpender = null; // under cap — nobody blamed
     }
@@ -331,10 +342,17 @@ export class CircuitBreaker {
     let topTokenSpender: string | null = null;
     if (typeof cfg.costCapTokens === 'number' && cfg.costCapTokens > 0) {
       let total = 0; let max = -1;
+      let measured = 0;
       for (const i of inputs) {
+        if (!i.sample) continue;
+        measured++;
         const tok = tokensOf(i.sample);
         total += tok;
         if (tok > max) { max = tok; topTokenSpender = i.agentId; }
+      }
+      if (measured < inputs.length) {
+        coverage.push(`Token subtotal: ${total.toLocaleString()} measured across ${measured} of ${inputs.length} agents`);
+        topTokenSpender = null;
       }
       if (total <= cfg.costCapTokens) topTokenSpender = null; // under cap
     }
@@ -343,6 +361,7 @@ export class CircuitBreaker {
     // over (`limitReason`) and `evaluate` trips on it. Each agent's own cap with
     // no period (`agentTokenCaps`, the token cap editor) is checked there too.
 
+    this.floorCoverage = coverage.join(' · ');
     for (const input of inputs) {
       const s = this.get(input.agentId);
       const trip = this.evaluate(
