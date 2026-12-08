@@ -67,3 +67,47 @@ test('reflection leaves the source and racing note intact and publishes a propos
   assert.equal(artifact.text,plan.after);
   assert.equal(artifact.sourceBytes,Buffer.byteLength(source));
 });
+
+test('a pending proposal waits for its owner across ticks and source edits', async t => {
+  const { h, home } = floor(t);
+  const dir = path.join(h.root(), 'agents', 'a');
+  fs.mkdirSync(dir, { recursive: true });
+  const mem = path.join(dir, 'memory.md');
+  fs.writeFileSync(mem, '# Memory\n## 🗜 Condensed history\nold\n## Recent\nnew\n');
+  const r = new MemoryReflector(() => home, () => ({}), () => {});
+  await r.reflectNow();
+  const proposal = path.join(dir, 'memory.reflect.json');
+  const first = fs.readFileSync(proposal, 'utf8');
+  fs.appendFileSync(mem, 'later\n');
+  assert.deepEqual(await r.reflectNow(), []);
+  assert.equal(fs.readFileSync(proposal, 'utf8'), first);
+});
+
+test('owner command refuses changed memory and applies a matching proposal', async t => {
+  const { h } = floor(t);
+  h.ensureHive();
+  assert.ok(await h.flushCommits());
+  const dir = path.join(h.root(), 'agents', 'a');
+  fs.mkdirSync(dir, { recursive: true });
+  const proposal = path.join(dir, 'memory.reflect.json');
+  const mem = path.join(dir, 'memory.md');
+  const hash = require('crypto').createHash('sha256').update('old').digest('hex');
+  const cli = path.join(h.root(), 'bin', 'apply-reflection.cjs');
+  function run() {
+    return require('child_process').spawnSync(process.execPath, [cli], { cwd: dir, encoding: 'utf8' });
+  }
+  function propose() {
+    fs.writeFileSync(proposal, JSON.stringify({ source: 'memory.md', sourceSha256: hash, text: 'kept' }));
+  }
+  propose();
+  fs.writeFileSync(mem, 'edited');
+  assert.match(run().stderr, /source changed/);
+  assert.equal(fs.readFileSync(mem, 'utf8'), 'edited');
+  assert.equal(fs.existsSync(proposal), false);
+  propose();
+  fs.writeFileSync(mem, 'old');
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(mem, 'utf8'), 'kept');
+  assert.equal(fs.existsSync(proposal), false);
+});
