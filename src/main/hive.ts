@@ -3500,14 +3500,16 @@ export class HiveManager {
       this.ensureHive();
       const archivePath = join(root, 'tasks-archive.json');
       const current = existsSync(archivePath) ? readTaskArchive(archivePath) : { tasks: [] };
-      const archive = Array.isArray(current?.tasks) ? current.tasks : [];
+      if (!Array.isArray(current?.tasks)) throw new Error('Invalid task archive. Nothing was written.');
+      const archive = current.tasks;
       const next = apply(structuredClone(archive));
       if (!next.archived && !next.stamped) return { archived: 0, stamped: 0 };
       // Read the live ledger before touching the archive: an unreadable one
       // throws here, and nothing has been written yet.
       const livePath = join(root, 'tasks.json');
       const liveNow = this.readLedgerForWrite(livePath);
-      if (next.archived) this.writeJson(archivePath, { tasks: next.archive });
+      if (!isDeepStrictEqual((liveNow as { tasks?: unknown }).tasks, live)) return { archived: 0, stamped: 0 };
+      if (next.archived) this.writeJson(archivePath, { ...current, tasks: next.archive });
       this.writeLedger(livePath, liveNow, next.live);
       this.appendLog({ kind: 'tasks-hygiene', archived: next.archived, stamped: next.stamped, live: live.length - next.archived });
       this.commit(`hive: archived ${next.archived} task(s), stamped ${next.stamped}`, next.archived ? [livePath, archivePath] : [livePath]);
