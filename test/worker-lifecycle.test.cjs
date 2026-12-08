@@ -169,7 +169,7 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
     resolveMaxTempsPerAgent: () => 4, tempQueues: () => [{ dir: requestDir, from: 'god' }], tempsStartedBy: () => 0,
     sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
     spawnRequestsDir: () => requestDir, existsSync: fs.existsSync, readdirSync: fs.readdirSync,
-    join: path.join, processSpawnRequest: async file => {
+    requestArchive: { run: (_file, fn) => fn() }, join: path.join, processSpawnRequest: async file => {
       fs.unlinkSync(file);
       liveWorkers.set(workerId, worker);
     },

@@ -73,7 +73,7 @@ function harness(t) {
   const write = (dir, name, msg) => fs.writeFileSync(path.join(root, 'agents', id, dir, `${name}.json`), JSON.stringify(msg));
   const at = (ms) => new Date(ms).toISOString();
   return {
-    rec, calls, GRACE: WORKER_DONE_GRACE_MS, tick: ephemeralWorkerTick,
+    rec, calls, context, GRACE: WORKER_DONE_GRACE_MS, tick: ephemeralWorkerTick,
     now: () => clock, advance: (ms) => { clock += ms; },
     done: (name) => write('outbox/.sent', name, { from: id, to: 'god', act: 'done', created_at: at(clock) }),
     fromGod: (name, dir = 'inbox', conversation = 'c-followup') =>
@@ -159,4 +159,21 @@ test('its own unread work order does not hold a done worker', async (t) => {
   h.advance(h.GRACE + 1000);
   await h.tick();
   assert.equal(h.rec.releasing, true);
+});
+
+test('inspection failure holds a done worker and reports once until recovery', async t => {
+  const h = harness(t);
+  h.done('done');
+  h.advance(h.GRACE + 1);
+  h.context.readdirSync = dir => {
+    if (path.basename(dir) === 'inbox') throw Error('EACCES');
+    return fs.readdirSync(dir);
+  };
+  await h.tick();
+  await h.tick();
+  assert.equal(h.calls.kill.length, 0);
+  assert.equal(h.calls.notices.length, 1);
+  h.context.readdirSync = fs.readdirSync;
+  await h.tick();
+  assert.equal(h.calls.kill.length, 1);
 });
