@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { isRotationSegment } from './rotationSegment';
 import { withTaskLock } from './taskLock';
@@ -458,17 +459,36 @@ function capLockedArchive(root: string, path: string, policy: RetentionPolicy): 
 
   // The writer keeps this list newest first (hive.ts:1845), so the newest cards
   // are the head of the array and the cut is a plain slice.
-  const next = { ...doc, tasks: tasks.slice(0, policy.max) };
-  const tmp = `${path}.retention-tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
-    renameSync(tmp, path);
-  } catch (e) {
-    try { unlinkSync(tmp); } catch { /* nothing to clean */ }
-    return { ...NOTHING, refused: e instanceof Error ? e.message : String(e) };
+  const coldPath = join(root, 'tasks-archive-cold.json');
+  const coldStat = lstatSync(coldPath, { throwIfNoEntry: false });
+  if (coldStat && !coldStat.isFile()) throw new Error('cold archive is not a plain file');
+  const cold = coldStat ? readTaskArchive(coldPath) : { tasks: [] };
+  if (!Array.isArray(cold?.tasks)) throw new Error('cold archive has no tasks array');
+
+  // A crash after the cold rename can leave the same cards in both files.
+  // Collapse exact repeats, but keep both originals intact if their contents disagree.
+  const merged = new Map<string, unknown>();
+  for (const card of [...tasks.slice(policy.max), ...cold.tasks]) {
+    if (typeof card?.id !== 'string' || !card.id) throw new Error('archived card has no id');
+    if (merged.has(card.id) && !isDeepStrictEqual(merged.get(card.id), card)) {
+      throw new Error(`conflicting archived cards for ${card.id}`);
+    }
+    merged.set(card.id, card);
   }
-  const freed = Math.max(0, st.size - statSync(path).size);
-  return { removed: tasks.length - policy.max, freedBytes: freed };
+  replaceArchive(coldPath, { ...cold, tasks: [...merged.values()] });
+  replaceArchive(path, { ...doc, tasks: tasks.slice(0, policy.max) });
+  const before = st.size + (coldStat?.size ?? 0);
+  return { removed: tasks.length - policy.max, freedBytes: Math.max(0, before - statSync(path).size - statSync(coldPath).size) };
+}
+
+function replaceArchive(path: string, doc: { tasks: unknown[] }): void {
+  const tmp = `${path}.${randomUUID()}.retention-tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(doc, null, 2), { flag: 'wx' });
+    renameSync(tmp, path);
+  } finally {
+    try { unlinkSync(tmp); } catch { /* renamed or already gone */ }
+  }
 }
 
 // ─── the sweep ───────────────────────────────────────────────────────────────
