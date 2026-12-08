@@ -1,0 +1,69 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const load = require('./load-ts.cjs');
+const { HiveManager } = load('src/main/hive.ts');
+const { MemoryReflector, planSummaryMove } = load('src/main/reflect.ts');
+function floor(t) {
+  const home = require('./temp-dir.cjs')(path.join(os.tmpdir(),'md-publication-'));
+  t.after(() => fs.rmSync(home,{recursive:true,force:true}));
+  const h = new HiveManager(() => home);
+  fs.mkdirSync(h.root());
+  return {h,home};
+}
+test('a registry edit during staging survives a concurrent sleep update', t => {
+  const {h} = floor(t), p = path.join(h.root(),'registry.json');
+  const write = fs.writeFileSync;
+  write(p,JSON.stringify({agents:{a:{sleeping:false}}}));
+  let changed = false;
+  t.mock.method(fs,'writeFileSync',(file,...args) => {
+    if (!changed && file.startsWith(p+'.tmp')) {
+      changed = true;
+      write(p,JSON.stringify({agents:{a:{sleeping:false, name:'new name'},b:{}}}));
+    }
+    return write(file,...args);
+  });
+  h.setSleeping('a',true);
+  assert.equal(changed,true);
+  const {agents} = JSON.parse(fs.readFileSync(p));
+  assert.equal(agents.a.sleeping,true);
+  assert.equal(agents.a.name,'new name');
+  assert.ok(agents.b);
+});
+test('fleet keeps its last complete snapshot and reports a repeated failure once', t => {
+  const {h} = floor(t), p = path.join(h.root(),'fleet.json');
+  fs.writeFileSync(p,'{"last":true}');
+  const write = fs.writeFileSync;
+  t.mock.method(fs,'writeFileSync',(file) => {
+    write(file,'{');
+    throw Object.assign(new Error('disk full'),{code:'ENOSPC'});
+  });
+  const warn = t.mock.method(console,'warn',() => {});
+  h.writeFleetSnapshot({next:true});
+  h.writeFleetSnapshot({next:true});
+  assert.equal(fs.readFileSync(p,'utf8'),'{"last":true}');
+  assert.equal(warn.mock.callCount(),1);
+});
+test('reflection leaves the source and racing note intact and publishes a proposal', t => {
+  const {h,home} = floor(t);
+  const dir = path.join(h.root(),'agents','a'), mem = path.join(dir,'memory.md');
+  fs.mkdirSync(dir,{recursive:true});
+  const source = '# Memory\n## 🗜 Condensed history\nold note\n## Recent\ncurrent note\n';
+  fs.writeFileSync(mem,source);
+  const rename = fs.renameSync;
+  const proposal = path.join(dir,'memory.reflect.json');
+  t.mock.method(fs,'renameSync',(a,b) => {
+    if (b === mem || b === proposal) fs.appendFileSync(mem,'late note\n');
+    return rename(a,b);
+  });
+  const r = new MemoryReflector(() => home,() => ({}),() => {});
+  const plan = planSummaryMove(source);
+  const result = r.applyMove(home,'a',mem,source,plan,'summaries');
+  assert.equal(fs.readFileSync(mem,'utf8'),source+'late note\n');
+  assert.equal(result.reason,'proposal-ready');
+  const artifact = JSON.parse(fs.readFileSync(proposal));
+  assert.equal(artifact.text,plan.after);
+  assert.equal(artifact.sourceBytes,Buffer.byteLength(source));
+});

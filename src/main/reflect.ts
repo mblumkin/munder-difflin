@@ -22,7 +22,7 @@
  * Nothing is lost on any path: memory.md is backed up first, every batch is
  * appended to the raw archive and read back from disk, a gate checks that
  * memory.md loses only whole lines and that each of them was read back, and
- * only then is memory.md swapped atomically. When a step fails the file is left
+ * only then is memory.reflect.json published for the owner to apply. When a step fails the file is left
  * byte for byte as it was and the only trace is a `memory-move-abort` log line.
  * The miner re-indexes the changed files on its next tick because their mtime
  * changed (memory.ts).
@@ -389,6 +389,15 @@ export class MemoryReflector {
       return { id, moved: false, what, reason, oldBytes };
     };
 
+    const proposal = join(agentDir, 'memory.reflect.json');
+    const sourceSha256 = createHash('sha256').update(text).digest('hex');
+    const pending: ReflectResult = { id, moved: false, what, reason: 'proposal-ready', oldBytes };
+    if (existsSync(proposal)) {
+      try {
+        if (JSON.parse(readFileSync(proposal, 'utf8')).sourceSha256 === sourceSha256) return pending;
+      } catch { /* Regenerate an unreadable proposal from the source. */ }
+    }
+    const sourceMtimeMs = statSync(mem).mtimeMs;
     const backupDir = join(home, 'hive', 'backups', utcStamp(), id);
     let backup: string;
     try { backup = backupCopy(mem, backupDir); } catch (e) { return fail('backup-failed', String(e)); }
@@ -403,21 +412,15 @@ export class MemoryReflector {
     const index = writeIndex(agentDir, raw.done, iso, backupDir);
     if (!index.ok) return fail('index-write-failed', index.detail);
 
-    const swap = swapOver(mem, text, plan.after);
-    if (!swap.ok) return fail(swap.reason, swap.detail);
-    const afterBytes = Buffer.byteLength(plan.after, 'utf8');
-    const newBytes = afterBytes + swap.appendedBytes;
     try {
-      this.appendLog({
-        kind: 'memory-move', agentId: id, what, batches: raw.done.length, lines: verdict.removed,
-        movedBytes: oldBytes - afterBytes, rawParts: partNames(raw.done),
-        ...(raw.done.some((d) => d.already) ? { rawAlreadyThere: true } : {}),
-        ...extra, oldBytes, newBytes, backup,
-        ...(swap.appendedBytes ? { appendedDuringRun: swap.appendedBytes } : {})
-      });
+      atomicWrite(proposal, JSON.stringify({ source: 'memory.md', sourceSha256, sourceBytes: oldBytes,
+        sourceMtimeMs, text: plan.after }, null, 2) + '\n');
+    } catch (error) { return fail('proposal-write-failed', String(error)); }
+    try {
+      this.appendLog({ kind: 'memory-reflect-proposal', agentId: id, what, proposal, backup,
+        sourceSha256, oldBytes, proposedBytes: Buffer.byteLength(plan.after), ...extra });
     } catch { /* best-effort */ }
-    // The miner re-indexes within its next cycle: mtime changed, no extra wiring.
-    return { id, moved: true, what, reason: 'moved', oldBytes, newBytes };
+    return pending;
   }
 
   /** One `rules-over-limit` line per agent per RULES_WARN_WINDOW_MS. */

@@ -693,6 +693,25 @@ export function posixNodeShim(execPath: string): string {
   ].join('\n');
 }
 
+// Apply only fields changed by this writer. Concurrent changes to the same
+// field (including an array or a deletion) require a fresh operation.
+function mergeRegistryChange(base: unknown, edited: unknown, latest: unknown): unknown {
+  if (isDeepStrictEqual(edited, base)) return latest;
+  if (isDeepStrictEqual(latest, base) || isDeepStrictEqual(latest, edited)) return edited;
+  const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (record(base) && record(edited) && record(latest)) {
+    const result = Object.assign(Object.create(null), latest);
+    for (const key of new Set([...Object.keys(base), ...Object.keys(edited)])) {
+      const own = (r: Record<string, unknown>) => Object.prototype.hasOwnProperty.call(r, key) ? r[key] : undefined;
+      const value = mergeRegistryChange(own(base), own(edited), own(latest));
+      if (value === undefined) delete result[key];
+      else result[key] = value;
+    }
+    return result;
+  }
+  throw new Error('Concurrent registry edit. Retry the change.');
+}
+
 export class HiveManager {
   /** Lazily resolves harnessHome so the hive follows config changes. */
   private getHome: () => string | null;
@@ -728,6 +747,8 @@ export class HiveManager {
   }
 
   /** This run's last good registry, for a read that fails just now. */
+  private registryReads = new WeakMap<object, { identity: string | null; base: Registry }>();
+  private fleetFailures = new Set<string>();
   private lastGoodRegistry: { path: string; value: Registry } | null = null;
   /** This run's last good tasks.json: the parse, the file's identity when it was read (damagedFile.fileIdentity), the
    *  stamp `tasksSince` hands out for it, and when it was last read in full. A file still at that identity is not read
@@ -3422,9 +3443,20 @@ export class HiveManager {
     // callers change what they get before writing it, and an unsaved change
     // must not become the last good list.
     const p = join(root, 'registry.json');
+    const identity = fileIdentity(p);
     const r = this.lastGoodRegistry?.path === p ? this.damage.read(p, 'registry') : this.damage.readPatiently(p, 'registry');
-    if (r.ok) { this.lastGoodRegistry = { path: p, value: structuredClone(r.value as Registry) }; return r.value as Registry; }
-    if (r.why === 'unreadable' && this.lastGoodRegistry?.path === p) return structuredClone(this.lastGoodRegistry.value);
+    if (r.ok) {
+      const value = r.value as Registry;
+      const base = structuredClone(value);
+      this.registryReads.set(value, { identity, base });
+      this.lastGoodRegistry = { path: p, value: base };
+      return value;
+    }
+    if (r.why === 'unreadable' && this.lastGoodRegistry?.path === p) {
+      const value = structuredClone(this.lastGoodRegistry.value);
+      this.registryReads.set(value, { identity: null, base: this.lastGoodRegistry.value });
+      return value;
+    }
     return { godId: null, agents: {} };
   }
   board(): string {
@@ -4497,7 +4529,13 @@ export class HiveManager {
   writeFleetSnapshot(snapshot: unknown): void {
     const root = this.root();
     if (!root) return;
-    try { writeFileSync(join(root, 'fleet.json'), JSON.stringify(snapshot, null, 2), 'utf8'); } catch { /* noop */ }
+    try { this.atomicWriteJson(join(root, 'fleet.json'), snapshot); } catch (err) {
+      const cause = (err as NodeJS.ErrnoException).code ?? String(err);
+      if (!this.fleetFailures.has(cause)) {
+        this.fleetFailures.add(cause);
+        console.warn('[hive] Fleet snapshot could not be saved:', cause);
+      }
+    }
   }
 
   /** Is this agent the hive's god/orchestrator? */
@@ -4849,6 +4887,21 @@ export class HiveManager {
     const tmp = `${p}.tmp-${shortRand()}`;
     try {
       writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      const read = shape === 'registry' && data && typeof data === 'object' ? this.registryReads.get(data) : undefined;
+      if (read && (read.identity === null || read.identity !== fileIdentity(p))) {
+        try {
+          const identity = fileIdentity(p);
+          if (!identity) throw new Error('Registry disappeared or could not be read.');
+          const latest = this.damage.read(p, 'registry');
+          if (!latest.ok) throw new Error('Registry could not be read for merging.');
+          const merged = mergeRegistryChange(read.base, data, latest.value);
+          writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
+          if (fileIdentity(p) !== identity) throw new Error('Registry changed again while merging.');
+        } catch (err) {
+          this.appendLog({ kind: 'registry-write-conflict', error: String(err) });
+          throw err;
+        }
+      }
       renameSync(tmp, p);
       if (shape) this.damage.wrote(p);
     } catch (e) {
