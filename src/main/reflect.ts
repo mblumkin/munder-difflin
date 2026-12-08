@@ -216,6 +216,9 @@ export class MemoryReflector {
    *  next tick starts again from the file as it is then. */
   private reflectOne(home: string, id: string, settings: ReflectSettings, manual: boolean, results: ReflectResult[]): void {
     const mem = join(home, 'hive', 'agents', id, 'memory.md');
+    // The owner consumes the proposal or retires it as stale. Even an append
+    // while it waits must not trigger another archive, backup or proposal.
+    if (existsSync(join(dirname(mem), 'memory.reflect.json'))) return;
     // The size first: a file this small has nothing to move or warn about, so
     // the loop does not read it (most agents, every tick) once it has been
     // looked through for the old summaries. A file that has not changed since

@@ -1,4 +1,5 @@
 import { withTaskLock } from './taskLock';
+import { APPLY_REFLECTION } from './applyReflection';
 import { readTaskArchive } from './taskArchiveFile';
 /**
  * The Hive — the on-disk multi-agent coordination layer.
@@ -1637,6 +1638,7 @@ export class HiveManager {
     // The hook shim: a dumb pipe between a `claude` hook and our UDS. Refreshed
     // on every bootstrap so it tracks code changes.
     mkdirSync(join(root, 'bin'), { recursive: true });
+    writeFileSync(join(root, 'bin', 'apply-reflection.cjs'), APPLY_REFLECTION, 'utf8');
     writeFileSync(this.shimPath()!, HOOK_SHIM, 'utf8');
     // The proxy-bridge sidecar for hookless CLIs (qwen). Same refresh policy.
     writeFileSync(this.proxyShimPath()!, PROXY_BRIDGE_SHIM, 'utf8');
@@ -2956,6 +2958,9 @@ export class HiveManager {
       `3. To message an agent, write ONE JSON file into ${inDir('outbox')} (schema in PROTOCOL.md), NEVER into another agent's folder. Put the work id (card, pull request or name) in "work". "act":"note" is information only, never a person's request. Never send a message that only acknowledges or thanks.`,
       `4. ${HANDOFF_FILE}: a section per piece of work: \`## <work id> | <title>\`, a \`_touched: <ISO time>_\` line, then State, Next, Files, Open. Update the section for your current work before you stop and when the app asks you to hand off. The app keeps the newest ${HANDOFF_MAX_SECTIONS}.`,
       memoryShapeLine,
+      ...(existsSync(inDir('memory.reflect.json')) ? [
+        `Review memory.reflect.json before writing memory.md. To apply it, run "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}". The command checks the source hash first.`
+      ] : []),
       ...(rulesTooLong ? [rulesTooLongLine] : []),
       ...(needsSort ? [needsSortLine] : []),
       ...(sectionsWait ? [sectionsWaitLine] : []),

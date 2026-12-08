@@ -1,0 +1,30 @@
+// Installed in hive/bin and run by the owner between writes to their memory.
+export const APPLY_REFLECTION = String.raw`
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const dir = process.argv[2] || process.cwd();
+const source = path.join(dir, 'memory.md');
+const proposal = path.join(dir, 'memory.reflect.json');
+const temp = source + '.' + randomUUID() + '.tmp';
+try {
+  const plan = JSON.parse(fs.readFileSync(proposal, 'utf8'));
+  if (plan.source !== 'memory.md' || typeof plan.text !== 'string' || !/^[a-f0-9]{64}$/.test(plan.sourceSha256)) {
+    throw Error('Invalid memory proposal');
+  }
+  fs.writeFileSync(temp, plan.text, { flag: 'wx', mode: fs.statSync(source).mode & 0o777 });
+  const hash = createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+  if (hash !== plan.sourceSha256) {
+    fs.renameSync(proposal, proposal + '.stale');
+    throw Error('Refused: source changed. The next reflection will plan from the current memory.');
+  }
+  fs.renameSync(temp, source);
+  fs.unlinkSync(proposal);
+  console.log('Applied the memory proposal.');
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+} finally {
+  fs.rmSync(temp, { force: true });
+}
+`;
