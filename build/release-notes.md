@@ -1,5 +1,5 @@
-- **No freezes once an agent's transcript passes 512 MB.**
-- **Settings and history survive a crash mid-write.**
-- **Slack no longer drops or repeats messages.**
-- **The file editor never loses a file on a failed save.**
-- **Settings Save keeps edits made while it runs.**
+- **Agents can review memory and handoff edits before applying them.**
+- **Replayed Slack requests recover missing task cards.**
+- **Activity views retain recent history after log rotation.**
+- **Usage limits wait for complete measurements.**
+- **One blocked outbox no longer delays other agents’ mail.**
