@@ -12,9 +12,9 @@
  * the same reason: only this process has the folder grant.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { atomicWrite, writeRawBatch } from './reflect';
+import { atomicWrite, proposalPending, writeRawBatch } from './reflect';
 import { HANDOFF_FILE, planHandoffTrim } from '../shared/handoff';
 
 /** How often the job looks at every handoff.md. */
@@ -36,9 +36,9 @@ export interface HandoffTrimResult {
 }
 
 /** Archive the oldest sections, then publish a proposal for the owner. */
-export function trimHandoff(agentDir: string, isoTime: string): HandoffTrimResult {
+export function trimHandoff(agentDir: string, isoTime: string, onStale: (stale: string) => void = console.warn): HandoffTrimResult {
   const proposal = join(agentDir, 'handoff.reflect.json');
-  if (existsSync(proposal)) return { trimmed: false, reason: 'proposal-pending' };
+  if (proposalPending(proposal, onStale)) return { trimmed: false, reason: 'proposal-pending' };
   const path = join(agentDir, HANDOFF_FILE);
   let text: string;
   try { text = readFileSync(path, 'utf8'); } catch { return { trimmed: false, reason: 'no-file' }; }
@@ -104,7 +104,8 @@ export class HandoffJob {
       let stamp: string;
       try { const st = statSync(join(dir, HANDOFF_FILE)); stamp = `${st.size}:${st.mtimeMs}`; } catch { continue; }
       if (this.quietAt.get(id) === stamp) continue;
-      const r = trimHandoff(dir, new Date(this.now()).toISOString());
+      const r = trimHandoff(dir, new Date(this.now()).toISOString(), stale =>
+        this.appendLog({ kind: 'reflection-proposal-stale', agentId: id, proposal: join(dir, 'handoff.reflect.json'), stale }));
       if (r.reason === 'no-file' || r.reason === 'proposal-pending') continue;
       // The stat taken before the read, so a write after it is read next run.
       if (r.reason === 'nothing-to-move') { this.quietAt.set(id, stamp); continue; }

@@ -34,7 +34,7 @@ import {
   mkdirSync, copyFileSync, renameSync, openSync, fsyncSync, closeSync, appendFileSync, constants as fsConstants
 } from 'node:fs';
 import { join, dirname, basename, extname } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   ARCHIVE_CAP_BYTES, ARCHIVE_DRAIN_TO_BYTES, archiveFileName, ARCHIVE_INDEX_HEADING, ARCHIVE_INDEX_NOTE, BATCH_SECTIONS_MAX,
   CONDENSED_HEADING_PREFIX, KEPT_SECTIONS_CAP_BYTES, KEPT_SECTIONS_MIN, MEMORY_NOTICE_WINDOW_MS, MOVE_STEP_BYTES,
@@ -42,6 +42,23 @@ import {
   SECTION_TRIM_TO_BYTES, archiveIndexLine, indexDates, isArchiveIndex, mergeBodies, noticeDue, pinnedNeedsSort,
   pinnedNotesBytesOf, rawPartName, rawPartNumber, rulesBodyOf, rulesBytesOf
 } from '../shared/memoryShape';
+
+/** Preserve a damaged proposal for inspection before planning from the source again. */
+export function proposalPending(path: string, onStale: (stale: string) => void): boolean {
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  try {
+    const plan = JSON.parse(text);
+    if (plan?.source === basename(path).replace('.reflect.json', '.md') &&
+        typeof plan.text === 'string' && /^[a-f0-9]{64}$/.test(plan.sourceSha256)) return true;
+  } catch { /* malformed JSON */ }
+  const stale = existsSync(path + '.stale') ? path + '.' + randomUUID() + '.stale' : path + '.stale';
+  try { renameSync(path, stale); } catch { return true; }
+  onStale(stale);
+  return false;
+}
 
 /** Total memory.md budget — mirrors the janitor's CONTEXT_BUDGET_BYTES (128 KB). */
 const BUDGET_BYTES = 131_072;
@@ -218,7 +235,8 @@ export class MemoryReflector {
     const mem = join(home, 'hive', 'agents', id, 'memory.md');
     // The owner consumes the proposal or retires it as stale. Even an append
     // while it waits must not trigger another archive, backup or proposal.
-    if (existsSync(join(dirname(mem), 'memory.reflect.json'))) return;
+    const proposal = join(dirname(mem), 'memory.reflect.json');
+    if (proposalPending(proposal, stale => this.appendLog({ kind: 'reflection-proposal-stale', agentId: id, proposal, stale }))) return;
     // The size first: a file this small has nothing to move or warn about, so
     // the loop does not read it (most agents, every tick) once it has been
     // looked through for the old summaries. A file that has not changed since
@@ -919,7 +937,7 @@ export function planPinnedMove(
 export function rawBatch(lines: string[], isoTime: string, source?: string): { sha: string; text: string } {
   const sha = createHash('sha256').update(lines.join('\n'), 'utf8').digest('hex').slice(0, 16);
   const from = source ? `memory.md (${source})` : 'memory.md';
-  const text = `<!-- moved from ${from} ${isoTime} batch ${sha} (${lines.length} lines) -->\n${lines.join('\n')}\n`;
+  const text = `<!-- proposed for removal from ${from} ${isoTime} batch ${sha} (${lines.length} lines) -->\n${lines.join('\n')}\n`;
   return { sha, text };
 }
 

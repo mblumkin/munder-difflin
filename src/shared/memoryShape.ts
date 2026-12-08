@@ -83,7 +83,7 @@ export const RAW_ARCHIVE_BASE = 'memory-archive-raw';
  *  it is a summary a model wrote before 0.5.6. */
 export const ARCHIVE_INDEX_HEADING = '# Memory archive index';
 /** The line under the heading: how to read an index line. */
-export const ARCHIVE_INDEX_NOTE = '_One line for each batch the app moved out of memory.md, oldest first: its dates | what moved | the raw file that holds it word for word | the batch id to search that file for._';
+export const ARCHIVE_INDEX_NOTE = '_One line for each batch proposed for removal from memory.md, oldest first: its dates | proposed text | the raw file that holds it word for word | the batch id to search that file for._';
 
 /** Is this text of memory-archive.md the index (and not an old summary)? */
 export function isArchiveIndex(text: string): boolean {
@@ -98,7 +98,7 @@ export function archiveIndexLine(dates: string, what: string, rawFile: string, s
 /** The dates part of an index line: the one date, or the first and last, that
  *  the moved text carries; with none, the day of the move. */
 export function indexDates(dates: string[], isoTime: string): string {
-  if (dates.length === 0) return `moved ${isoTime.slice(0, 10)}`;
+  if (dates.length === 0) return `proposed ${isoTime.slice(0, 10)}`;
   const sorted = [...dates].sort();
   const first = sorted[0];
   const last = sorted[sorted.length - 1];

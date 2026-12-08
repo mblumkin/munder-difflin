@@ -111,3 +111,28 @@ test('owner command refuses changed memory and applies a matching proposal', asy
   assert.equal(fs.readFileSync(mem, 'utf8'), 'kept');
   assert.equal(fs.existsSync(proposal), false);
 });
+
+test('both reflection jobs retain malformed proposals and replan once', async t => {
+  const { h, home } = floor(t);
+  const dir = path.join(h.root(), 'agents', 'a');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'memory.md'), '# Memory\n## 🗜 Condensed history\nold\n## Recent\nnew\n');
+  fs.writeFileSync(path.join(dir, 'handoff.md'), Array.from({length: 13}, (_, i) => '## work-' + i + ' | task\nState: open\n').join('\n'));
+  const events = [];
+  const record = event => events.push(event);
+  const memory = new MemoryReflector(() => home, () => ({}), record);
+  const { HandoffJob } = load('src/main/handoffJob.ts');
+  const handoff = new HandoffJob(() => home, record);
+  for (const [kind, run] of [['memory', () => memory.reflectNow()], ['handoff', () => handoff.runNow()]]) {
+    const proposal = path.join(dir, kind + '.reflect.json');
+    fs.writeFileSync(proposal, 'broken');
+    await run();
+    assert.equal(fs.readFileSync(proposal + '.stale', 'utf8'), 'broken');
+    assert.equal(JSON.parse(fs.readFileSync(proposal)).source, kind + '.md');
+    await run();
+    assert.equal(events.filter(e => e.kind === 'reflection-proposal-stale' && e.proposal === proposal).length, 1);
+  }
+  const raw = fs.readFileSync(path.join(dir, 'memory-archive-raw.md'), 'utf8');
+  assert.match(raw, /proposed.*handoff\.md/);
+  assert.doesNotMatch(raw, /<!-- moved from/);
+});
