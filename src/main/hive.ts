@@ -36,6 +36,7 @@ import { codexGuardHooksToml, readClaudeGuards } from './codexGuardHooks';
 import { grokThemeEnv } from '../shared/grokTheme';
 import { redactSecrets } from '../shared/redactSecrets';
 import { integrationsBriefLine, type IntegrationListEntry } from '../shared/integrationList';
+import { newestRotation } from './rotationSegment';
 import { tailLines } from './tailLines';
 import { spawnSync, spawn, execFile, type ChildProcess } from 'node:child_process';
 import { joinCommandLine } from '../shared/commandLine';
@@ -4673,9 +4674,16 @@ export class HiveManager {
   }
   logTail(n = 200): unknown[] {
     const root = this.root();
-    if (!root || !existsSync(join(root, 'log.jsonl'))) return [];
-    // From the end of the file (tailLines): the log only grows, the ask is 200.
-    return tailLines(join(root, 'log.jsonl'), n).map((l) => { try { return JSON.parse(l); } catch { return { raw: l }; } });
+    if (!root || !(n > 0)) return [];
+    const path = join(root, 'log.jsonl');
+    let lines = tailLines(path, n);
+    if (lines.length < n) {
+      try {
+        const segment = newestRotation(path, readdirSync(root, { withFileTypes: true }));
+        if (segment) lines = [...tailLines(segment, n - lines.length), ...lines];
+      } catch { /* the floor may have gone away */ }
+    }
+    return lines.map((l) => { try { return JSON.parse(l); } catch { return { raw: l }; } });
   }
 
   /** Parsed message files per mailbox dir, keyed by file name and checked by

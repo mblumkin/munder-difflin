@@ -95,6 +95,8 @@ export const HIVE_IGNORE_LINES: string[] = [
   '.floor-lock',
   'cost-ledger.jsonl',
   'log.jsonl',
+  'log.jsonl.rotation-*',
+  'board-archive.md.rotation-*',
   '.DS_Store',
   'crashes/',
   'node_modules/',
