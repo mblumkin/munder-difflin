@@ -41,6 +41,7 @@ import { tailLines } from './tailLines';
 import { spawnSync, spawn, execFile, type ChildProcess } from 'node:child_process';
 import { joinCommandLine } from '../shared/commandLine';
 import { findNodeOnPath, nodeLauncherBodies } from './nodeLauncher';
+import { publishHiveTool } from './publishHiveTool';
 import { writeMemoryGate } from './memoryGate';
 import { shellPathGeneration, userShellPath } from './shellEnv';
 import { detectNodeVersion, nodeIsUsable } from './nodeInstall';
@@ -1127,14 +1128,13 @@ export class HiveManager {
       const bodies = nodeLauncherBodies(process.execPath, this.systemNode());
       const posixBody = bodies.posix;
       if (process.platform === 'win32') {
-        writeFileSync(p, bodies.main, 'utf8');
+        publishHiveTool(p, bodies.main, 'run a hive tool with Node');
         // No chmod: Git Bash runs a shebang script off NTFS regardless of mode
         // bits, and chmodSync is a no-op there anyway.
         const posix = this.posixLauncherPath();
-        if (posix) writeFileSync(posix, posixBody, 'utf8');
+        if (posix) publishHiveTool(posix, posixBody, 'run a hive tool with Node');
       } else {
-        writeFileSync(p, posixBody, 'utf8');
-        chmodSync(p, 0o755);
+        publishHiveTool(p, posixBody, 'run a hive tool with Node', true);
       }
     } catch (e) {
       console.error('[hive] writeNodeLauncher failed:', e);
@@ -1195,12 +1195,11 @@ export class HiveManager {
     const dir = this.runtimeBinDir();
     if (!dir) return;
     const win = process.platform === 'win32';
-    const put = (p: string, text: string): void => {
-      if (existsSync(p) && readFileSync(p, 'utf8') === text) return;
-      writeFileSync(p, text, 'utf8');
-      if (!win) chmodSync(p, 0o755);
-    };
-    for (const [name, text] of [['md-limits', MD_LIMITS_SCRIPT], ['md-models', MD_MODELS_SCRIPT], ['md-seat-model', MD_SEAT_MODEL_SCRIPT]] as const) {
+    for (const [name, text, trigger] of [
+      ['md-limits', MD_LIMITS_SCRIPT, 'read current engine usage limits'],
+      ['md-models', MD_MODELS_SCRIPT, 'list available engines and models'],
+      ['md-seat-model', MD_SEAT_MODEL_SCRIPT, 'read the model for a seat']
+    ] as const) {
       const script = join(root, 'bin', `${name}.cjs`);
       const launcher = join(dir, win ? `${name}.cmd` : name);
       const body = win
@@ -1208,8 +1207,7 @@ export class HiveManager {
         : `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${process.execPath}" "${script}" "$@"\n`;
       try {
         mkdirSync(dir, { recursive: true });
-        put(script, text);
-        put(launcher, body);
+        if (publishHiveTool(script, text, trigger, !win)) publishHiveTool(launcher, body, trigger, !win);
       } catch (e) {
         console.error(`[hive] writing ${name} failed:`, e);
       }
@@ -1229,15 +1227,14 @@ export class HiveManager {
     try {
       mkdirSync(dir, { recursive: true });
       if (process.platform === 'win32') {
-        writeFileSync(
+        publishHiveTool(
           join(dir, 'node.cmd'),
           `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" %*\r\n`,
-          'utf8'
+          'run Node using the bundled runtime'
         );
       } else {
         const p = join(dir, 'node');
-        writeFileSync(p, posixNodeShim(process.execPath), 'utf8');
-        chmodSync(p, 0o755);
+        publishHiveTool(p, posixNodeShim(process.execPath), 'run Node using the bundled runtime', true);
       }
     } catch (e) {
       console.error('[hive] writeRuntimeShims failed:', e);
@@ -1260,10 +1257,8 @@ export class HiveManager {
     const p = join(dir, win ? 'mempalace.cmd' : 'mempalace');
     const body = win ? `@echo off\r\n"${bin}" %*\r\n` : `#!/bin/sh\nexec "${bin}" "$@"\n`;
     try {
-      if (existsSync(p) && readFileSync(p, 'utf8') === body) return;
       mkdirSync(dir, { recursive: true });
-      writeFileSync(p, body, 'utf8');
-      if (!win) chmodSync(p, 0o755);
+      publishHiveTool(p, body, 'run the configured MemPalace executable', !win);
     } catch (e) {
       console.error('[hive] writeMempalaceShim failed:', e);
     }
@@ -1638,16 +1633,15 @@ export class HiveManager {
     // The hook shim: a dumb pipe between a `claude` hook and our UDS. Refreshed
     // on every bootstrap so it tracks code changes.
     mkdirSync(join(root, 'bin'), { recursive: true });
-    writeFileSync(join(root, 'bin', 'apply-reflection.cjs'), APPLY_REFLECTION, 'utf8');
-    writeFileSync(this.shimPath()!, HOOK_SHIM, 'utf8');
+    publishHiveTool(join(root, 'bin', 'apply-reflection.cjs'), APPLY_REFLECTION, 'apply an approved memory or handoff proposal');
+    publishHiveTool(this.shimPath()!, HOOK_SHIM, 'report Claude hook events to the hive');
     // The proxy-bridge sidecar for hookless CLIs (qwen). Same refresh policy.
-    writeFileSync(this.proxyShimPath()!, PROXY_BRIDGE_SHIM, 'utf8');
+    publishHiveTool(this.proxyShimPath()!, PROXY_BRIDGE_SHIM, 'forward hookless CLI activity to the hive');
     // The one thing the app will not do to a person's repo by itself: give back
     // the space a pre-fix history is still holding. Shipped here so a hive that
     // grew huge has the tool next to it, and named in the warning below.
     try {
-      writeFileSync(join(root, 'bin', 'hive-compact.cjs'), HIVE_COMPACT_SCRIPT, 'utf8');
-      chmodSync(join(root, 'bin', 'hive-compact.cjs'), 0o755);
+      publishHiveTool(join(root, 'bin', 'hive-compact.cjs'), HIVE_COMPACT_SCRIPT, 'inspect or compact hive history', true);
     } catch { /* best-effort */ }
     // `md-limits`, every engine's usage limits for any agent (limits-bar), and `md-models`, the engines and
     // their models, which are installed and signed in (hire-defaults-058).
@@ -4010,7 +4004,7 @@ export class HiveManager {
     // rewrites the hook file to name THIS path, and must find a shim there.
     const legacy = join(root, 'bin', 'agy-hook.cjs');
     mkdirSync(join(root, 'bin'), { recursive: true });
-    writeFileSync(legacy, AGY_HOOK_SHIM, 'utf8');
+    publishHiveTool(legacy, AGY_HOOK_SHIM, 'report Antigravity hook events to the hive');
     // The hook file itself names the per user, floor independent copy.
     const shared = this.installSharedShim('agy-hook.cjs');
     const shim = shared?.shim ?? legacy;
@@ -4526,7 +4520,7 @@ export class HiveManager {
       // file names the shared per user copy. See installSharedShim.
       const legacy = join(root, 'bin', 'grok-hook.cjs');
       mkdirSync(join(root, 'bin'), { recursive: true });
-      writeFileSync(legacy, GROK_HOOK_SHIM, 'utf8');
+      publishHiveTool(legacy, GROK_HOOK_SHIM, 'report Grok hook events to the hive');
       const shared = this.installSharedShim('grok-hook.cjs');
       const shim = shared?.shim ?? legacy;
       const command = shared ? [`"${shared.launcher}"`, `"${shim}"`].join(' ') : this.nodeRun(shim);
