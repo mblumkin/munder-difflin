@@ -76,7 +76,7 @@ function applyReading(state: State, r: Reading): number {
     add = reset ? r.value : r.value - prev.value;
   }
   state.last[r.agent] = { session: r.session, value: r.value };
-  if (add) addTokens(state, r.agent, String(Math.floor(r.now / QUARTER) * QUARTER), add);
+  addTokens(state, r.agent, String(Math.floor(r.now / QUARTER) * QUARTER), add);
   return add;
 }
 
@@ -126,7 +126,8 @@ export class TokenUsage {
     const ledger = this.load(this.file());
     const r = { agent: sample.agentId, session: sample.sessionId, value: workTokens(sample), now };
     const prev = ledger.state.last[r.agent];
-    if (prev?.session === r.session && prev.value === r.value) return 0;
+    const quarter = String(Math.floor(now / QUARTER) * QUARTER);
+    if (prev?.session === r.session && prev.value === r.value && ledger.state.buckets[r.agent]?.[quarter] !== undefined) return 0;
     if (!ledger.loaded && !prev) ledger.first.set(r.agent, r);
     ledger.dirty = true;
     return applyReading(ledger.state, r);
@@ -135,11 +136,21 @@ export class TokenUsage {
   /** Tokens this agent used from `start` on, by whole quarter hours: the
    *  quarter `start` falls in counts. */
   usedSince(agentId: string, start: number): number {
-    const mine = this.load(this.file()).state.buckets[agentId];
-    if (!mine) return 0;
+    return this.sumSince(this.load(this.file()).state, agentId, start) ?? 0;
+  }
+
+  /** Distinguish an observed zero from a period with no measured quarter. */
+  measuredSince(agentId: string, start: number): number | null {
+    const ledger = this.load(this.file());
+    return ledger.loaded ? this.sumSince(ledger.state, agentId, start) : null;
+  }
+
+  private sumSince(state: State, agentId: string, start: number): number | null {
     const from = Math.floor(start / QUARTER) * QUARTER;
-    let sum = 0;
-    for (const [k, v] of Object.entries(mine)) if (Number(k) >= from) sum += v;
+    let sum: number | null = null;
+    for (const [quarter, value] of Object.entries(state.buckets[agentId] ?? {})) {
+      if (Number(quarter) >= from) sum = (sum ?? 0) + value;
+    }
     return sum;
   }
 
