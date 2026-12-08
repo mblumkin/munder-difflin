@@ -333,7 +333,6 @@ export class CircuitBreaker {
       }
       if (measured < inputs.length) {
         coverage.push(`USD subtotal: $${total.toFixed(2)} measured across ${measured} of ${inputs.length} agents`);
-        topSpender = null;
       }
       if (total <= cfg.costCapUsd) topSpender = null; // under cap — nobody blamed
     }
@@ -352,7 +351,6 @@ export class CircuitBreaker {
       }
       if (measured < inputs.length) {
         coverage.push(`Token subtotal: ${total.toLocaleString()} measured across ${measured} of ${inputs.length} agents`);
-        topTokenSpender = null;
       }
       if (total <= cfg.costCapTokens) topTokenSpender = null; // under cap
     }
