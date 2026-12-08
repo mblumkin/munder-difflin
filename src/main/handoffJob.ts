@@ -5,15 +5,16 @@
  * the file holds more than 12 sections or more than 200,000 bytes, the oldest
  * sections move word for word into the agent's raw archive
  * (memory-archive-raw*.md, the memory job's writeRawBatch) and the kept text
- * is written back. The archive is written and read back first, so a section
+ * is proposed to the owner. The archive is written and read back first, so a section
  * never leaves handoff.md before it is in the archive. No AI call.
  *
  * Runs in the Electron main process beside the memory job (reflect.ts), for
  * the same reason: only this process has the folder grant.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { swapOver, writeRawBatch } from './reflect';
+import { atomicWrite, writeRawBatch } from './reflect';
 import { HANDOFF_FILE, planHandoffTrim } from '../shared/handoff';
 
 /** How often the job looks at every handoff.md. */
@@ -34,16 +35,10 @@ export interface HandoffTrimResult {
   rawPart?: string;
 }
 
-/**
- * Trim one agent's handoff.md. Order is what makes it lossless:
- *   1. append the sections that leave, word for word, to the raw archive and
- *      read them back; only then may they leave handoff.md;
- *   2. write the kept text over the text this run read (swapOver: atomic, and
- *      not at all when the agent edited the file in between; the next run
- *      plans again from the new text, and a batch already in the archive is
- *      not written twice).
- */
+/** Archive the oldest sections, then publish a proposal for the owner. */
 export function trimHandoff(agentDir: string, isoTime: string): HandoffTrimResult {
+  const proposal = join(agentDir, 'handoff.reflect.json');
+  if (existsSync(proposal)) return { trimmed: false, reason: 'proposal-pending' };
   const path = join(agentDir, HANDOFF_FILE);
   let text: string;
   try { text = readFileSync(path, 'utf8'); } catch { return { trimmed: false, reason: 'no-file' }; }
@@ -55,11 +50,16 @@ export function trimHandoff(agentDir: string, isoTime: string): HandoffTrimResul
   const lines = plan.moved.flatMap((s, i) => [...(i ? [''] : []), ...s.text.split('\n')]);
   const raw = writeRawBatch(agentDir, lines, isoTime, RAW_SOURCE);
   if (!raw.ok) return { trimmed: false, reason: 'raw-write-failed', detail: raw.error, sections, oldBytes };
-  const swap = swapOver(path, text, plan.keep);
-  if (!swap.ok) return { trimmed: false, reason: swap.reason, ...(swap.detail ? { detail: swap.detail } : {}), sections, oldBytes };
+  try {
+    atomicWrite(proposal, JSON.stringify({
+      source: HANDOFF_FILE, sourceSha256: createHash('sha256').update(text).digest('hex'), text: plan.keep
+    }) + '\n');
+  } catch (error) {
+    return { trimmed: false, reason: 'proposal-write-failed', detail: String(error), sections, oldBytes };
+  }
   return {
-    trimmed: true, reason: 'trimmed', sections, oldBytes,
-    newBytes: Buffer.byteLength(plan.keep, 'utf8') + swap.appendedBytes,
+    trimmed: false, reason: 'proposal-ready', sections, oldBytes,
+    newBytes: Buffer.byteLength(plan.keep),
     rawPart: basename(raw.part)
   };
 }
@@ -105,11 +105,11 @@ export class HandoffJob {
       try { const st = statSync(join(dir, HANDOFF_FILE)); stamp = `${st.size}:${st.mtimeMs}`; } catch { continue; }
       if (this.quietAt.get(id) === stamp) continue;
       const r = trimHandoff(dir, new Date(this.now()).toISOString());
-      if (r.reason === 'no-file') continue;
+      if (r.reason === 'no-file' || r.reason === 'proposal-pending') continue;
       // The stat taken before the read, so a write after it is read next run.
       if (r.reason === 'nothing-to-move') { this.quietAt.set(id, stamp); continue; }
       results.push({ id, ...r });
-      try { this.appendLog({ kind: r.trimmed ? 'handoff-trim' : 'handoff-trim-abort', agentId: id, ...r }); }
+      try { this.appendLog({ kind: r.reason === 'proposal-ready' ? 'handoff-trim-proposal' : 'handoff-trim-abort', agentId: id, ...r }); }
       catch { /* best-effort */ }
     }
     return results;

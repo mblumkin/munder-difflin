@@ -2957,7 +2957,10 @@ export class HiveManager {
       `1. START of a session and after a clear: read your ${HANDOFF_FILE} and the Rules part of ${inDir('memory.md')} (no Rules heading yet: read memory.md once and move its rules under one). Search the rest with \`md-memory search\` or open the one section you need. Never read all of memory.md.`,
       `2. The wake prints your new messages. Read EVERY file in ${inDir('inbox')}; after handling one, move its file into ${inDir('inbox', '.done')}. The app never files unread mail for you.`,
       `3. To message an agent, write ONE JSON file into ${inDir('outbox')} (schema in PROTOCOL.md), NEVER into another agent's folder. Put the work id (card, pull request or name) in "work". "act":"note" is information only, never a person's request. Never send a message that only acknowledges or thanks.`,
-      `4. ${HANDOFF_FILE}: a section per piece of work: \`## <work id> | <title>\`, a \`_touched: <ISO time>_\` line, then State, Next, Files, Open. Update the section for your current work before you stop and when the app asks you to hand off. The app keeps the newest ${HANDOFF_MAX_SECTIONS}.`,
+      `4. ${HANDOFF_FILE}: a section per piece of work: \`## <work id> | <title>\`, a \`_touched: <ISO time>_\` line, then State, Next, Files, Open. Update the section for your current work before you stop and when the app asks you to hand off. The app proposes keeping the newest ${HANDOFF_MAX_SECTIONS}.`,
+      ...(existsSync(inDir('handoff.reflect.json')) ? [
+        `Review handoff.reflect.json before editing handoff.md. Apply with "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}" handoff.`
+      ] : []),
       memoryShapeLine,
       ...(existsSync(inDir('memory.reflect.json')) ? [
         `Review memory.reflect.json before writing memory.md. To apply it, run "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}". The command checks the source hash first.`
@@ -5747,7 +5750,7 @@ address is \`god\`.
   \`md-memory search\`, or open the one section you need. Do not read it all.
 - \`handoff.md\`: one section per piece of work: \`## <work id> | <title>\`, a \`_touched: <ISO time>_\` line,
   then State, Next, Files, Open. Read it at the start of a session and after a clear. Update the section
-  for the work you are on before you stop and whenever the app asks you to hand off. The app keeps the newest ${HANDOFF_MAX_SECTIONS}.
+  for the work you are on before you stop and whenever the app asks you to hand off. The app proposes keeping the newest ${HANDOFF_MAX_SECTIONS}.
 - \`memory-archive.md\` (\`memory-archive-laptop.md\` on a floor that kept its older names): an index of what moved out (dates and headings). There are no summaries any more.
 - \`memory-archive-raw*.md\`: what moved out of memory.md and handoff.md, word for word. Search them.
 - \`inbox/\`: your messages. The wake prints them in full. Read them at the start of a task.
