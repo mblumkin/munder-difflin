@@ -80,7 +80,8 @@ import { listIssues, listCIRuns } from './github';
 import { SlackWebhookServer, SlackReplyServer, postSlackReply, setSlackPostSink, type SlackInboundMessage } from './slack';
 import { downloadSlackFiles } from '../core/slackFiles';
 import { appendSlackHistory, listSlackHistory } from './slackHistory';
-import { handleInboundSlack, onTempFinished, type SlackInbound } from './slackInbound';
+import { SlackSummaryFailures } from './slackSummaryFailures';
+import { handleInboundSlack, onTempFinished, patchTempCard, retryTempCards, type SlackInbound } from './slackInbound';
 import { inboundRequestId, inboundWorkerId, queueInboundTemp } from './inboundTemp';
 import { SlackPollerSet, fetchMessage, fetchRecent, fetchThread, slackAuthTest, slackListChannels } from './slackPoller';
 import { SLACK_REFS_MAX, buildSlackBrief, slackMessageLinks, slackRefsBlock, slackRowsBlock, type SlackBriefArgs, type SlackReader, type SlackRef, type SlackRow } from '../shared/slackBrief';
@@ -2985,6 +2986,11 @@ function slackFilesDir(): string {
   return join(app.getPath('userData'), 'slack-files');
 }
 
+let summaryFailures: SlackSummaryFailures | undefined;
+function slackFailures(): SlackSummaryFailures {
+  return summaryFailures ??= new SlackSummaryFailures(join(app.getPath('userData'), 'slack-done-failures.json'));
+}
+
 function loadSlackDoneNotified(): Set<string> {
   try {
     const arr = JSON.parse(readFileSync(slackDoneNotifiedPath(), 'utf8'));
@@ -3030,12 +3036,18 @@ async function pollSlackDoneTasks(): Promise<void> {
     tasks = Array.isArray(ledger?.tasks) ? ledger.tasks : [];
   } catch { return; } // unreadable/missing tasks.json → skip this tick
 
+  let failures: SlackSummaryFailures;
+  try { failures = slackFailures(); } catch (error) {
+    console.error('[slack] cannot inspect failed summaries:', error);
+    return;
+  }
+  const credential = createHash('sha256').update(botToken).digest('hex');
   const notified = slackDoneNotified ?? (slackDoneNotified = loadSlackDoneNotified());
 
   // First tick seeds the baseline (ids already done) and posts nothing — so we
   // only ever fire on a transition observed live this session.
   if (slackDoneBaseline === null) {
-    slackDoneBaseline = new Set(tasks.filter((t) => t.status === 'done').map((t) => t.id));
+    slackDoneBaseline = new Set(tasks.filter((t) => t.status === 'done' && !failures.has(t.id)).map((t) => t.id));
     return;
   }
   const baseline = slackDoneBaseline;
@@ -3044,7 +3056,7 @@ async function pollSlackDoneTasks(): Promise<void> {
   try {
     for (const t of tasks) {
       if (t.status !== 'done') continue;
-      if (baseline.has(t.id) || notified.has(t.id)) continue; // already handled
+      if (baseline.has(t.id) || notified.has(t.id) || failures.paused(t.id, credential)) continue; // already handled
       const slack = t.slack;
       if (!slack || !slack.channel || !slack.thread_ts) continue; // non-Slack-origin → leave alone
       // FALLBACK-ONLY: if the agent already posted a DIRECT reply into this thread
@@ -3059,15 +3071,15 @@ async function pollSlackDoneTasks(): Promise<void> {
       });
       if (res.ok) {
         notified.add(t.id);
-        persistSlackDoneNotified(notified); // mark-on-success → exactly one delivered reply
+        persistSlackDoneNotified(notified);
+        failures.forget(t.id); // mark-on-success → exactly one delivered reply
       } else if (res.error && TERMINAL_SLACK_ERRORS.has(res.error)) {
         // A permanent config/auth error (e.g. the bot token lacks `chat:write`)
         // will NEVER succeed — record the id so we stop hammering every tick, and
         // log the reason once. Never log the token or message body.
-        notified.add(t.id);
-        persistSlackDoneNotified(notified);
+        failures.pause(t.id, credential);
         console.error('[slack] done-summary post for task', t.id,
-          '— giving up (terminal error:', res.error + '). Fix the Slack bot scope/permissions; later tasks post once resolved.');
+          '— giving up (terminal error:', res.error + '). Fix the Slack bot scope/permissions; save the bot token again to retry this summary.');
       } else {
         // Transient (network / rate-limit / unknown) → leave unmarked so a later
         // tick retries. Log the id + error only; never the token or message body.
@@ -3783,7 +3795,7 @@ function dispatchWebhookWork(arg: {
       return true;
     } catch (e) {
       console.error('[webhook] could not queue a temp:', e instanceof Error ? e.message : e);
-      try { hive.patchTask(arg.taskId, { assignee: undefined }); } catch { /* the card is bookkeeping */ }
+      patchTempCard(hive, arg.taskId, { assignee: undefined });
     }
   }
   try {
@@ -6607,6 +6619,7 @@ function writeSlackConfig(patch: unknown, marker?: ReceiptMarker): { ok: true } 
   // written through config:update. An older renderer sending it breaks nothing.
   void p.triage;
   writeConfig({ ...next, ...receiptPatch(marker) });
+  if (typeof p.botToken === 'string' && p.botToken.trim()) slackFailures().rearm();
   // Reconcile what runs: disabling, clearing the chosen way's token, or choosing
   // another way (one at a time) stops the running transport. Nothing restarts
   // here; the person presses Turn on (or Start, for the webhook's fresh URL).
@@ -6735,7 +6748,10 @@ import { TokenUsage } from './tokenUsage';
 import { LiveCountGuard } from './liveCount';
 import { overLimits, periodStart } from '../shared/tokenLimits';
 // 0.5.6: the last minute of token use, which the beat writes at most once a minute.
-app.on('will-quit', () => { try { tokenUsage.flush(Date.now(), true); } catch { /* noop */ } });
+app.on('will-quit', () => {
+  try { tokenUsage.flush(Date.now(), true); } catch { /* noop */ }
+  retryTempCards(hive);
+});
 
 ipcMain.handle('webhooks:list', async () => {
   automationArming?.check();
@@ -7449,7 +7465,7 @@ function sendInboundFallback(raw: SpawnRequest, reason: string): boolean {
   }
   // A card made for the temp (a webhook's) is the orchestrator's now.
   if (typeof raw.taskId === 'string' && raw.taskId.trim()) {
-    try { hive.patchTask(raw.taskId.trim(), { assignee: 'god' }); } catch { /* card only */ }
+    patchTempCard(hive, raw.taskId.trim(), { assignee: 'god' });
   }
   return true;
 }
@@ -8097,7 +8113,7 @@ function startEphemeralWorkerWatcher(): void {
   if (workerWatchTimer || !hive.enabled()) return;
   const dir = spawnRequestsDir();
   if (dir) { try { mkdirSync(dir, { recursive: true }); } catch { /* noop */ } }
-  workerWatchTimer = setInterval(() => { void ephemeralWorkerTick(); }, WORKER_TICK_MS);
+  workerWatchTimer = setInterval(() => { retryTempCards(hive); void ephemeralWorkerTick(); }, WORKER_TICK_MS);
 }
 
 function stopEphemeralWorkerWatcher(): void {
