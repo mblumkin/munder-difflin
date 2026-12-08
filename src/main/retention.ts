@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { withTaskLock } from './taskLock';
 import { readTaskArchive } from './taskArchiveFile';
 /**
  * The retention sweep: the one place that actually deletes, and the only place
@@ -35,7 +37,7 @@ import {
   openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync,
   utimesSync, writeFileSync
 } from 'node:fs';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
   costLedgerKeyOf, CostCarryFold, planReap, planTrim, retentionLine, retentionSummary,
   RETENTION_POLICIES, type LedgerLine, type RetentionOutcome, type RetentionPolicy
@@ -334,6 +336,7 @@ export async function trimLedger(
   policy: RetentionPolicy,
   opts: { carry?: boolean; now?: number } = {}
 ): Promise<SweepStat> {
+  if (basename(path) === 'log.jsonl') return rotateSharedFile(root, path, policy);
   if (!root) return { ...NOTHING, refused: 'no root configured' };
   if (!withinRoot(root, path)) return { ...NOTHING, refused: 'the file is outside its root' };
   if (!existsSync(path)) return NOTHING;
@@ -392,58 +395,32 @@ export async function trimLedger(
   return { removed: 0, freedBytes: Math.max(0, keepFrom - Buffer.byteLength(head, 'utf8')) };
 }
 
-/**
- * Trim `board-archive.md` to its bound at an ENTRY boundary.
- *
- * Every entry is a whole copy of board.md under a dated `## Archived …`
- * heading (shared/taskHygiene.ts:312), so the cut has to land on one of those
- * or the oldest surviving entry is a copy with its top torn off. The file's own
- * header block, everything before the first heading, is preserved verbatim: it
- * is hive.ts's text and not ours to rewrite.
- */
-export async function trimBoardArchive(
-  root: string | null,
-  path: string,
-  policy: RetentionPolicy
-): Promise<SweepStat> {
-  if (!root) return { ...NOTHING, refused: 'no root configured' };
-  if (!withinRoot(root, path)) return { ...NOTHING, refused: 'the file is outside its root' };
+// Only immutable rotations are eligible for removal. The latest whole segment
+// remains available even when one writer supplies an unusually large append.
+export async function trimBoardArchive(root: string | null, path: string, policy: RetentionPolicy): Promise<SweepStat> {
+  return rotateSharedFile(root, path, policy);
+}
+
+function rotateSharedFile(root: string | null, path: string, policy: RetentionPolicy): SweepStat {
+  if (!root || !withinRoot(root, path)) return { ...NOTHING, refused: 'invalid retention path' };
   if (!existsSync(path)) return NOTHING;
-  const first = plainFileStat(path);
-  if (!first) return { ...NOTHING, refused: 'not a plain file' };
-  const size = first.size;
-  if (size <= policy.max) return NOTHING;
-
-  // The header block: up to the first heading, capped so a file with no heading
-  // at all can never be read whole.
-  const probe = readRangeSync(path, 0, Math.min(size, 8192)).toString('utf8');
-  const headerEnd = probe.startsWith('## Archived ')
-    ? 0
-    : (probe.indexOf('\n## Archived ') >= 0 ? probe.indexOf('\n## Archived ') + 1 : -1);
-  if (headerEnd < 0) return { ...NOTHING, refused: 'no entry heading in the header' };
-
-  let keepFrom = -1;
-  await eachLine(path, Math.max(0, size - policy.max), size, size > policy.max, (text, _b, offset) => {
-    if (keepFrom < 0 && text.startsWith('## Archived ')) keepFrom = offset;
-  });
-  if (keepFrom <= headerEnd) return NOTHING;
-
-  const tmp = `${path}.retention-tmp`;
-  const note = 'Older copies past this file size cap were removed by the retention sweep.\n';
-  try {
-    const header = readRangeSync(path, 0, headerEnd).toString('utf8');
-    writeFileSync(tmp, header.includes(note) ? header : `${header}${note}\n`, 'utf8');
-    await appendRange(path, keepFrom, size, tmp);
-    const after = statSync(path);
-    if (after.size < size) throw new Error('the archive shrank underneath the trim');
-    if (after.size - size > MAX_CATCHUP_BYTES) throw new Error('too much was appended during the trim');
-    if (after.size > size) appendFileSync(tmp, readRangeSync(path, size, after.size));
-    renameSync(tmp, path);
-  } catch (e) {
-    try { unlinkSync(tmp); } catch { /* nothing to clean */ }
-    return { ...NOTHING, refused: e instanceof Error ? e.message : String(e) };
+  const st = plainFileStat(path);
+  if (!st) return { ...NOTHING, refused: 'not a plain file' };
+  if (st.size <= policy.max) return NOTHING;
+  const prefix = basename(path) + '.rotation-';
+  const dir = dirname(path);
+  const previous = readdirSync(dir).filter(n => n.startsWith(prefix) && /^\d{13}-[a-f0-9-]{36}$/.test(n.slice(prefix.length)));
+  renameSync(path, join(dir, prefix + Date.now() + '-' + randomUUID()));
+  let freedBytes = 0, removed = 0;
+  for (const name of previous) {
+    const file = join(dir, name);
+    const archived = plainFileStat(file);
+    if (!archived) continue;
+    unlinkSync(file);
+    removed++;
+    freedBytes += archived.size;
   }
-  return { removed: 0, freedBytes: Math.max(0, keepFrom - headerEnd) };
+  return { removed, freedBytes };
 }
 
 /**
@@ -460,6 +437,14 @@ export function capTasksArchive(
   policy: RetentionPolicy
 ): SweepStat {
   if (!root) return { ...NOTHING, refused: 'no root configured' };
+  try {
+    return withTaskLock(root, () => capLockedArchive(root, path, policy));
+  } catch (err) {
+    return { ...NOTHING, refused: String(err) };
+  }
+}
+
+function capLockedArchive(root: string, path: string, policy: RetentionPolicy): SweepStat {
   if (!withinRoot(root, path)) return { ...NOTHING, refused: 'the file is outside its root' };
   if (!existsSync(path)) return NOTHING;
   const st = plainFileStat(path);
