@@ -31,3 +31,22 @@ test('both views read the newest plain segment and the refilling log', async t =
 test('floor git ignores rotated log and board archives', () => {
   for (const file of ['log.jsonl', 'board-archive.md']) assert.ok(HIVE_IGNORE_LINES.includes(file + '.rotation-*'));
 });
+
+test('a recent rotated segment keeps the floor awake while the live log is absent', t => {
+  const root = require('./temp-dir.cjs')(path.join(os.tmpdir(), 'quiet-rotation-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const inbox = path.join(root, 'agents', 'a', 'inbox');
+  fs.mkdirSync(inbox, {recursive: true});
+  fs.utimesSync(inbox, 1, 1);
+  const ts = require('typescript');
+  const source = fs.readFileSync(path.join(__dirname, '../src/main/index.ts'), 'utf8');
+  const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+  const fn = ast.statements.find(s => s.name?.getText(ast) === 'isFloorQuiet');
+  const quiet = require('node:vm').runInNewContext(ts.transpile(fn.getText(ast)) + '\nisFloorQuiet', {
+    ...fs, join: path.join, hive: { root: () => root }, ptyManager: { list: () => [] },
+    newestRotation: load('src/main/rotationSegment.ts').newestRotation
+  });
+  assert.equal(quiet(60000), true);
+  fs.writeFileSync(path.join(root, 'log.jsonl.rotation-1000000000001-aaaaaaaa-0000-4000-8000-000000000000'), '');
+  assert.equal(quiet(60000), false);
+});

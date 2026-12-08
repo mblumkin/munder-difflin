@@ -11,6 +11,7 @@ import { modelInCommand, commandWithModel } from '../shared/liveModel';
 import { officePaths } from '../core/paths';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, shell, Notification, type MessageBoxOptions } from 'electron';
 import { spawn } from 'node:child_process';
+import { newestRotation } from './rotationSegment';
 import { rmSync, existsSync, readFileSync, readdirSync, statSync, cpSync, writeFileSync, unlinkSync, mkdirSync, renameSync, lstatSync, readlinkSync, symlinkSync, realpathSync } from 'node:fs';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { join, resolve, sep, basename, dirname, isAbsolute } from 'node:path';
@@ -2476,7 +2477,13 @@ function isFloorQuiet(thresholdMs: number): boolean {
   if (!root) return false;
   const times: number[] = [];
   const pushMtime = (p: string): void => { try { times.push(statSync(p).mtimeMs); } catch { /* missing */ } };
-  pushMtime(join(root, 'log.jsonl'));
+  const log = join(root, 'log.jsonl');
+  try { times.push(statSync(log).mtimeMs); } catch {
+    try {
+      const segment = newestRotation(log, readdirSync(root, { withFileTypes: true }));
+      if (segment) pushMtime(segment);
+    } catch { /* log directory unavailable */ }
+  }
   const agentsDir = join(root, 'agents');
   if (existsSync(agentsDir)) {
     for (const id of readdirSync(agentsDir)) {
