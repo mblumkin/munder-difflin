@@ -103,7 +103,6 @@ export function overLimits(opts: {
     }
     if (measured < opts.counted.length) {
       opts.partialOffice?.(`Office token subtotal: ${fmt(total)} ${PHRASE[office.period]}, measured across ${measured} of ${opts.counted.length} agents`);
-      return out;
     }
     if (total > office.cap) {
       let top: string | null = null;
@@ -113,7 +112,7 @@ export function overLimits(opts: {
         if (u !== null && u > most) { most = u; top = id; }
       }
       if (top && most > 0 && !out.has(top)) {
-        out.set(top, `office token limit: ${fmt(total)} tokens ${PHRASE[office.period]} across the office, over its limit of ${fmt(office.cap)} (this agent used the most, ${fmt(most)})`);
+        out.set(top, `office token limit: ${fmt(total)} tokens ${PHRASE[office.period]} ${measured < opts.counted.length ? 'among measured agents' : 'across the office'}, over its limit of ${fmt(office.cap)} (this agent used the most, ${fmt(most)})`);
       }
     }
   }

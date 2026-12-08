@@ -34,23 +34,21 @@ for (const [cap, label] of [
   ['costCapUsd', /USD subtotal: \$8.00 measured across 1 of 2 agents/],
   ['costCapTokens', /Token subtotal: 8 measured across 1 of 2 agents/]
 ]) {
-  test(cap + ' waits for complete floor coverage before steering', () => {
+  test(cap + ' steers when the measured subtotal already exceeds the cap', () => {
     const breaker = new CircuitBreaker(() => ({ enabled: true, hardStop: true, [cap]: 5 }));
     const sample = { ts: 1, input: 8, output: 0, cacheCreation: 0, cacheRead: 0, usd: 8 };
     const known = { agentId: 'known', sample };
     const other = { agentId: 'other', sample: null };
     const partial = breaker.tick([known, other], 100000);
     assert.match(breaker.floorCoverage, label);
-    for (const decision of partial) {
-      assert.equal(decision.action, 'none');
-      assert.equal(decision.state.level, 'healthy');
-      assert.equal(decision.state.reason, '');
-    }
+    assert.equal(partial[0].action, 'steer');
+    assert.equal(partial[1].action, 'none');
+    const under = new CircuitBreaker(() => ({ enabled: true, [cap]: 9 }));
+    assert.deepEqual(under.tick([known, other], 100000).map(d => d.action), ['none', 'none']);
     other.sample = { ...sample, input: 0, usd: 0 };
-    const complete = breaker.tick([known, other], 200000);
+    const complete = new CircuitBreaker(() => ({ enabled: true, [cap]: 5 })).tick([known, other], 200000);
     assert.equal(complete[0].action, 'steer');
     assert.equal(complete[1].action, 'none');
-    assert.equal(breaker.floorCoverage, '');
     breaker.tick([known, { ...other, sample: null }], 300000);
     breaker.tick([], 400000);
     assert.equal(breaker.floorCoverage, '');

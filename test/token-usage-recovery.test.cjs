@@ -89,18 +89,19 @@ test('a failed quarantine preserves the source and retries with pending samples'
   assert.equal(new TokenUsage(() => file).usedSince('pam', 0), 20);
 });
 
-test('office period cap waits for a measurement from every counted agent', t => {
+test('office period cap acts when partial measurements prove the limit is exceeded', t => {
   const {overLimits} = require('./load-ts.cjs')('src/shared/tokenLimits.ts');
   const file = fixture(t)('ledger');
   const ledger = new TokenUsage(() => file);
   ledger.record(sample(10), 1);
   ledger.record(sample(20), 2);
   const notices = [];
-  const evaluate = () => overLimits({
-    limits: {office: {period:'day', cap:5}}, managed:['pam'], counted:['pam','god'],
+  const evaluate = (cap = 5) => overLimits({
+    limits: {office: {period:'day', cap}}, managed:['pam'], counted:['pam','god'],
     used: id => ledger.measuredSince(id, 0), partialOffice: message => notices.push(message)
   });
-  assert.equal(evaluate().size, 0);
+  assert.ok(evaluate().has('pam'));
+  assert.equal(evaluate(10).size, 0);
   assert.match(notices[0], /10.*1 of 2/);
   ledger.record({...sample(0), agentId:'god'}, 3);
   assert.ok(evaluate().has('pam'));
