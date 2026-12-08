@@ -587,7 +587,7 @@ export function swapOver(
 }
 
 /** Write `text` to `path` atomically: temp sibling → fsync → rename over target. */
-function atomicWrite(path: string, text: string): void {
+export function atomicWrite(path: string, text: string): void {
   const tmp = `${path}.tmp-${Math.random().toString(36).slice(2, 10)}`;
   writeFileSync(tmp, text, 'utf8');
   try {
