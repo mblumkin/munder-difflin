@@ -776,6 +776,7 @@ export class HiveManager {
     return this.damage.pathOf(name);
   }
 
+  private readonly failedOutboxes = new Set<string>();
   private routerTimer: NodeJS.Timeout | null = null;
 
   /** The embedded OTLP collector's loopback URL, set by the main process once the
@@ -3130,7 +3131,8 @@ export class HiveManager {
       const noSession = t !== godId && !!target && isLive(target) && this.hasNoSession(t, target);
       if (!demandDelivery && t !== godId && target && (!isLive(target) || noSession)) {
         const gone = target.archived ? 'archived' : 'stopped';
-        if (this.deliver(msg, t)) delivered.push(t);
+        const filed = this.deliver(msg, t);
+        if (filed) delivered.push(t);
         this.appendLog({ kind: 'archived-recipient', from: msg.from, to: t, id: msg.id, act: msg.act, ...(noSession ? { noSession: true } : target.archived ? {} : { stopped: true }) });
         const sender = reg.agents[msg.from];
         if (msg.requires_reply && sender && isLive(sender)) {
@@ -3145,7 +3147,9 @@ export class HiveManager {
             subject: noSession
               ? `[no one is there to answer: "${t}" has no session] ${msg.subject}`
               : `[no one is there to answer — "${t}" is ${gone}] ${msg.subject}`,
-            body: (noSession
+            body: (!filed
+              ? `Your ${msg.act} to ${t} could not be filed in its inbox. `
+              : noSession
               ? `Your ${msg.act} to ${t} was filed in its inbox, but ${t} has no running session, so nothing reads it until ${t} is started. `
               : `Your ${msg.act} to ${t} was filed in its inbox, but ${t} has no live terminal (${gone}), `
                 + `so it will only be read if ${t} is restored or re-hired under the same id. `)
@@ -3336,7 +3340,18 @@ export class HiveManager {
       // escapes) but pure noise; the outbox check already filters strays out for free.
       ensureMineIgnore(join(agentsDir, id));
       // Name order is send order (agents name outbox files by timestamp); readdir order is the filesystem's (AEON-2512).
-      for (const f of readdirSync(outbox).sort()) {
+      let files: string[];
+      try {
+        files = readdirSync(outbox);
+        this.failedOutboxes.delete(outbox);
+      } catch (error) {
+        if (!this.failedOutboxes.has(outbox)) {
+          this.failedOutboxes.add(outbox);
+          this.appendLog({ kind: 'outbox-list-failed', agentId: id, error: String(error) });
+        }
+        continue;
+      }
+      for (const f of files.sort()) {
         if (!f.endsWith('.json')) continue;
         const full = join(outbox, f);
         try {

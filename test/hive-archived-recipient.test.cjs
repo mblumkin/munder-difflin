@@ -112,3 +112,35 @@ test('once the agent is back on the floor, mail to it is ordinary again', async 
   assert.equal(hive.inbox('god-1').length, 0);
   assert.equal(entries(hive, 'archived-recipient').length, 0);
 });
+
+test('unavailable archived inbox yields an explicit one-way failure notice', async (t) => {
+  const { hive } = await floor(t);
+  fs.rmSync(path.join(hive.agentDir('worker-jim'), 'inbox'), {recursive:true});
+  hive.send({ to: 'worker-jim', act: 'request', subject: 'delivery test' }, 'god-1');
+  const [notice] = hive.inbox('god-1');
+  assert.match(notice.body, /could not be filed/);
+  assert.equal(notice.requires_reply, false);
+});
+
+test('an unreadable outbox does not strand later mail and reports once until recovery', async (t) => {
+  const { hive } = await floor(t);
+  const agents = path.dirname(hive.agentDir('pam-1'));
+  const [first, second] = fs.readdirSync(agents).filter(id => fs.existsSync(path.join(agents,id,'outbox')));
+  const broken = path.join(agents, first, 'outbox');
+  const read = fs.readdirSync;
+  let failing = true;
+  t.mock.method(fs, 'readdirSync', function(dir, ...args) {
+    if (dir === broken && failing) throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+    return read.call(fs, dir, ...args);
+  });
+  fs.writeFileSync(path.join(agents,second,'outbox','request.json'), JSON.stringify({to:'god-1',act:'inform',subject:'later mail'}));
+  hive.routeOnce();
+  hive.routeOnce();
+  assert(hive.inbox('god-1').some(m => m.subject === 'later mail'));
+  assert.equal(entries(hive,'outbox-list-failed').length,1);
+  failing = false;
+  hive.routeOnce();
+  failing = true;
+  hive.routeOnce();
+  assert.equal(entries(hive,'outbox-list-failed').length,2);
+});
