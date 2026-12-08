@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.36] - 2026-12-08 (local-only, not a public release)
+
+### Fixed
+
+- Archived task cards are kept when the task archive reaches its cap. The newest cards stay by age, older ones move to a cold archive that card lookups still read, and a trim the app refuses is reported instead of only logged (AEON-4159, 4163).
+- A scoped hive commit skips an ignored untracked path instead of failing whole and retrying (AEON-4178).
+- The app no longer adds ignore lines to the hive's .gitignore that cover tracked agent files such as memory.md and handoff.md (AEON-4180).
+- Parked seats are no longer listed as floor members and no longer receive broadcasts (AEON-4161).
+- Stopping an agent or quitting the app ends its whole process group: a hangup first, then a bounded wait, then any survivors are ended (AEON-4146).
+- Tools the app publishes into the hive's bin folder carry a trigger line, and a local edit or an unrelated file with the same name is left alone instead of overwritten (AEON-4148).
+- Office and agent spending caps act once the measured usage already exceeds them, even while some agents are still unmeasured (AEON-4149).
+- When a held worker claim fails inside the app, the coordinator's notice includes the release instructions at once (AEON-4150).
+- The floor counts as active while the newest rotated log segment is recent, even before the live log is written again (AEON-4151).
+- A damaged memory or handoff proposal is set aside and planned again instead of blocking new proposals for good. Raw archive headers say "proposed for removal" and name the file each batch came from (AEON-4152, 4193).
+
 ## [0.5.35] - 2026-12-08 (local-only, not a public release)
 
 ### Fixed
