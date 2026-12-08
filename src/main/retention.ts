@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isRotationSegment } from './rotationSegment';
 import { withTaskLock } from './taskLock';
 import { readTaskArchive } from './taskArchiveFile';
 /**
@@ -409,7 +410,7 @@ function rotateSharedFile(root: string | null, path: string, policy: RetentionPo
   if (st.size <= policy.max) return NOTHING;
   const prefix = basename(path) + '.rotation-';
   const dir = dirname(path);
-  const previous = readdirSync(dir).filter(n => n.startsWith(prefix) && /^\d{13}-[a-f0-9-]{36}$/.test(n.slice(prefix.length)));
+  const previous = readdirSync(dir).filter(n => isRotationSegment(n, basename(path)));
   renameSync(path, join(dir, prefix + Date.now() + '-' + randomUUID()));
   let freedBytes = 0, removed = 0;
   for (const name of previous) {

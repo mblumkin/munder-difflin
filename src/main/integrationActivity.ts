@@ -15,7 +15,9 @@
  * Electron free, so test/v056-integration-activity.test.cjs drives it on a
  * temp directory.
  */
-import { open } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { newestRotation } from './rotationSegment';
+import { open, readdir } from 'node:fs/promises';
 import {
   ACTIVITY_LIMIT,
   activityItemFor,
@@ -36,11 +38,15 @@ export async function readLogTail(path: string, maxBytes: number = ACTIVITY_TAIL
 
 /** The same whole-line window, with I/O failures visible to callers that cache reads. */
 export async function readLineTail(path: string, maxBytes: number): Promise<string> {
+  return (await readTailWindow(path, maxBytes)).text;
+}
+
+async function readTailWindow(path: string, maxBytes: number): Promise<{ text: string; size: number }> {
   const fh = await open(path, 'r');
   try {
     const { size } = await fh.stat();
     const len = Math.min(size, Math.max(0, Math.floor(maxBytes)));
-    if (len <= 0) return '';
+    if (len <= 0) return { text: '', size };
     const start = size - len;
     const lookbehind = start > 0 ? 1 : 0;
     const buf = Buffer.allocUnsafe(len + lookbehind);
@@ -50,14 +56,14 @@ export async function readLineTail(path: string, maxBytes: number): Promise<stri
       if (bytesRead <= 0) break;
       got += bytesRead;
     }
-    if (got <= lookbehind) return '';
+    if (got <= lookbehind) return { text: '', size };
     let text = buf.toString('utf8', lookbehind, got);
     // Started inside a line: that line is cut, so it goes.
     if (lookbehind && buf[0] !== 10) {
       const nl = text.indexOf('\n');
       text = nl < 0 ? '' : text.slice(nl + 1);
     }
-    return text;
+    return { text, size };
   } finally {
     await fh.close();
   }
@@ -81,7 +87,14 @@ export interface ActivityReadOptions {
  *  that is not one of the four shapes is an empty list. */
 export async function integrationActivity(logPath: string | null | undefined, key: unknown, opts: ActivityReadOptions = {}): Promise<IntegrationActivityItem[]> {
   if (!logPath || !isIntegrationActivityKey(key)) return [];
-  const text = await readLogTail(logPath, opts.tailBytes ?? ACTIVITY_TAIL_BYTES);
+  const budget = opts.tailBytes ?? ACTIVITY_TAIL_BYTES;
+  const live = await readTailWindow(logPath, budget).catch(() => ({ text: '', size: 0 }));
+  let text = live.text;
+  if (live.size < budget) {
+    const entries = await readdir(dirname(logPath), { withFileTypes: true }).catch(() => []);
+    const segment = newestRotation(logPath, entries);
+    if (segment) text = (await readLogTail(segment, budget - live.size)) + '\n' + text;
+  }
   if (!text) return [];
   const needle = needleFor(key);
   const out: IntegrationActivityItem[] = [];
