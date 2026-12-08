@@ -37,7 +37,7 @@ const { spawn, execFileSync } = require('node:child_process');
 require('./electron-gate.cjs')('quit-sweep.electron');
 
 if (process.platform !== 'win32') {
-  console.log('  ok  (non-win32: the synchronous quit sweep is Windows-only — POSIX quits HUP the group via pty closure)');
+  console.log('  ok  (non-win32: this Electron fixture exercises the Windows taskkill path)');
   process.exit(0);
 }
 
