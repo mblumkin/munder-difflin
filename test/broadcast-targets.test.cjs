@@ -43,3 +43,27 @@ test('a missing registry entry is not a target', () => {
   const holes = { dev1: {}, ghost: undefined };
   assert.deepEqual(selectBroadcastTargets(holes, 'michael'), ['dev1']);
 });
+
+test('broadcast leaves a sleeping seat unwoken; direct mail still wakes it', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const root = require('./temp-dir.cjs')(path.join(require('node:os').tmpdir(), 'broadcast-sleep-'));
+  const { HiveManager } = loadTs('src/main/hive.ts');
+  const hive = new HiveManager(() => root);
+  hive.registry = () => ({ godId: 'god', agents: {
+    god: {}, jim: { provider: 'codex' }, kevin: { provider: 'opencode', sleeping: true, archived: false }
+  } });
+  hive.appendLog = hive.commit = () => {};
+  const wakes = [];
+  hive.setDemandWake(id => wakes.push(id));
+  hive.send({ to: 'broadcast', subject: 'floor update' }, 'god');
+  assert.deepEqual(wakes, ['jim']);
+  const inbox = path.join(root, 'hive', 'agents', 'kevin', 'inbox');
+  assert.equal(fs.readdirSync(inbox).length, 1);
+  assert.equal(hive.inbox('kevin')[0].to, 'broadcast');
+  assert.equal(hive.hasInboxDemand('kevin', true), false);
+  hive.send({ to: 'kevin', subject: 'direct request' }, 'god');
+  assert.deepEqual(wakes, ['jim', 'kevin']);
+  assert.equal(fs.readdirSync(inbox).length, 2);
+  assert.equal(hive.hasInboxDemand('kevin', true), true);
+});

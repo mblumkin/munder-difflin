@@ -4801,7 +4801,8 @@ function wakeDemand(id: string): void {
 function demandBeat(): void {
   const reg = hive.registry();
   for (const id of Object.keys(reg.agents)) {
-    if (hive.inboxBacklog(id) > 0 && reg.agents[id]?.role !== 'temp') wakeDemand(id);
+    const agent = reg.agents[id];
+    if (agent.role !== 'temp' && hive.hasInboxDemand(id, !!agent.sleeping)) wakeDemand(id);
     const pty = ptyForAgent(id);
     if (pty) agentDemand.touch(id, ptyManager.lastOutputAt(pty) ?? 0);
   }

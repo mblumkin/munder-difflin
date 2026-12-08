@@ -3053,7 +3053,12 @@ export class HiveManager {
     // turning an id into a path.
     if (!isSafeMessageId(msg.id)) throw new Error(`hive: refusing an unsafe message id ${JSON.stringify(msg.id)}`);
     this.atomicWriteJson(join(inbox, `${msg.id}.json`), msg);
-    try { if (!isTempAgentId(toId) && this.registry().agents[toId]?.role !== 'temp') this.demandWake?.(toId); } catch { /* mail is durable; the demand beat retries */ }
+    try {
+      const target = this.registry().agents[toId];
+      if (!isTempAgentId(toId) && target?.role !== 'temp' && !(target?.sleeping && msg.to === 'broadcast')) {
+        this.demandWake?.(toId);
+      }
+    } catch { /* mail is durable; the demand beat retries */ }
     return true;
   }
 
@@ -3975,6 +3980,11 @@ export class HiveManager {
     if (cacheable && errors === this.mailReadErrors) this.lastVoiceScan = { stamp, rows };
     return rows.map(row => ({ ...row }));
   }
+  /** Sleeping seats keep broadcasts for their next wake, including across an app restart. */
+  hasInboxDemand(id: string, sleeping: boolean): boolean {
+    return sleeping ? this.inbox(id).some(msg => msg.to !== 'broadcast') : this.inboxBacklog(id) > 0;
+  }
+
   /** Count undrained inbox messages for an agent (cheap — for the fleet snapshot). */
   inboxBacklog(id: string): number {
     const dir = join(this.agentDir(id), 'inbox');
@@ -4630,7 +4640,7 @@ export class HiveManager {
           typeof a.lastActiveSecAgo === 'number'
             ? `active ${ago(a.lastActiveSecAgo)}${a.lastActiveSource === 'hooks' ? ' (hooks)' : ''}`
             : 'no activity yet'];
-        if (a.sleeping) bits.push('Sleeping');
+        if (a.sleeping) bits.push('Sleeping (broadcasts wait in the inbox; direct mail wakes this seat)');
         if (a.tokens) bits.push(`${Math.round(a.tokens / 1000)}k tok`);
         if (a.usd) bits.push(`$${a.usd.toFixed(2)}`);
         if (a.inboxBacklog) bits.push(`inbox ${a.inboxBacklog}`);
