@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.35] - 2026-12-08 (local-only, not a public release)
+
+### Fixed
+
+- A context clear waits when a Codex agent gives a named child another turn. A stopped spawn or an unrelated tool with a similar name can no longer associate the next child with the wrong task (AEON-4100, 4113, 4124).
+- Opening archived tasks and checking past messages reuse unchanged files. The hourly hygiene pass preserves the task archive if it cannot parse it (AEON-4118, 4119).
+- Reading a long transcript record no longer copies its unfinished text on every block. The project-wide usage reader bounds cold reads, skips persistently unreadable files and retries after permissions change (AEON-4098, 4117, 4120).
+- Task edits respect the same ledger lock as agent writes. If the ledger is busy, the app reports the failed edit so it can be retried (AEON-4125).
+- Task hygiene defers a stale archive plan, and log rotation preserves entries appended during cleanup (AEON-4126).
+- Memory reflection saves a proposed revision for the agent to apply. Fleet readers keep the previous snapshot if a write fails, and registry updates check for concurrent edits before publishing (AEON-4127).
+- Persistent transcript I/O failures count toward the retry limit. Temporary resource errors remain retryable (AEON-4123).
+- A delivery error in one agent’s outbox no longer holds up mail for other agents (AEON-4131).
+- Interrupted worker claims stay on hold. The coordinator gets recovery instructions, and an unreadable inbox no longer looks empty (AEON-4132).
+- Spending and token limits wait for complete usage measurements. The floor summary shows coverage when samples are missing, and the office token limit distinguishes a recorded zero from missing data (AEON-4133, 4135).
+- Replaying a Slack dispatch repairs a missing task card without launching another worker. Card closures retry when the task board is busy and again at shutdown (AEON-4134).
+- Agents can apply proposed memory and handoff edits after a check that the source still matches. Entries appended during handoff cleanup survive (AEON-4138, 4139).
+- Floor and integration activity views include the latest rotated log segment (AEON-4137).
+
+### Changed
+
+- Removed an unused usage query and its interim provider. Live usage still reads the agent’s own session when telemetry is unavailable (AEON-4122).
+
 ## [0.5.34] - 2026-12-07 (local-only, not a public release)
 
 ### Fixed
