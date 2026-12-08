@@ -2737,7 +2737,9 @@ function runBreakerBeat(progressWindowMs: number): void {
     for (const i of inputs) { const why = over.get(i.agentId); if (why) i.limitReason = why; }
   }
   tokenUsage.flush(now);
-  for (const d of breaker.tick(inputs, now)) {
+  const decisions = breaker.tick(inputs, now);
+  try { liveWebContents()?.send('control:floorCoverage', breaker.floorCoverage); } catch { /* window gone */ }
+  for (const d of decisions) {
     try { liveWebContents()?.send('control:breakerState', d.state); } catch { /* window gone */ }
     if (d.action === 'none') continue;
     const name = reg.agents[d.state.agentId]?.name ?? d.state.agentId;
@@ -7734,11 +7736,11 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
 }
 
 /** Total tokens (input+output+cache) a worker has burned so far, from the usage
- *  provider — 0 when unknown. Mirrors the breaker's `tokensOf`. Used only by the
+ *  provider — null when unknown. Mirrors the breaker's `tokensOf`. Used only by the
  *  (default-off) per-worker token cap. */
-function workerTokensUsed(workerId: string): number {
+function workerTokensUsed(workerId: string): number | null {
   const s = usageProvider.getAgentUsage(workerId);
-  return s ? s.input + s.output + s.cacheRead + s.cacheCreation : 0;
+  return s ? s.input + s.output + s.cacheRead + s.cacheCreation : null;
 }
 
 /** Throttle for the GC sweep — git checks are cheap but pointless every 1.5s tick. */
@@ -7963,8 +7965,8 @@ async function ephemeralWorkerTick(): Promise<void> {
       // Token-cap reap (default-off plumbing). An effective cap > 0 → reap when the
       // worker's cumulative token use exceeds it; its committed work is preserved.
       const tokenCap = (rec.tokenCap && rec.tokenCap > 0) ? rec.tokenCap : defaultTokenCap;
-      if (tokenCap > 0) {
-        const used = workerTokensUsed(workerId);
+      const used = tokenCap > 0 ? workerTokensUsed(workerId) : null;
+      if (used !== null && tokenCap > 0) {
         // Fork AEON-3837: notices at 70% and 90%; at the cap a WRAP grace instead of a kill. The worker is
         // reaped once its wrap check passes, or, when grace runs out, after its work is saved to refs/wip/.
         const state = rec.capState ??= { sent: [] };
@@ -8114,7 +8116,7 @@ interface WorkerSnapshot {
   spawnedAt: number;
   ageMs: number;
   idleMs: number | null;        // null = PTY already gone
-  tokensUsed: number;
+  tokensUsed: number | null;
   tokenCap: number | null;      // effective cap (per-request or config default); null = unlimited
   hasSlack: boolean;
   releasing: boolean;

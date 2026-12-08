@@ -345,7 +345,7 @@ function FloorTab({ seed }: { seed: { text: string; seq: number } }) {
   // Live OpenTelemetry per agent — merged into each agent card below (the old
   // standalone Fleet tab folded in here so the roster shows identity + controls
   // AND live cost/usage in one place).
-  const { samples, spark, rate, lastTool, breakers } = useFleetTelemetry();
+  const { samples, spark, rate, lastTool, breakers, floorCoverage } = useFleetTelemetry();
   const [repos, setRepos] = useState<string[]>([]);
   const [restarting, setRestarting] = useState<string | null>(null);
   // Each agent's own token cap (work tokens), keyed by id. Written only through
@@ -694,6 +694,7 @@ function FloorTab({ seed }: { seed: { text: string; seq: number } }) {
       </Section>
 
       <Section title={t('commandCenter.agents')}>
+        {agents.length > 0 && floorCoverage && <p style={{ color: 'var(--cth-ink-500)' }}>{floorCoverage}</p>}
         {agents.map((a) => {
           const agentProvider = inferAgentProvider(a.command, a.provider);
           const agentPreset = providerPreset(agentProvider);

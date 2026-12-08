@@ -71,6 +71,7 @@ interface Rate {
 const SPARK_LEN = 14;
 
 export interface FleetTelemetry {
+  floorCoverage: string;
   samples: Record<string, AgentUsageSample>;
   /** sparkline series (token deltas between pushes), oldest→newest, per agent */
   spark: Record<string, number[]>;
@@ -91,6 +92,7 @@ export function useFleetTelemetry(): FleetTelemetry {
   const [spark, setSpark] = useState<Record<string, number[]>>({});
   const [rate, setRate] = useState<Record<string, number>>({});
   const [lastTool, setLastTool] = useState<Record<string, string>>({});
+  const [floorCoverage, setFloorCoverage] = useState('');
   const [breakers, setBreakers] = useState<Record<string, BreakerState>>({});
   const rates = useRef<Record<string, Rate>>({});
 
@@ -131,14 +133,15 @@ export function useFleetTelemetry(): FleetTelemetry {
       if (e.kind === 'usage') foldUsage(e.sample);
       else if (e.kind === 'tool_result') setLastTool((prev) => ({ ...prev, [e.span.agentId]: e.span.tool }));
     });
+    const offCoverage = window.cth.onFloorCoverage?.(setFloorCoverage);
     const offBreaker = window.cth.onBreakerState?.((s: BreakerState) => {
       setBreakers((prev) => ({ ...prev, [s.agentId]: s }));
     });
 
-    return () => { alive = false; offEvent?.(); offBreaker?.(); };
+    return () => { alive = false; offEvent?.(); offBreaker?.(); offCoverage?.(); };
   }, []);
 
-  return { samples, spark, rate, lastTool, breakers };
+  return { samples, spark, rate, lastTool, breakers, floorCoverage };
 }
 
 /**

@@ -642,7 +642,7 @@ export interface WorkerSnapshot {
   spawnedAt: number;
   ageMs: number;
   idleMs: number | null;        // null = PTY already gone
-  tokensUsed: number;
+  tokensUsed: number | null;
   tokenCap: number | null;      // effective cap; null = unlimited (the default)
   hasSlack: boolean;
   releasing: boolean;
@@ -1505,6 +1505,11 @@ const api = {
   },
 
   // ─── Circuit breaker (Lane A #6 state → avatars/meter) ──────────────────────
+  onFloorCoverage: (cb: (coverage: string) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, coverage: string) => cb(coverage);
+    ipcRenderer.on('control:floorCoverage', listener);
+    return () => ipcRenderer.removeListener('control:floorCoverage', listener);
+  },
   /** Subscribe to breaker-state changes; returns an unsubscribe fn. */
   onBreakerState: (cb: (s: BreakerState) => void): (() => void) => {
     const listener = (_e: IpcRendererEvent, payload: BreakerState) => cb(payload);
