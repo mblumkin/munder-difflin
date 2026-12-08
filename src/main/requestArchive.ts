@@ -13,12 +13,13 @@ export class RequestArchive {
   async run(file: string, execute: () => Promise<void> | void): Promise<void> {
     if ((this.retryAt.get(file) ?? 0) > this.now()) return;
     const marker = file + '.receipt';
+    const recovery = `If no worker started, delete ${marker}. If a worker started, move ${file} to .done.`;
     try {
       const ino = statSync(file).ino;
       if (existsSync(marker)) {
         const receipt: Receipt = JSON.parse(readFileSync(marker, 'utf8'));
         if (receipt.ino === ino) {
-          if (!receipt.sub || !receipt.name) throw Error(`Interrupted dispatch. If no worker started, delete ${marker}. If a worker started, move ${file} to .done.`);
+          if (!receipt.sub || !receipt.name) throw Error(`Interrupted dispatch. ${recovery}`);
           if (!['.done', '.failed'].includes(receipt.sub) || basename(receipt.name) !== receipt.name) throw Error('invalid archive receipt');
           this.move(file, receipt.sub, receipt.name);
           return;
@@ -27,7 +28,10 @@ export class RequestArchive {
       }
       writeFileSync(marker, JSON.stringify({ ino }), { flag: 'wx' });
       this.retryAt.delete(file);
-      await execute();
+      try { await execute(); } catch (error) {
+        this.defer(file, `${String(error)}. ${recovery}`);
+        return;
+      }
       // A deferred request can run on the next tick.
       if (existsSync(marker) && !this.retryAt.has(file)) unlinkSync(marker);
     } catch (error) {

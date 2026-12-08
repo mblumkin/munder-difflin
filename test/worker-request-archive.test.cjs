@@ -58,3 +58,19 @@ test('an interrupted dispatch sends one actionable notice to god across retry be
   assert.ok(notices[0][1].includes(file + '.receipt'));
   assert.match(notices[0][1], /\.done/);
 });
+
+test('a dispatch exception immediately reports how to release its claim', async t => {
+  const { RequestArchive } = load('src/main/requestArchive.ts');
+  const dir = require('./temp-dir.cjs')(path.join(os.tmpdir(), 'dispatch-error-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'pending.json');
+  fs.writeFileSync(file, '{}');
+  const notices = [];
+  const queue = new RequestArchive(() => 0, message => notices.push(message));
+  await queue.run(file, () => { throw Error('launch failed'); });
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /launch failed/);
+  assert.ok(notices[0].includes('delete ' + file + '.receipt'));
+  assert.ok(notices[0].includes('move ' + file + ' to .done'));
+  assert.ok(fs.existsSync(file + '.receipt'));
+});
