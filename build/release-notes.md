@@ -1,5 +1,5 @@
-- **Agents can review memory and handoff edits before applying them.**
-- **Replayed Slack requests recover missing task cards.**
-- **Activity views retain recent history after log rotation.**
-- **Usage limits wait for complete measurements.**
-- **One blocked outbox no longer delays other agents’ mail.**
+- **Archived task cards are kept when the archive is trimmed.**
+- **A damaged memory or handoff proposal no longer blocks new ones.**
+- **Parked seats no longer receive broadcasts.**
+- **Spending caps act once measured usage exceeds them.**
+- **Stopping an agent leaves no stray processes.**
