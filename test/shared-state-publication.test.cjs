@@ -117,6 +117,7 @@ test('both reflection jobs retain malformed proposals and replan once', async t 
   const dir = path.join(h.root(), 'agents', 'a');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'memory.md'), '# Memory\n## 🗜 Condensed history\nold\n## Recent\nnew\n');
+  fs.writeFileSync(path.join(dir, 'memory-archive.md'), 'legacy summary\n');
   fs.writeFileSync(path.join(dir, 'handoff.md'), Array.from({length: 13}, (_, i) => '## work-' + i + ' | task\nState: open\n').join('\n'));
   const events = [];
   const record = event => events.push(event);
@@ -133,6 +134,8 @@ test('both reflection jobs retain malformed proposals and replan once', async t 
     assert.equal(events.filter(e => e.kind === 'reflection-proposal-stale' && e.proposal === proposal).length, 1);
   }
   const raw = fs.readFileSync(path.join(dir, 'memory-archive-raw.md'), 'utf8');
-  assert.match(raw, /proposed.*handoff\.md/);
+  assert.match(raw, /^<!-- proposed for removal from handoff\.md \d{4}-/m);
+  assert.match(raw, /^<!-- proposed for removal from memory\.md \(its condensed history,/m);
+  assert.match(raw, /^<!-- proposed for removal from memory-archive\.md \(/m);
   assert.doesNotMatch(raw, /<!-- moved from/);
 });
