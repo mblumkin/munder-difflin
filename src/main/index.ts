@@ -1,3 +1,4 @@
+import { RequestArchive } from './requestArchive';
 import { workerMailSummary } from './workerMailSummary';
 // First, for its side effect: the office's data folder is registered before any
 // other module here is evaluated (src/core/paths.ts).
@@ -1325,6 +1326,7 @@ interface WorkerRec {
   baseBranch: string;     // the branch its worktree was cut from (for ahead-of-base)
   spawnedAt: number;      // epoch ms
   releasing?: boolean;    // kill issued; awaiting teardownPty (skip re-processing)
+  inboxInspectionFailed?: boolean;
   spentDoneAt?: number;   // newest done refused for unread god mail (AEON-3727); it no longer releases the worker
   /** Per-worker TOTAL-token cap from the spawn-request (overrides the config
    *  default). 0/undefined = no per-request cap. P4 plumbing — unlimited today. */
@@ -7262,16 +7264,9 @@ function tempsStartedBy(from: string): number {
  *  under the folder it was in: the orchestrator's queue or an agent's own.
  *  `as` is `<request id>.json` once the id is known, so tempIdFiled finds a used
  *  id by name even when the file was called something else. */
+const requestArchive = new RequestArchive(Date.now, message => informGod('Worker request held', message));
 function archiveRequest(filePath: string, sub: '.done' | '.failed', as = basename(filePath)): void {
-  try {
-    const dir = join(dirname(filePath), sub);
-    mkdirSync(dir, { recursive: true });
-    renameSync(filePath, join(dir, as));
-  } catch (e) {
-    // Last resort: delete it so a poison file can't loop forever.
-    try { unlinkSync(filePath); } catch { /* noop */ }
-    console.error('[worker] archiveRequest failed:', e);
-  }
+  requestArchive.finish(filePath, sub, as);
 }
 
 /** How long a worker that sent act:done stays reachable before it is released. God often answers a report with a
@@ -7292,12 +7287,12 @@ function workerFollowUpAfter(workerId: string, doneAt: number): boolean {
  *  `worker-<reqId>`, which it just completed). God often queues more work seconds before the worker's done; such a
  *  request predates the done, so workerFollowUpAfter misses it and the release filed it unread (AEON-3727, five lost
  *  on 2026-11-22). */
-function workerUnreadGodRequests(workerId: string, reqId: string): Array<{ id: string; subject: string }> {
+function workerUnreadGodRequests(workerId: string, reqId: string): Array<{ id: string; subject: string }> | null {
   const root = hive.root();
   const dir = root ? join(root, 'agents', workerId, 'inbox') : '';
-  if (!dir || !existsSync(dir)) return [];
+  if (!dir) return null;
   let files: string[];
-  try { files = readdirSync(dir); } catch { return []; }
+  try { files = readdirSync(dir); } catch { return null; }
   const out: Array<{ id: string; subject: string }> = [];
   for (const f of files) {
     if (!f.endsWith('.json')) continue;
@@ -7306,7 +7301,7 @@ function workerUnreadGodRequests(workerId: string, reqId: string): Array<{ id: s
       if (msg.from === 'god' && (msg.act === 'request' || msg.act === 'query') && msg.conversation !== `worker-${reqId}`) {
         out.push({ id: msg.id ?? f.replace(/\.json$/, ''), subject: msg.subject ?? '' });
       }
-    } catch { /* skip unreadable/partial */ }
+    } catch { return null; }
   }
   return out;
 }
@@ -7897,6 +7892,14 @@ async function ephemeralWorkerTick(): Promise<void> {
       // Fork (AEON-3727): a done refused for unread god mail stays spent after that mail is filed: only a newer done releases.
       if (done !== null && rec.spentDoneAt !== undefined && done.at <= rec.spentDoneAt) done = null;
       const unread = done !== null ? workerUnreadGodRequests(workerId, rec.reqId) : [];
+      if (unread === null) {
+        if (!rec.inboxInspectionFailed) {
+          informGod('[worker release held] ' + workerId, 'Cannot inspect the worker inbox. Check access and message JSON; release will retry.');
+          rec.inboxInspectionFailed = true;
+        }
+        continue;
+      }
+      rec.inboxInspectionFailed = false;
       if (done !== null && unread.length > 0) {
         rec.spentDoneAt = done.at;
         done = null;
@@ -8067,10 +8070,10 @@ async function ephemeralWorkerTick(): Promise<void> {
         } else if (floorFull()) {
           // The rest waits, but an inbound message does not wait for ever: after
           // INBOUND_TEMP_WAIT_MS the orchestrator takes it instead.
-          sendWaitingInboundToOrchestrator(fp);
+          await requestArchive.run(fp, () => sendWaitingInboundToOrchestrator(fp));
           continue;
         } else if (!maySpawn && !spawnRequestOrigin(fp)) continue;
-        await processSpawnRequest(fp, q.from);
+        await requestArchive.run(fp, () => processSpawnRequest(fp, q.from));
       }
     }
 
