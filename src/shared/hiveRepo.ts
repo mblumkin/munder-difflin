@@ -110,32 +110,10 @@ export const HIVE_IGNORE_LINES: string[] = [
   '.next/',
   '.gradle/',
   '.remotion/',
-  // 0.5.5, founder 28 Sep 2026: agent memory lives on disk, not in hive history.
-  // Agents append to memory.md all day (god 49 commits of it in one day), so
-  // it rode along in most hive commits, and the condenser's full copies under
-  // backups/ were added and deleted again on every condense. The file is kept
-  // on disk exactly as before: the agent still reads and appends it, the app
-  // still seeds it, and MemPalace still mines it (mine reads the agent dir's
-  // own .gitignore, never this one, so memory.md must NOT go in
-  // AGENT_IGNORE_LINES). Anchored, so only an agent's own memory.md matches and
-  // a memory.md under shared work is still versioned.
-  '/agents/*/memory.md',
-  // 0.5.5, Plan D Part 3: the pinned notes' archives sit beside memory.md and
-  // stay out of history the same way: on disk, and mined into MemPalace.
-  '/agents/*/memory-archive.md',
-  '/agents/*/memory-archive-raw*.md',
-  // The archives an earlier build named per side (memory-archive-laptop.md,
-  // memory-archive-cloud.md; the raw ones match the line above) stay out the same way.
-  // An old memory sync kept them in its own repo, never this one.
-  '/agents/*/memory-archive-laptop.md',
-  '/agents/*/memory-archive-cloud.md',
   // An old sync's temp file, left while it wrote a file by rename.
   '/agents/*/**/.sync-*.tmp',
   // The sync repo, if a host keeps it inside the hive: its objects must never ride in a hive commit (DESIGN.md 6.1).
   '/sync.git/',
-  // 0.5.6: the handoff file is rewritten at every switch of work, so it stays
-  // out of history for the same reason memory.md does.
-  '/agents/*/handoff.md',
   // A Codex agent's own memories, copied for search while its switch
   // is on (shared/codexMemory.ts). Rewritten every mine pass, and it can hold
   // what the person chose to share with search only: never history.
@@ -156,6 +134,47 @@ export const HIVE_IGNORE_LINES: string[] = [
   // every minute an agent works.
   '/token-usage.json',
 ];
+
+// 0.5.35 appended this sequence after the hive's own seat policy. Match the
+// generated block on upgrade so earlier or later operator rules keep their order.
+const legacySeatBlock = [
+  '/agents/*/memory.md',
+  '/agents/*/memory-archive.md',
+  '/agents/*/memory-archive-raw*.md',
+  '/agents/*/memory-archive-laptop.md',
+  '/agents/*/memory-archive-cloud.md',
+  '/agents/*/**/.sync-*.tmp',
+  '/sync.git/',
+  '/agents/*/handoff.md',
+  '/agents/*/codex-memory.md',
+];
+
+export function mergeHiveIgnore(existing: string): string | null {
+  const newline = existing.includes('\r\n') ? '\r\n' : '\n';
+  const lines = existing.split(newline);
+  const seatDefaults = legacySeatBlock.filter(pattern => pattern.endsWith('.md')
+    && pattern !== '/agents/*/codex-memory.md');
+  // The old merge skipped rules already present earlier in the file. Recover
+  // only the contiguous sequence it could have appended, retaining site rules.
+  const earlier = new Set<string>();
+  for (let i = 0; i < lines.length; i++) {
+    if (legacySeatBlock.includes(lines[i])) {
+      const appended = legacySeatBlock.filter(pattern => !earlier.has(pattern));
+      if (appended.length && appended.every((pattern, j) => lines[i + j] === pattern)) {
+        lines.splice(i, appended.length, ...appended.filter(pattern => !seatDefaults.includes(pattern)));
+        break;
+      }
+    }
+    earlier.add(lines[i].trim());
+  }
+  // Defaults go before site rules. A new installation keeps Classic's local
+  // memory policy, while a hive can opt authored seat files into its mirror.
+  const missingDefaults = seatDefaults.filter(pattern => !lines.includes(pattern));
+  const repaired = [...missingDefaults, ...lines].join(newline);
+  const merged = mergeIgnoreLines(repaired,
+    [...HIVE_IGNORE_LINES.filter(line => line !== 'log.jsonl'), 'cost-ledger*.jsonl', 'diagnostics/']);
+  return merged ?? (repaired === existing ? null : repaired);
+}
 
 /** Ignore rules for an agent dir. `.codex/` is the load bearing one: see the
  *  module header, shape 2. The rest keep `mempalace mine` off non memory files. */
