@@ -22,6 +22,7 @@
  */
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolveTask } from '../shared/ticketKeys';
 import type { MessageAct } from './hive';
 
 export interface SlackInbound {
@@ -63,6 +64,9 @@ export interface SlackInboundDeps {
     // `act` is the hive's own union so the real HiveManager.send satisfies this
     // shape without a cast (the unit tests pass a plain recorder).
     send(msg: { to: string; act: MessageAct; subject: string; body: string; conversation?: string; requires_reply?: boolean }, from: string): void;
+    root?(): string | null;
+    tasks(): unknown;
+    tasksArchive?(): unknown;
     addTask(t: unknown): boolean;
     patchTask(id: string, patch: unknown): boolean;
   };
@@ -198,6 +202,67 @@ function requestExists(dir: string, requestId: string): boolean {
   return existsSync(join(dir, file)) || existsSync(join(dir, '.done', file)) || existsSync(join(dir, '.failed', file));
 }
 
+type CardHive = SlackInboundDeps['hive'];
+interface CardWrites {
+  adds: Map<string, { id: string } & Record<string, unknown>>;
+  patches: Map<string, Record<string, unknown>>;
+}
+const pendingCards = new WeakMap<CardHive, Map<string, CardWrites>>();
+function pendingFor(hive: CardHive): CardWrites {
+  let roots = pendingCards.get(hive);
+  if (!roots) { roots = new Map(); pendingCards.set(hive, roots); }
+  const root = hive.root?.() ?? '';
+  let writes = roots.get(root);
+  if (!writes) { writes = { adds: new Map(), patches: new Map() }; roots.set(root, writes); }
+  return writes;
+}
+
+function ensureTempCard(hive: CardHive, card: { id: string } & Record<string, unknown>, replay = false): boolean {
+  const pending = pendingFor(hive).adds;
+  try {
+    const ledger = hive.tasks() as { tasks?: Array<{ id?: string; alias?: string }> };
+    const current = resolveTask(ledger?.tasks ?? [], card.id);
+    if (!current && replay) {
+      const archive = hive.tasksArchive?.() as typeof ledger | undefined;
+      if (resolveTask(archive?.tasks ?? [], card.id)) { pending.delete(card.id); return true; }
+    }
+    if (!current && !hive.addTask(card)) {
+      const latest = hive.tasks() as typeof ledger;
+      if (!resolveTask(latest?.tasks ?? [], card.id)) throw Error('missing after add');
+    }
+    pending.delete(card.id);
+    return true;
+  } catch (error) {
+    if (!pending.has(card.id)) console.error('[slack] creating tracking card failed', card.id, error);
+    pending.set(card.id, card);
+    return false;
+  }
+}
+
+export function patchTempCard(hive: CardHive, id: string, patch: Record<string, unknown>): boolean {
+  const pending = pendingFor(hive);
+  const merged = { ...pending.patches.get(id), ...patch };
+  try {
+    if (!hive.patchTask(id, merged)) {
+      if (pending.adds.has(id)) pending.patches.set(id, merged);
+      else pending.patches.delete(id); // a removed card stays removed
+      return false;
+    }
+    pending.patches.delete(id);
+    return true;
+  } catch (error) {
+    if (!pending.patches.has(id)) console.error('[tasks] updating temp card failed', id, error);
+    pending.patches.set(id, merged);
+    return false;
+  }
+}
+
+export function retryTempCards(hive: CardHive): void {
+  const pending = pendingFor(hive);
+  for (const card of pending.adds.values()) ensureTempCard(hive, card, true);
+  for (const [id, patch] of pending.patches) patchTempCard(hive, id, patch);
+}
+
 export async function handleInboundSlack(m: SlackInbound, deps: SlackInboundDeps): Promise<SlackInboundOutcome> {
   const now = deps.now ?? (() => Date.now());
   const slack = { channel: m.channel, thread_ts: m.thread_ts };
@@ -205,6 +270,21 @@ export async function handleInboundSlack(m: SlackInbound, deps: SlackInboundDeps
   const files = attachmentLines(m.files);
   const context = String(m.context ?? '').trim();
   const reply = deps.replyCommand(m.channel, m.thread_ts);
+
+  const requestId = slackRequestId(m.ts);
+  const workerId = slackWorkerId(requestId);
+  const taskId = slackTaskId(requestId);
+  const dir = deps.spawnRequestsDir();
+  const title = firstLine(text) || slackTempName(text);
+  const track = (description: string, replay = false) => ensureTempCard(deps.hive, {
+    id: taskId, title, description, assignee: workerId, status: 'doing',
+    dependsOn: [], priority: 1, createdAt: new Date(now()).toISOString(), slack
+  }, replay);
+  const spawned = { action: 'spawned' as const, workerId, requestId, taskId };
+  if (dir && requestExists(dir, requestId)) {
+    track([text, files, context].filter(Boolean).join('\n\n'), true);
+    return spawned;
+  }
 
   // A follow up in a thread whose temp is still alive goes to that temp's
   // inbox: it has the context, and a second temp on the same thread would
@@ -223,13 +303,8 @@ export async function handleInboundSlack(m: SlackInbound, deps: SlackInboundDeps
     return { action: 'forwarded', workerId: owner, taskId: slackTaskId(requestId) };
   }
 
-  const requestId = slackRequestId(m.ts);
-  const workerId = slackWorkerId(requestId);
-  const taskId = slackTaskId(requestId);
-  const dir = deps.spawnRequestsDir();
   if (!dir) throw new Error('no hive root: the Slack temp has nowhere to be queued');
   mkdirSync(dir, { recursive: true });
-  if (requestExists(dir, requestId)) return { action: 'spawned', workerId, requestId, taskId };
 
   // A follow up whose temp is gone starts a new temp with the thread so far,
   // minus the message that is the request itself. A top level message has no
@@ -243,7 +318,7 @@ export async function handleInboundSlack(m: SlackInbound, deps: SlackInboundDeps
   const objective = [text, files, thread, context].filter(Boolean).join('\n\n');
   const cloneOf = typeof m.cloneOf === 'string' && m.cloneOf.trim() ? m.cloneOf.trim() : undefined;
   const name = slackTempName(text);
-  const title = firstLine(text) || name;
+
   // What the temp's brief says about this message (shared/slackBrief). A
   // plain top level channel message says nothing, and the field is left out.
   const about: NonNullable<SlackSpawnRequest['slackAbout']> = {
@@ -275,31 +350,20 @@ export async function handleInboundSlack(m: SlackInbound, deps: SlackInboundDeps
   // Temp name then rename: the watcher polls this directory every 1.5 s and
   // reads any `.json` it finds, so a half written file would be a parse
   // failure that informs god and archives the request as failed.
+  // A parallel delivery can publish while threadSoFar is awaited.
+  if (requestExists(dir, requestId)) { track(objective, true); return spawned; }
   const file = join(dir, `${requestId}.json`);
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(request, null, 2), 'utf8');
   renameSync(tmp, file);
 
-  const createdAt = new Date(now()).toISOString();
-  try {
-    deps.hive.addTask({
-      id: taskId,
-      title,
-      description: objective,
-      assignee: workerId,
-      status: 'doing',
-      dependsOn: [],
-      priority: 1,
-      createdAt,
-      slack
-    });
-  } catch (error) { console.error('[slack] creating tracking card failed', taskId, error); }
+  const tracked = track(objective);
 
   if (deps.ack) { try { await deps.ack(m); } catch { /* the post is best effort */ } }
 
   deps.informGod(
     `[slack] temp ${workerId} is handling thread ${m.thread_ts}`,
-    `A Slack message in ${m.channel} (thread ${m.thread_ts}) was handed to the temp ${workerId}; card ${taskId} tracks it. You are informed, not asked: the temp reads the memory index and the matching memories itself, replies in the thread itself, and reports to you when done. Step in through its inbox only if you must.\n\nThe request: ${title}`,
+    `A Slack message in ${m.channel} (thread ${m.thread_ts}) was handed to the temp ${workerId}; ${tracked ? `card ${taskId} tracks it` : `tracking card ${taskId} is pending`}. You are informed, not asked: the temp reads the memory index and the matching memories itself, replies in the thread itself, and reports to you when done. Step in through its inbox only if you must.\n\nThe request: ${title}`,
     slack,
     'note'
   );
@@ -321,6 +385,5 @@ export function onTempFinished(
   const patch = outcome.ok
     ? { status: 'done', result: outcome.body.trim() || undefined, doneAt: at, updatedAt: at }
     : { status: 'blocked', result: `The temp ended before it finished: ${outcome.reason.trim() || 'no reason given'}`, updatedAt: at };
-  try { return deps.hive.patchTask(taskId, patch); }
-  catch (error) { console.error('[slack] updating tracking card failed', taskId, error); return false; }
+  return patchTempCard(deps.hive, taskId, patch);
 }
