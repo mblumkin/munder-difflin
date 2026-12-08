@@ -92,7 +92,7 @@ import { selectBroadcastTargets } from '../shared/broadcast';
 import { memoryContextBlock, writeMemoryIndex } from './memoryIndex';
 import { appendWorkerHistory, listWorkerHistory, setWorkerHistoryWorktree } from './workerHistory';
 import { startTaskHygiene, stopTaskHygiene } from './taskHygiene';
-import { startRetention } from './retention';
+import { RETENTION_FIRST_DELAY_MS, RETENTION_INTERVAL_MS, startRetention } from './retention';
 import { registryKeep, startCodexSessionPrune, stopCodexSessionPrune } from './codexSessionPrune';
 import type { WorkerResult } from '../shared/workerHistory';
 import {
@@ -8332,7 +8332,10 @@ function bootstrapHiveServices(): void {
   // startTaskHygiene so a boot sweep never trims the archive in the same tick
   // hygiene is appending to it. See src/shared/retention.ts for every bound and
   // the one sentence that defends it.
-  startRetention(() => ({ hiveRoot: hive.root(), harnessHome: readConfig().harnessHome ?? null }));
+  startRetention(
+    () => ({ hiveRoot: hive.root(), harnessHome: readConfig().harnessHome ?? null }),
+    RETENTION_INTERVAL_MS, RETENTION_FIRST_DELAY_MS, event => hive.appendLog(event)
+  );
   // 0.5.6: the agents' finished Codex conversations, which nothing removed (one
   // person had 2.8 GB). A few minutes after start, then daily, async and one
   // run at a time. Keeps every registry session and every hook reported
