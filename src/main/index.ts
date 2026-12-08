@@ -2728,18 +2728,20 @@ function runBreakerBeat(progressWindowMs: number): void {
   // 0.5.6: who is over a token limit for its period. The office counts the
   // orchestrator's tokens too; only an agent the breaker manages is named.
   const limits = readConfig().tokenLimits;
+  let officeCoverage = '';
   if (limits) {
     const over = overLimits({
       limits,
       managed: inputs.map((i) => i.agentId),
       counted: Object.keys(reg.agents),
-      used: (id, period) => tokenUsage.usedSince(id, periodStart(period, now)),
+      used: (id, period) => tokenUsage.measuredSince(id, periodStart(period, now)),
+      partialOffice: message => { officeCoverage = message; },
     });
     for (const i of inputs) { const why = over.get(i.agentId); if (why) i.limitReason = why; }
   }
   tokenUsage.flush(now);
   const decisions = breaker.tick(inputs, now);
-  try { liveWebContents()?.send('control:floorCoverage', breaker.floorCoverage); } catch { /* window gone */ }
+  try { liveWebContents()?.send('control:floorCoverage', [breaker.floorCoverage, officeCoverage].filter(Boolean).join(' · ')); } catch { /* window gone */ }
   for (const d of decisions) {
     try { liveWebContents()?.send('control:breakerState', d.state); } catch { /* window gone */ }
     if (d.action === 'none') continue;

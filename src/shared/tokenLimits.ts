@@ -80,7 +80,8 @@ export function overLimits(opts: {
   limits: TokenLimits | undefined;
   managed: readonly string[];
   counted: readonly string[];
-  used: (agentId: string, period: TokenPeriod) => number;
+  used: (agentId: string, period: TokenPeriod) => number | null;
+  partialOffice?: (message: string) => void;
 }): Map<string, string> {
   const out = new Map<string, string>();
   const fmt = (n: number): string => Math.round(n).toLocaleString('en-US');
@@ -88,18 +89,28 @@ export function overLimits(opts: {
     const own = normalizeTokenLimit(opts.limits?.agents?.[id]);
     if (!own) continue;
     const used = opts.used(id, own.period);
-    if (used > own.cap) out.set(id, `token limit: ${fmt(used)} tokens ${PHRASE[own.period]}, over this agent's limit of ${fmt(own.cap)}`);
+    if (used !== null && used > own.cap) out.set(id, `token limit: ${fmt(used)} tokens ${PHRASE[own.period]}, over this agent's limit of ${fmt(own.cap)}`);
   }
   const office = normalizeTokenLimit(opts.limits?.office);
   if (office) {
     let total = 0;
-    for (const id of opts.counted) total += opts.used(id, office.period);
+    let measured = 0;
+    for (const id of opts.counted) {
+      const used = opts.used(id, office.period);
+      if (used === null) continue;
+      total += used;
+      measured++;
+    }
+    if (measured < opts.counted.length) {
+      opts.partialOffice?.(`Office token subtotal: ${fmt(total)} ${PHRASE[office.period]}, measured across ${measured} of ${opts.counted.length} agents`);
+      return out;
+    }
     if (total > office.cap) {
       let top: string | null = null;
       let most = -1;
       for (const id of opts.managed) {
         const u = opts.used(id, office.period);
-        if (u > most) { most = u; top = id; }
+        if (u !== null && u > most) { most = u; top = id; }
       }
       if (top && most > 0 && !out.has(top)) {
         out.set(top, `office token limit: ${fmt(total)} tokens ${PHRASE[office.period]} across the office, over its limit of ${fmt(office.cap)} (this agent used the most, ${fmt(most)})`);
