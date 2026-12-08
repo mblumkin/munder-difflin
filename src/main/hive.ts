@@ -5407,10 +5407,8 @@ export class HiveManager {
    *  stages the rest and warns; an older or differently-configured git can
    *  refuse the whole pathspec outright, per Dwight's own probe — do not
    *  rely on version-specific partial-staging behavior either way). The
-   *  fix is not filtering ignored paths back out here — it's that a caller
-   *  whose write-set is entirely inbox/outbox (message delivery,
-   *  routing) must never collect those paths into `paths` in the first
-   *  place; `send()`/`routeOnce()` pass `[]` for exactly this reason.
+   *  caller should omit known inbox/outbox paths. doCommit also recovers
+   *  when a hive's ignore rules change independently of the caller.
    *
    *  Named honestly (Dwight's round-2 review, 2026-09-14): `paths` scopes
    *  what `git add` STAGES, not what `git commit` (called with no pathspec
@@ -5446,6 +5444,18 @@ export class HiveManager {
     });
   }
 
+  private consecutiveCommitFailures = 0;
+
+  private recordCommitFailure(stage: string): void {
+    if (++this.consecutiveCommitFailures !== 3) return;
+    this.appendLog({ kind: 'hive-commit-failed', stage, consecutiveFailures: 3 });
+    // Routing directly avoids queuing another commit while Git is failing.
+    this.routeMessage(this.normalize({
+      to: 'god', act: 'inform', subject: 'Hive Git commits are failing',
+      body: `Three consecutive hive commits failed. The last failure was during ${stage}. Check the app log and the hive Git index.`,
+    }, 'system'));
+  }
+
   private async doCommit(message: string, paths?: string[]): Promise<void> {
     const root = this.root();
     if (!root || !existsSync(join(root, '.git'))) return;
@@ -5458,6 +5468,7 @@ export class HiveManager {
     // `git rm --cached` instead of `git add` and actually UNSTAGING a previously-committed
     // log.jsonl on every migrated commit — a real, silent regression, not hypothetical).
     const scopedPaths = paths !== undefined ? [...new Set([...paths, join(root, 'log.jsonl')])] : null;
+    let stage = 'staging';
     for (let attempt = 0; attempt < 5; attempt++) {
       this.clearStaleLock(root);
       let add: { ok: boolean; out: string; err: string };
@@ -5477,18 +5488,36 @@ export class HiveManager {
         // stage the former, uniformly, with no way to pick the wrong branch.
         const existing = scopedPaths.filter((p) => existsSync(p));
         const vanished = scopedPaths.filter((p) => !existsSync(p));
-        const addResult = existing.length ? await this.git(['add', '--', ...existing], root) : { ok: true, out: '', err: '' };
+        let addResult = existing.length ? await this.git(['add', '--', ...existing], root) : { ok: true, out: '', err: '' };
+        if (!addResult.ok) {
+          // Git may have staged only part of the list. Retry the complete trackable
+          // subset and trust its exit status. check-ignore skips indexed files.
+          const trackable: string[] = [];
+          for (const file of existing) {
+            if (!(await this.git(['check-ignore', '-q', '--', file], root)).ok) trackable.push(file);
+          }
+          if (trackable.length < existing.length) {
+            if (!trackable.length && !vanished.length) return;
+            addResult = trackable.length ? await this.git(['add', '--', ...trackable], root) : { ok: true, out: '', err: '' };
+          }
+        }
         const rmResult = vanished.length ? await this.git(['rm', '--cached', '--ignore-unmatch', '--', ...vanished], root) : { ok: true, out: '', err: '' };
         add = { ok: addResult.ok && rmResult.ok, out: addResult.out + rmResult.out, err: addResult.err + rmResult.err };
       } else {
         add = await this.git(['add', '-A'], root);
       }
       if (!add.ok) {
+        stage = 'staging';
         await sleep(50 * (attempt + 1));
         continue;
       }
       const commit = await this.git(['commit', '-q', '-m', message], root);
-      if (commit.ok) { this.maybeScheduleMaintenanceGc(root); return; }
+      if (commit.ok) {
+        this.consecutiveCommitFailures = 0;
+        this.maybeScheduleMaintenanceGc(root);
+        return;
+      }
+      stage = 'commit';
       if (/nothing to commit/i.test(commit.out + commit.err)) return;
       // "nothing added to commit but untracked files present" (distinct from
       // "nothing to commit" above, and pre-existing in 0.5.3's synchronous
@@ -5499,13 +5528,21 @@ export class HiveManager {
       // commit" case, there IS something real to commit here, so silently
       // returning would leave it uncommitted until some unrelated later
       // commit() happens to sweep it up instead of fixing it now.
+      if (scopedPaths && /nothing added to commit/i.test(commit.out)) {
+        // Git also says this when only unrelated untracked files exist.
+        // A clean write-set is a no-op. A changed write-set still gets retried.
+        const status = await this.git(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths], root);
+        if (status.ok && !status.out) return;
+      }
       if (/index\.lock/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
         await sleep(50 * (attempt + 1));
         continue;
       }
+      this.recordCommitFailure(stage);
       console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, commit.err || commit.out);
       return;
     }
+    this.recordCommitFailure(stage);
     console.warn('[hive] commit gave up after 5 attempts');
   }
 

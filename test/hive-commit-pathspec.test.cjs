@@ -148,3 +148,65 @@ test('AEON-1522 round 3: send() and routeOnce() commit cleanly against a REAL en
   const routeFiles = commitFiles(root, 'hive: routed 1 message(s)');
   assert.deepEqual(routeFiles, ['log.jsonl'], `routeOnce() must commit exactly log.jsonl, never an outbox/inbox path — saw: ${JSON.stringify(routeFiles)}`);
 });
+
+test('a recreated ignored log does not block tracked changes or deletions', async (t) => {
+  const home = tmpHome();
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  await hive.ensureHive();
+  await hive.flushGit();
+  const root = path.join(home, 'hive');
+  const log = path.join(root, 'log.jsonl');
+  const board = path.join(root, 'board.md');
+  const tasks = path.join(root, 'tasks.json');
+  fs.appendFileSync(path.join(root, '.gitignore'), '\nlog.jsonl\nboard.md\n');
+  fs.unlinkSync(log);
+  hive.commit('rotate log', []);
+  await hive.flushGit();
+  fs.writeFileSync(log, 'recreated\n');
+  fs.appendFileSync(board, 'tracked edit\n');
+  fs.unlinkSync(tasks);
+  hive.commit('mixed changes', [board, tasks]);
+  await hive.flushGit();
+  assert.deepEqual(commitFiles(root, 'mixed changes').sort(), ['board.md', 'tasks.json']);
+});
+
+test('three failed commits page god once, and a successful commit rearms the alert', async (t) => {
+  const home = tmpHome();
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  await hive.ensureAgent({ id: 'chief', name: 'Chief', provider: 'claude', cwd: home, isGod: true });
+  await hive.flushGit();
+  const root = path.join(home, 'hive');
+  const inbox = path.join(root, 'agents', 'chief', 'inbox');
+  const board = path.join(root, 'board.md');
+  const git = hive.git.bind(hive);
+  let fail = true;
+  hive.git = (args, ...rest) => fail && args[0] === 'commit'
+    ? Promise.resolve({ ok: false, out: '', err: 'fixture hook refusal' }) : git(args, ...rest);
+  async function attempt() {
+    fs.appendFileSync(board, 'edit\n');
+    hive.commit('board changed', [board]);
+    await hive.flushGit();
+  }
+  function countAlerts() {
+    const events = fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    const mail = fs.readdirSync(inbox).filter(f => f.endsWith('.json'))
+      .map(f => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')));
+    return [events.filter(e => e.kind === 'hive-commit-failed').length,
+      mail.filter(m => m.subject === 'Hive Git commits are failing').length];
+  }
+  await attempt();
+  await attempt();
+  assert.deepEqual(countAlerts(), [0, 0]);
+  await attempt();
+  await attempt();
+  assert.deepEqual(countAlerts(), [1, 1]);
+  fail = false;
+  await attempt();
+  fail = true;
+  await attempt();
+  await attempt();
+  await attempt();
+  assert.deepEqual(countAlerts(), [2, 2]);
+});
