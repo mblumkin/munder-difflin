@@ -2,8 +2,8 @@
  * Reap agent processes a PREVIOUS run left behind.
  *
  * Every agent PTY is a child of the browser process, and the normal quit path
- * tears them down: killAll() kills each one, and on POSIX closing the pty HUPs
- * the foreground group. Neither runs if the app never gets to quit. A main
+ * tears them down: POSIX sessions receive HUP and surviving groups are swept
+ * before quit returns. Neither runs if the app never gets to quit. A main
  * process that is SIGKILLed, OOM killed, or lost to a power cut leaves its
  * agents running, reparented to init, with no window and nobody to stop them.
  *

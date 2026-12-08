@@ -4,7 +4,7 @@ export type { PtyOwner };
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { delimiter, join, win32 } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ensureKilled, hardKillTree } from './procKill';
+import { endQuitGroups, ensureKilled, hardKillTree } from './procKill';
 import { descendantsOf, forceRemainingDescendants, isToolCommand, processSnapshot, signalDescendants } from './workerProcesses';
 import type { AgentLedger } from './staleAgents';
 import { expandTilde } from './fs';
@@ -1194,39 +1194,25 @@ export class PtyManager {
    *  we don't want to archive every agent or fire a storm of `git worktree
    *  remove` while the process is tearing down.
    *
-   *  On Windows the tree sweep runs SYNCHRONOUSLY here, unlike kill():
-   *  ensureKilled's grace timer is unref'd, and on the quit path the main
-   *  process exits (will-quit caps the analytics flush at ~1.2s) long before
-   *  the 4s grace — so the deferred `taskkill /T /F` never ran and agent trees
-   *  survived the app. conpty's own kill is async and best-effort (and our
-   *  conpty patch degrades a failed console enumeration to killing nothing),
-   *  so the synchronous sweep is the only reliable reaper at quit. POSIX keeps
-   *  the graceful path: closing the pty HUPs the foreground process group, so
-   *  trees die without us SIGKILLing mid-cleanup. */
+   *  Quit and relaunch can exit before the grace timer fires. Sweep each tree
+   *  synchronously while its leader still identifies the owned process tree. */
   killAll() {
     this.exitHandler = null;
     if (this.reaper) { clearInterval(this.reaper); this.reaper = null; }
-    const sweepNow = process.platform === 'win32';
-    for (const s of this.sessions.values()) {
-      const pid = s.proc.pid;
-      if (sweepNow) {
-        // Capture and kill the intact Windows process tree before closing
-        // ConPTY: once the root exits, taskkill may no longer be able to find
-        // descendants by that PID. Keep node-pty cleanup independent so a
-        // failure in either operation cannot prevent the other.
-        try { hardKillTree(pid); } catch { /* noop */ }
-        try { s.proc.kill(); } catch { /* noop */ }
-      } else {
-        try { s.proc.kill(); } catch { /* noop */ }
-        ensureKilled(pid);
+    const closePtys = (): void => {
+      for (const s of this.sessions.values()) {
+        if (process.platform === 'win32') {
+          // taskkill needs the intact tree before ConPTY closes the leader.
+          try { hardKillTree(s.proc.pid); } catch { /* gone */ }
+        }
+        try { s.proc.kill(); } catch { /* finish node-pty cleanup */ }
+        forceClosePty(s.proc);
+        this.flushOutput(s);
       }
-      forceClosePty(s.proc);
-      this.flushOutput(s);
-      // Forget each PTY AS IT DIES, not the whole ledger at the end: a teardown
-      // that wedges part way must leave exactly its survivors recorded for the
-      // next launch to sweep.
-      this.forgetPid(pid);
-    }
+    };
+    if (process.platform === 'win32') closePtys();
+    else endQuitGroups(Array.from(this.sessions.values(), s => s.proc.pid), closePtys);
+    for (const s of this.sessions.values()) this.forgetPid(s.proc.pid);
     this.sessions.clear();
   }
 }

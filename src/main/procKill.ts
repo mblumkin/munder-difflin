@@ -37,7 +37,10 @@ export function hardKillTree(pid: number): void {
     try { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { timeout: 10_000 }); } catch { /* gone */ }
     return;
   }
-  try { process.kill(-pid, 'SIGKILL'); } catch {
+  if (isAlive(-pid)) {
+    try { process.kill(-pid, 'SIGKILL'); return; } catch { /* group exited */ }
+  }
+  if (isAlive(pid)) {
     try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
   }
 }
@@ -46,18 +49,47 @@ export function hardKillTree(pid: number): void {
  *  (`lstart`, a stable full-precision timestamp). Returns null when `ps`
  *  itself fails — callers must treat null as "cannot verify", never as
  *  "group is empty". */
-export function groupMembers(pgid: number): Map<number, string> | null {
+function snapshotGroups(groups: Set<number>): Map<number, Map<number, string>> | null {
   try {
     const r = spawnSync('ps', ['-axo', 'pid=,pgid=,lstart='], { timeout: 2_000 });
     if (r.error || r.status !== 0) return null;
-    const out = new Map<number, string>();
+    const out = new Map(Array.from(groups, id => [id, new Map<number, string>()] as const));
     for (const line of String(r.stdout ?? '').split('\n')) {
       const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.+\S)\s*$/);
-      if (m && Number(m[2]) === pgid) out.set(Number(m[1]), m[3]);
+      if (m) out.get(Number(m[2]))?.set(Number(m[1]), m[3]);
     }
     return out;
   } catch {
     return null;
+  }
+}
+
+export function groupMembers(pgid: number): Map<number, string> | null {
+  return snapshotGroups(new Set([pgid]))?.get(pgid) ?? null;
+}
+
+/** POSIX quit has no event loop left for the ordinary grace timer. Give every
+ * group HUP first, then share a single grace window across the whole floor. */
+export function endQuitGroups(pids: number[], closePtys: () => void): void {
+  const live = new Set(pids.filter(pid => Number.isInteger(pid) && pid > 0));
+  const before = live.size ? snapshotGroups(live) : null;
+  for (const pid of live) {
+    try { process.kill(-pid, 'SIGHUP'); } catch { /* closing the PTY still signals the leader */ }
+  }
+  closePtys();
+  const deadline = performance.now() + 500;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  while (live.size) {
+    for (const pid of live) if (!isAlive(-pid)) live.delete(pid);
+    const left = deadline - performance.now();
+    if (!live.size || left <= 0) break;
+    Atomics.wait(sleeper, 0, 0, Math.min(left, 20));
+  }
+  if (!live.size) return;
+  const after = snapshotGroups(live);
+  for (const pid of live) {
+    if (!shouldSweep(before?.get(pid) ?? null, after?.get(pid) ?? null)) continue;
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* group exited during the probe */ }
   }
 }
 
