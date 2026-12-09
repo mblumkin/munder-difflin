@@ -13,7 +13,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, powerMonitor
 import { spawn } from 'node:child_process';
 import { newestRotation } from './rotationSegment';
 import { rmSync, existsSync, readFileSync, readdirSync, statSync, cpSync, writeFileSync, unlinkSync, mkdirSync, renameSync, lstatSync, readlinkSync, symlinkSync, realpathSync } from 'node:fs';
-import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { join, resolve, sep, basename, dirname, isAbsolute } from 'node:path';
 import { shouldReapIdleWorker } from './workerHold';
 import { autosaveWip, capReapDetail, capTick, sentHandoffInform, wrapCheck, type CapState } from './workerWrap';
@@ -7197,6 +7197,7 @@ completionWatcher.start();
 interface SpawnRequest {
   /** A lasting seat hired through the orchestrator's own queue. */
   standing?: boolean;
+  signature?: string;
   id?: string;
   /** What kind of request. 'slack' and 'inbound' requests (written by main for
    *  a person's message: Slack since 0.4.11, the other inbound channels since
@@ -7533,6 +7534,12 @@ async function processSpawnRequest(filePath: string, from: string, standingOnly 
     fail('standing must be a boolean'); return;
   }
   if (standing) {
+    if (!hive.verifiesStandingHire(raw)) {
+      // Untrusted contents cannot route notifications or reserve a legitimate request id.
+      informTempAsker(from, '[seat hire refused]', 'Invalid standing-seat signature. Submit from the current orchestrator session.');
+      archiveRequest(filePath, '.failed', `unsigned-${randomUUID()}.json`);
+      return;
+    }
     if (from !== ORCHESTRATOR_ASKER || (raw.origin !== undefined && raw.origin !== 'god')
         || raw.slack || raw.cloneOf || raw.handoff || raw.tokenCap !== undefined) {
       fail('standing seats require an orchestrator request without temp-specific fields'); return;

@@ -45,7 +45,7 @@ import { publishHiveTool } from './publishHiveTool';
 import { writeMemoryGate } from './memoryGate';
 import { shellPathGeneration, userShellPath } from './shellEnv';
 import { detectNodeVersion, nodeIsUsable } from './nodeInstall';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { AgentUsageSample } from './usage';
 import { hardKillTree, KILL_GRACE_MS } from './procKill';
 import type { MemoryIndexRow } from './memoryIndex';
@@ -716,6 +716,16 @@ function mergeRegistryChange(base: unknown, edited: unknown, latest: unknown): u
 }
 
 export class HiveManager {
+  // Held in main and the orchestrator's launch environment. Queue files contain only a request signature.
+  private readonly standingHireKey = randomBytes(32).toString('hex');
+
+  verifiesStandingHire(request: { id?: unknown; signature?: unknown }): boolean {
+    const { signature, ...body } = request;
+    if (typeof body.id !== 'string' || typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)) return false;
+    const expected = createHmac('sha256', this.standingHireKey).update(JSON.stringify(body)).digest();
+    return timingSafeEqual(expected, Buffer.from(signature, 'hex'));
+  }
+
   /** Lazily resolves harnessHome so the hive follows config changes. */
   private getHome: () => string | null;
   /** Optional sink for renderer-facing events (the host's `emit`: the
@@ -1832,6 +1842,7 @@ export class HiveManager {
     // PowerShell, so every such instruction was dead on a Windows floor. Commands
     // we write for an agent to run bake `nodeCommand()`'s absolute path instead.
     env.HIVE_NODE = this.nodeCommand();
+    if (meta.isGod) env.MD_STANDING_HIRE_GRANT = this.standingHireKey;
     // AEON-2498: an agent's sandbox cannot write the shared repo config, and `git checkout -b X origin/Y`
     // writes branch tracking there AFTER switching the index and tree, so the failure left HEAD on the old
     // branch over the new tree. Git's environment config turns the tracking write off for every git call
@@ -2894,7 +2905,7 @@ export class HiveManager {
     const spawnLines = meta.isGod ? [
       ...(projectsLine ? [projectsLine] : []),
       `STARTING A TEMP: write ONE JSON file into ${inRoot('spawn-requests')}/<id>.json with "objective" (the job) and "cwd" (the repo it runs in${tempCwdWords}). Optional: "cloneOf" (an agent id: the temp is a copy of that agent, on its branch, with its engine, skills and connections, and it reads that agent's Rules; you cannot be cloned), "name", "command" (overrides the provider default), "provider" (picks its CLI when "command" is omitted), "model", "isolate" (default true: its own git worktree), "tokenCap", "slack" ({channel, thread_ts}: its replies and failures go to that thread), "character" and "accent" (its look on the floor). The harness starts the temp with id worker-<id>, files the request under spawn-requests/.done/ when it starts or .failed/ with a reason, briefs it with the objective, the memory index and its capabilities, and tears it down when it reports done. A temp is for one job.`,
-      `HIRING A LASTING AGENT: write a request in ${inRoot('spawn-requests')} with "standing":true, "name", "provider", "cwd" and an initial "objective". Its address is seat-<request id>. Only the orchestrator can hire this way. The spawn switch must be on. The agent remains on the floor after its assignment and uses no temp slot.`,
+      ...(this._secretHelperPath ? [`HIRING A LASTING AGENT: pass a JSON object with id, name, provider, cwd and objective on standard input to "${hiveNode}" "${join(dirname(this._secretHelperPath), 'md-hire-standing.cjs')}". The helper signs and files the request using your launch environment. Its address is seat-<id>. The spawn switch must be on. The seat stays after its assignment and uses no temp slot.`] : []),
       'THE SWITCH: the human allows temps under Settings, Autonomy & Budgets (on by default; they can turn it off) and caps how many run at once. While it is off your request is neither failed nor deleted: it waits in spawn-requests/ and runs when the switch is turned on. A request that has not moved means the switch is off; raise it with the human instead of retrying.',
       'WHEN THE HUMAN ASKS FOR TEMPS OR WORKERS ("use temps", "spin up workers", "get two workers on this"), that is the request: start them with STARTING A TEMP above, one request per temp, and tell the human which you started. Do not do the work yourself instead, and do not start them any other way.',
       'LIVE ROSTER: you receive the live roster on every turn. Each row carries ctx NN%, that agent\'s context window occupancy. Prefer a low ctx agent for a big task; treat a near full one as busy even if its token count looks small.',
@@ -5930,7 +5941,7 @@ You can start a temp yourself. Write ONE JSON file into \`spawn-requests/<id>.js
 }
 \`\`\`
 
-For a lasting agent, the orchestrator adds \`"standing": true\` to a request with a name, provider, cwd and initial objective. The seat is addressed as \`seat-<id>\` and stays on the floor between assignments. The spawn switch must be on. A lasting agent uses no temp slot.
+For a lasting agent, use the bundled md-hire-standing.cjs command in the orchestrator's startup instructions. Supply id, name, provider, cwd and objective as JSON on standard input. The helper signs and files the request. The seat is addressed as seat-<id> and uses no temp slot. If the app restarts before a queued request runs, submit it again with a fresh id from the new orchestrator session.
 
 The harness polls that directory, starts the temp with id \`worker-<id>\`, briefs it with the objective,
 the memory index and its capabilities, and moves the request to \`spawn-requests/.done/\` once it starts

@@ -5,6 +5,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const {randomUUID} = require('node:crypto');
+const {spawnSync} = require('node:child_process');
+function submit(body, env) {
+  const result = spawnSync(process.execPath, [require.resolve('../resources/md-hire-standing.cjs')], {
+    input: JSON.stringify(body), encoding: 'utf8', env
+  });
+  if (result.status !== 0) throw new Error(result.stderr || 'Submission failed.');
+}
 const ts = require('typescript');
 const load = require('./load-ts.cjs');
 
@@ -20,9 +28,11 @@ async function floor(t, maySpawn = true) {
   t.mock.method(os, 'homedir', () => home);
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, {recursive: true, force: true}); });
+  const {env: godEnv} = await hive.ensureAgent({id: 'chief', name: 'Chief', isGod: true, cwd: home});
+  const {env: agentEnv} = await hive.ensureAgent({id: 'other', name: 'Other', cwd: home});
   const liveWorkers = new Map(), cards = [], messages = [], archived = [];
   const dispatch = vm.runInNewContext(code, {
-    ...path, ...fs, ...load('src/main/workerLaunch.ts'), console, Date, ORCHESTRATOR_ASKER: 'god', TEMP_ID_PREFIX: 'worker-',
+    randomUUID, ...path, ...fs, ...load('src/main/workerLaunch.ts'), console, Date, ORCHESTRATOR_ASKER: 'god', TEMP_ID_PREFIX: 'worker-',
     launchEnvReady: async () => {}, tempIdFiled: () => false, cloneSourceOf: () => null,
     expandTilde: p => p, inHiveProjects: () => false, readConfig: () => ({defaultCommand: 'codex', orchestratorMaySpawn: maySpawn}),
     isSafeCommandName: () => true, ptyManager: {isCommandAvailable: () => true}, getBranch: async () => ({current: 'main'}),
@@ -35,14 +45,23 @@ async function floor(t, maySpawn = true) {
     memory: {active: () => false}
   });
   hive.send = message => messages.push(message);
-  async function request(from, extra = {}) {
+  async function request(from, extra = {}, signed = true, transform) {
     const dir = from === 'god' ? path.join(hive.root(), 'spawn-requests') : path.join(hive.root(), 'agents', from, 'spawn-requests');
     fs.mkdirSync(dir, {recursive: true});
     const file = path.join(dir, 'build.json');
-    fs.writeFileSync(file, JSON.stringify({name: 'Build', objective: 'Handle builds', provider: 'codex', cwd: home, standing: true, ...extra}));
-    await dispatch(file, from);
+    const body = {id: 'build', name: 'Build', objective: 'Handle builds', provider: 'codex', cwd: home, standing: true, ...extra};
+    if (signed) {
+      submit(body, godEnv);
+      const submitted = path.join(hive.root(), 'spawn-requests', 'build.json');
+      if (file !== submitted) fs.renameSync(submitted, file);
+    } else {
+      fs.writeFileSync(file, JSON.stringify(body));
+    }
+    if (transform) fs.writeFileSync(file, JSON.stringify(transform(JSON.parse(fs.readFileSync(file)))));
+    try { await dispatch(file, from); }
+    finally { fs.rmSync(file, {force: true}); }
   }
-  return {hive, cards, messages, archived, liveWorkers, request};
+  return {hive, cards, messages, archived, liveWorkers, request, agentEnv};
 }
 
 test('a standing Codex request creates a lasting identity, floor card and ordinary assignment', async t => {
@@ -83,4 +102,20 @@ test('a standing request archive cannot rehydrate a temp of the same name', t =>
   fs.writeFileSync(path.join(dir, 'build.json'), JSON.stringify({standing: true}));
   const {findWorkerHiring} = load('src/main/workerRehydrate.ts');
   assert.equal(findWorkerHiring(dir, 'worker-build'), null);
+});
+
+test('a writer to the shared root queue cannot hire by claiming god as origin', async t => {
+  const f = await floor(t);
+  await f.request('god', {origin: 'god'}, false);
+  assert.equal(f.cards.length, 0);
+  assert.equal(f.liveWorkers.size, 0);
+});
+
+test('ordinary launch credentials cannot sign a hire and changes invalidate a signed hire', async t => {
+  const f = await floor(t);
+  assert.throws(() => submit({id: 'build'}, f.agentEnv), /orchestrator/);
+  await f.request('god', {}, true, raw => ({...raw, objective: 'A changed assignment'}));
+  await f.request('god', {}, true, raw => ({...raw, id: 'different-seat'}));
+  assert.deepEqual(f.archived, ['.failed', '.failed']);
+  assert.equal(f.cards.length, 0);
 });

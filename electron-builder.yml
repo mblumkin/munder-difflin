@@ -64,6 +64,8 @@ extraResources:
     to: md-slack-reply.cjs
   # The keys and secrets helper: a running agent uses a key saved in Settings
   # after it started, through the integration broker, no restart.
+  - from: resources/md-hire-standing.cjs
+    to: md-hire-standing.cjs
   - from: resources/md-secret.cjs
     to: md-secret.cjs
   # Knowledge Graph agent CLI + its pure-JS core. Agents invoke `node
