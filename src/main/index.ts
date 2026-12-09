@@ -7195,6 +7195,8 @@ completionWatcher.start();
 /** A spawn-request god drops into HIVE_ROOT/spawn-requests/<id>.json. god authors
  *  these directly; `objective` and `cwd` are the only required fields. */
 interface SpawnRequest {
+  /** A lasting seat hired through the orchestrator's own queue. */
+  standing?: boolean;
   id?: string;
   /** What kind of request. 'slack' and 'inbound' requests (written by main for
    *  a person's message: Slack since 0.4.11, the other inbound channels since
@@ -7381,14 +7383,12 @@ function liveSlackThreadOwner(thread_ts: string): string | undefined {
   return undefined;
 }
 
-/** `origin` of a spawn request file in the orchestrator's own queue, read without
- *  processing it: 'slack' or 'inbound' for one main wrote for a person's
- *  message, else undefined. Only consulted while Michael's own spawning is
- *  switched off, to let those through. Never asked of an agent's folder, where
- *  the field means nothing: who asked is the folder (0.5.6). */
-function spawnRequestOrigin(filePath: string): 'slack' | 'inbound' | undefined {
+/** Classify the orchestrator queue before applying the temp cap and spawn switch.
+ * Agent queues use their folder as the source of authority. */
+function spawnRequestOrigin(filePath: string): 'slack' | 'inbound' | 'standing' | undefined {
   try {
     const raw = JSON.parse(readFileSync(filePath, 'utf8')) as SpawnRequest;
+    if (raw.standing === true) return 'standing';
     return raw.origin === 'slack' || raw.origin === 'inbound' ? raw.origin : undefined;
   } catch { return undefined; }
 }
@@ -7489,7 +7489,7 @@ function sendInboundFallback(raw: SpawnRequest, reason: string): boolean {
  *  `from` is who asked (0.5.6), given by the watcher from the folder the file
  *  was in and never read from the file: every report about this request and
  *  the temp it starts goes there, and the temp sends its `done` there. */
-async function processSpawnRequest(filePath: string, from: string): Promise<void> {
+async function processSpawnRequest(filePath: string, from: string, standingOnly = false): Promise<void> {
   await launchEnvReady();
   let raw: SpawnRequest;
   try {
@@ -7507,7 +7507,9 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
   const slack = raw.slack && typeof raw.slack.channel === 'string' && typeof raw.slack.thread_ts === 'string'
     ? { channel: raw.slack.channel, thread_ts: raw.slack.thread_ts } : undefined;
   const reqId = spawnRequestId(raw, filePath);
-  const workerId = `${TEMP_ID_PREFIX}${reqId}`;
+  const standing = raw.standing === true;
+  if (standingOnly && !standing) return;
+  const workerId = standing ? `seat-${reqId}` : `${TEMP_ID_PREFIX}${reqId}`;
   const fail = (reason: string): void => {
     // One line in log.jsonl, so a temp that never started can be found later.
     try { hive.appendLog({ kind: 'temp-failed', id: workerId, from, reason }); } catch { /* log only */ }
@@ -7521,9 +7523,23 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
     if (!handed) informTempAsker(from, `[worker spawn rejected] ${reason}`, `Spawn-request ${basename(filePath)} rejected: ${reason}.`, slack);
     // A Slack card that will never get a temp is closed as blocked with the
     // reason, so the Tasks screen and the done poller do not wait on it.
-    try { onTempFinished(workerId, { ok: false, reason }, { hive }); } catch { /* card only */ }
+    if (!standing) {
+      try { onTempFinished(workerId, { ok: false, reason }, { hive }); } catch { /* card only */ }
+    }
     archiveRequest(filePath, '.failed', `${reqId}.json`);
   };
+
+  if (raw.standing !== undefined && typeof raw.standing !== 'boolean') {
+    fail('standing must be a boolean'); return;
+  }
+  if (standing) {
+    if (from !== ORCHESTRATOR_ASKER || (raw.origin !== undefined && raw.origin !== 'god')
+        || raw.slack || raw.cloneOf || raw.handoff || raw.tokenCap !== undefined) {
+      fail('standing seats require an orchestrator request without temp-specific fields'); return;
+    }
+    if (readConfig().orchestratorMaySpawn === false) return;
+    if (hive.registry().agents[workerId]) { fail(`seat id already exists: ${workerId}`); return; }
+  }
 
   const objective = typeof raw.objective === 'string' ? raw.objective.trim() : '';
   if (!objective) { fail('missing "objective"'); return; }
@@ -7628,13 +7644,13 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
   const meta: AgentMeta = {
     id: workerId,
     // A clone is named after its source: `<agent name> (temp)`.
-    name: clone ? `${clone.name} (temp)` : typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : `Temp ${reqId.slice(0, 12)}`,
+    name: clone ? `${clone.name} (temp)` : typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : standing ? reqId : `Temp ${reqId.slice(0, 12)}`,
     provider,
     // "temp" is the word on every screen and in every prompt (0.4.11). The id
     // prefix stays `worker-`: it is a contract with the ledger, the reaper and
     // the Slack owner lookup, and the prompts name it once as an id. A clone
     // stays a temp too: teardown, the reaper and the screens read this.
-    role: 'temp',
+    role: standing ? 'lasting agent' : 'temp',
     // A clone carries its source's capability tags. Unset for a plain temp, so
     // ensureAgent keeps what the id had (nothing).
     ...(clone?.capabilities ? { capabilities: clone.capabilities } : {}),
@@ -7696,6 +7712,14 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
       accent: cloneCard?.accent ?? (typeof raw.accent === 'string' ? raw.accent : undefined)
     }));
   } catch { /* window torn down */ }
+
+  if (standing) {
+    // A lasting seat uses the ordinary registry, floor card and inbox lifecycle.
+    // Its id is outside the worker namespace, including during restart adoption.
+    hive.send({ to: workerId, act: 'request', subject: meta.name, body: objective }, from);
+    archiveRequest(filePath, '.done', `${reqId}.json`);
+    return;
+  }
 
   // Register for done-scan / idle-reap / token-cap / safe teardown (pty id == workerId).
   // tokenCap is optional plumbing (default unlimited) — only a positive finite cap is kept.
@@ -8096,11 +8120,18 @@ async function ephemeralWorkerTick(): Promise<void> {
         if (!own) {
           if (floorFull() || tempsStartedBy(q.from) >= perAgent) break;
         } else if (floorFull()) {
+          if (maySpawn && spawnRequestOrigin(fp) === 'standing') {
+            await requestArchive.run(fp, () => processSpawnRequest(fp, q.from, true));
+            continue;
+          }
           // The rest waits, but an inbound message does not wait for ever: after
           // INBOUND_TEMP_WAIT_MS the orchestrator takes it instead.
           await requestArchive.run(fp, () => sendWaitingInboundToOrchestrator(fp));
           continue;
-        } else if (!maySpawn && !spawnRequestOrigin(fp)) continue;
+        } else if (!maySpawn) {
+          const origin = spawnRequestOrigin(fp);
+          if (origin !== 'slack' && origin !== 'inbound') continue;
+        }
         await requestArchive.run(fp, () => processSpawnRequest(fp, q.from));
       }
     }

@@ -28,13 +28,13 @@ export function findWorkerHiring(doneDir: string, workerId: string): WorkerHirin
   let best: WorkerHiring | null = null;
   for (const f of files) {
     const fp = join(doneDir, f);
-    let raw: { id?: unknown; name?: unknown; cwd?: unknown; slack?: { channel?: unknown; thread_ts?: unknown }; tokenCap?: unknown; handoff?: unknown };
+    let raw: { standing?: unknown; id?: unknown; name?: unknown; cwd?: unknown; slack?: { channel?: unknown; thread_ts?: unknown }; tokenCap?: unknown; handoff?: unknown };
     let spawnedAt: number;
     try {
       raw = JSON.parse(readFileSync(fp, 'utf8'));
       spawnedAt = statSync(fp).mtimeMs;
     } catch { continue; }
-    if (!raw || typeof raw !== 'object') continue;
+    if (!raw || typeof raw !== 'object' || raw.standing === true) continue;
     const reqId = spawnReqId(raw, f);
     if (`worker-${reqId}` !== workerId || (best && best.spawnedAt >= spawnedAt)) continue;
     const slack = raw.slack && typeof raw.slack.channel === 'string' && typeof raw.slack.thread_ts === 'string'

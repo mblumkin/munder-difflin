@@ -2894,6 +2894,7 @@ export class HiveManager {
     const spawnLines = meta.isGod ? [
       ...(projectsLine ? [projectsLine] : []),
       `STARTING A TEMP: write ONE JSON file into ${inRoot('spawn-requests')}/<id>.json with "objective" (the job) and "cwd" (the repo it runs in${tempCwdWords}). Optional: "cloneOf" (an agent id: the temp is a copy of that agent, on its branch, with its engine, skills and connections, and it reads that agent's Rules; you cannot be cloned), "name", "command" (overrides the provider default), "provider" (picks its CLI when "command" is omitted), "model", "isolate" (default true: its own git worktree), "tokenCap", "slack" ({channel, thread_ts}: its replies and failures go to that thread), "character" and "accent" (its look on the floor). The harness starts the temp with id worker-<id>, files the request under spawn-requests/.done/ when it starts or .failed/ with a reason, briefs it with the objective, the memory index and its capabilities, and tears it down when it reports done. A temp is for one job.`,
+      `HIRING A LASTING AGENT: write a request in ${inRoot('spawn-requests')} with "standing":true, "name", "provider", "cwd" and an initial "objective". Its address is seat-<request id>. Only the orchestrator can hire this way. The spawn switch must be on. The agent remains on the floor after its assignment and uses no temp slot.`,
       'THE SWITCH: the human allows temps under Settings, Autonomy & Budgets (on by default; they can turn it off) and caps how many run at once. While it is off your request is neither failed nor deleted: it waits in spawn-requests/ and runs when the switch is turned on. A request that has not moved means the switch is off; raise it with the human instead of retrying.',
       'WHEN THE HUMAN ASKS FOR TEMPS OR WORKERS ("use temps", "spin up workers", "get two workers on this"), that is the request: start them with STARTING A TEMP above, one request per temp, and tell the human which you started. Do not do the work yourself instead, and do not start them any other way.',
       'LIVE ROSTER: you receive the live roster on every turn. Each row carries ctx NN%, that agent\'s context window occupancy. Prefer a low ctx agent for a big task; treat a near full one as busy even if its token count looks small.',
@@ -5928,6 +5929,8 @@ You can start a temp yourself. Write ONE JSON file into \`spawn-requests/<id>.js
   "accent": "coral"
 }
 \`\`\`
+
+For a lasting agent, the orchestrator adds \`"standing": true\` to a request with a name, provider, cwd and initial objective. The seat is addressed as \`seat-<id>\` and stays on the floor between assignments. The spawn switch must be on. A lasting agent uses no temp slot.
 
 The harness polls that directory, starts the temp with id \`worker-<id>\`, briefs it with the objective,
 the memory index and its capabilities, and moves the request to \`spawn-requests/.done/\` once it starts
