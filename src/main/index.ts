@@ -2187,7 +2187,8 @@ function queueMissionTemp(m: ScheduledMission): boolean {
  *  lastFiredAt out. */
 function fireMission(m: ScheduledMission): void {
   try {
-    // Claim the slot before dispatch so a restart cannot dispatch the same slot twice.
+    // Delivery is at most once. Keep this stamp even if dispatch throws: it may
+    // already have sent the message, so retrying could deliver the slot twice.
     const current = readConfig().missions ?? [];
     const next = current.map((x) =>
       x.id === m.id ? { ...x, lastFiredAt: Date.now() } : x
