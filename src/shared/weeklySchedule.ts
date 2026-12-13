@@ -204,11 +204,11 @@ export function previousWeeklyFireMs(w: unknown, nowMs: number): number | null {
  * (which happens on every save of ANY mission) would re-fire a mission that
  * already ran minutes ago.
  */
-export function weeklyDelayMs(w: unknown, nowMs: number, lastFiredAt = 0): number | null {
+export function weeklyDelayMs(w: unknown, nowMs: number, lastFiredAt = 0, restart = false): number | null {
   const n = normalizeWeekly(w);
   if (!n) return null;
   const prev = previousWeeklyFireMs(n, nowMs);
-  if (prev !== null && prev - lastFiredAt > WEEKLY_EARLY_WAKE_MS && nowMs - prev <= WEEKLY_CATCHUP_MS) return 0;
+  if (prev !== null && prev - lastFiredAt > WEEKLY_EARLY_WAKE_MS && ((restart && lastFiredAt > 0) || nowMs - prev <= WEEKLY_CATCHUP_MS)) return 0;
   const next = nextWeeklyFireMs(n, nowMs);
   if (next === null) return null;
   // It fired just before this slot: that was the slot's run, so wait for the one after.

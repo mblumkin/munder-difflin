@@ -1628,7 +1628,10 @@ export class HiveManager {
     // log.jsonl stays TRACKED: every scoped commit records its log line there (AEON-1522), and the hive reads its
     // history. Upstream ignores it; an ignored, untracked log.jsonl makes every scoped commit empty.
     const mergedIgnore = mergeHiveIgnore(existingIgnore);
-    if (mergedIgnore !== null) writeFileSync(gitignore, mergedIgnore, 'utf8');
+    if (mergedIgnore !== null) {
+      writeFileSync(gitignore, mergedIgnore, 'utf8');
+      if (existsSync(join(root, '.git'))) this.commit('hive: update bootstrap ignore rules', [gitignore]);
+    }
 
     // The hook shim: a dumb pipe between a `claude` hook and our UDS. Refreshed
     // on every bootstrap so it tracks code changes.

@@ -15,7 +15,7 @@ import { newestRotation } from './rotationSegment';
 import { rmSync, existsSync, readFileSync, readdirSync, statSync, cpSync, writeFileSync, unlinkSync, mkdirSync, renameSync, lstatSync, readlinkSync, symlinkSync, realpathSync } from 'node:fs';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { join, resolve, sep, basename, dirname, isAbsolute } from 'node:path';
-import { shouldReapIdleWorker } from './workerHold';
+import { disconnectedParkedWorkers, shouldReapIdleWorker } from './workerHold';
 import { autosaveWip, capReapDetail, capTick, sentHandoffInform, wrapCheck, type CapState } from './workerWrap';
 import { findWorkerHiring } from './workerRehydrate';
 import { describeUnpushed, forceRemainingDescendants, releaseWorkerQueueTickets, signalDescendants, unpushedWorkerBranches, workerQueueOwners, workerTicketName } from './workerProcesses';
@@ -2187,6 +2187,12 @@ function queueMissionTemp(m: ScheduledMission): boolean {
  *  lastFiredAt out. */
 function fireMission(m: ScheduledMission): void {
   try {
+    // Claim the slot before dispatch so a restart cannot dispatch the same slot twice.
+    const current = readConfig().missions ?? [];
+    const next = current.map((x) =>
+      x.id === m.id ? { ...x, lastFiredAt: Date.now() } : x
+    );
+    writeConfig({ missions: next });
     // A 'compact' maintenance mission (maint-1) is compaction-ONLY: it carries
     // no dispatch body/target, so skip the hive.send and just fire auto-compact.
     // Gate on `kind!=='compact'` ALONE — that already excludes the compact mission;
@@ -2214,11 +2220,6 @@ function fireMission(m: ScheduledMission): void {
     if (m.autoCompact || m.kind === 'compact') {
       emitContextTrigger('compact', contextRule('compact'));
     }
-    const current = readConfig().missions ?? [];
-    const next = current.map((x) =>
-      x.id === m.id ? { ...x, lastFiredAt: Date.now() } : x
-    );
-    writeConfig({ missions: next });
     // Let the SCHEDULES panel refresh its "last fired" without a reload (#2.3).
     try { liveWebContents()?.send('missions:updated'); } catch { /* window gone */ }
   } catch (e) {
@@ -8390,7 +8391,13 @@ function bootstrapHiveServices(): void {
     else console.error('[broker] failed to start:', r.error);
   });
   ensureDefaultMissions(); // one-time: seed the built-in heartbeat, retire old missions
-  syncMissions(); // arm recurring auto-dispatch missions now the router is live
+  missionScheduler.sync(true); // boot can recover the last missed weekly slot after a long outage
+  const parkedRoot = hive.root();
+  if (parkedRoot) {
+    const parked = disconnectedParkedWorkers(parkedRoot, hive.registry().agents, ptyManager.list().map(p => p.id));
+    if (parked.length) hive.send({ to: 'god', act: 'inform', subject: 'Parked temps without a terminal at startup',
+      body: 'Check these seats after team restore before assigning their cards: ' + parked.join(', ') }, 'system');
+  }
   startAutomationArming(); // …and keep them armed whichever door saves them next
   syncContextTriggers(); // …and the context trigger's own compact/clear cadences
   // Pair replies to inbound webhook messages in the ledger. Tied to the FEATURE

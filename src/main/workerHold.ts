@@ -25,3 +25,20 @@ export function shouldReapIdleWorker(
   }
 }
 
+
+/** A boot notice includes expired parks too: the reset can fall during the outage. */
+export function disconnectedParkedWorkers(root: string, agents: Record<string, { archived?: boolean }>,
+  running: string[], now = Date.now()): string[] {
+  const parked: string[] = [];
+  for (const [id, entry] of Object.entries(agents)) {
+    if (entry.archived || running.includes(id) || !/^worker-[A-Za-z0-9._-]+$/.test(id)) continue;
+    try {
+      const hold = JSON.parse(readFileSync(join(root, 'agents', id, 'parked.json'), 'utf8'));
+      const since = Date.parse(hold?.since);
+      const until = Date.parse(hold?.expected_by);
+      if (hold?.kind === 'park' && hold.holder === id && since <= now && until >= since)
+        parked.push(until < now ? id + ' (hold expired)' : id);
+    } catch { /* A missing or invalid record is not a park. */ }
+  }
+  return parked;
+}
