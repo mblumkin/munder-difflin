@@ -2095,7 +2095,12 @@ export class HiveManager {
       }
       const settingsPath = join(dir, 'settings.json');
       const settings = this.hookSettings(shim, meta.cwd, opts.mcpDefaults, opts.theme, this.sandboxWritableDirs(meta, dir, root, opts.extraWritableDirs ?? []), opts.outputStyle, httpHook, opts.customMcp, opts.skillsOff);
-      this.writeJson(settingsPath, settings);
+      // Plugin overrides belong to the seat. Regenerate hooks and permissions on each launch.
+      const previous = this.readJson<{ enabledPlugins?: unknown } | null>(settingsPath, null)?.enabledPlugins;
+      const enabledPlugins = previous && typeof previous === 'object' && !Array.isArray(previous)
+        ? Object.fromEntries(Object.entries(previous).filter(([, value]) => typeof value === 'boolean'))
+        : {};
+      this.writeJson(settingsPath, Object.keys(enabledPlugins).length ? { ...settings, enabledPlugins } : settings);
       args.push('--settings', settingsPath);
       // Claude Code starts no MCP server named in a --settings file (F10, read from a running session's own list);
       // the same file given to --mcp-config does. With `=`: the spaced form also takes the words after it as files.
@@ -2492,7 +2497,7 @@ export class HiveManager {
     return Array.from(new Set(out));
   }
 
-  private hookSettings(shim: string, cwd: string, cfg: McpDefaultsMap, theme?: 'light' | 'dark', writableDirs: string[] = [], outputStyle?: string, httpHook?: Record<string, unknown>, customMcp?: AgentCustomMcpServer[], skillsOff?: string[]): unknown {
+  private hookSettings(shim: string, cwd: string, cfg: McpDefaultsMap, theme?: 'light' | 'dark', writableDirs: string[] = [], outputStyle?: string, httpHook?: Record<string, unknown>, customMcp?: AgentCustomMcpServer[], skillsOff?: string[]) {
     // Bundled node, NOT bare `node` — see nodeLauncherPath(). Claude runs each of
     // these through `sh -c` with a stripped PATH, where `node` is often absent.
     //
