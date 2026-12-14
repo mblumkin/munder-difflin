@@ -67,6 +67,9 @@ for (const staged of [false, true]) {
     assert.equal(adds, 2);
     assert.equal(git('show', 'HEAD:requested'), 'requested data');
     assert.equal(git('log', '-1', '--format=%s').trim(), 'backup requested data');
-    if (staged) assert.equal(git('show', 'HEAD:prior'), 'prior');
+    if (staged) {
+      assert.equal(git('ls-tree', '--name-only', 'HEAD', '--', 'prior'), '');
+      assert.equal(git('show', ':prior'), 'prior');
+    }
   });
 }

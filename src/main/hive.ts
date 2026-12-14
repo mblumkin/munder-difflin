@@ -26,12 +26,12 @@ import { agentIdentity, HIVE_IDENTITY_FILE, writeCursorIdentity } from '../core/
 import { hookSockTooLong, shortHookSockPath } from '../core/hookSockPlace';
 import { PendingNotices, type DegradedNotice } from './degradedPending';
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, renameSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync,
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
   symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync
 } from 'node:fs';
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { codexGuardHooksToml, readClaudeGuards } from './codexGuardHooks';
 import { grokThemeEnv } from '../shared/grokTheme';
 import { redactSecrets } from '../shared/redactSecrets';
@@ -5021,14 +5021,14 @@ export class HiveManager {
   // an inline `gc --auto` that the 8 s timeout then kills partway (tmp_pack
   // garbage, slow commits). The explicit maintenance `git gc` ignores gc.auto
   // and passes its own long timeout.
-  private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs): Promise<{ ok: boolean; out: string; err: string }> {
+  private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs, env?: NodeJS.ProcessEnv): Promise<{ ok: boolean; out: string; err: string }> {
     if (this.gitShuttingDown) {
       return Promise.reject(new Error(HiveManager.GIT_SHUTDOWN_ERROR));
     }
     return new Promise((resolve) => {
       let proc: ChildProcess;
       try {
-        proc = spawn(this.gitBin, ['-c', 'commit.gpgsign=false', '-c', 'gc.autoDetach=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'user.name=Hive', '-c', 'user.email=hive@local', ...args], { cwd, detached: true });
+        proc = spawn(this.gitBin, ['-c', 'commit.gpgsign=false', '-c', 'gc.autoDetach=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'user.name=Hive', '-c', 'user.email=hive@local', ...args], { cwd, detached: true, env });
       } catch (e) {
         resolve({ ok: false, out: '', err: e instanceof Error ? e.message : String(e) });
         return;
@@ -5416,20 +5416,7 @@ export class HiveManager {
    *  caller should omit known inbox/outbox paths. doCommit also recovers
    *  when a hive's ignore rules change independently of the caller.
    *
-   *  Named honestly (Dwight's round-2 review, 2026-09-14): `paths` scopes
-   *  what `git add` STAGES, not what `git commit` (called with no pathspec
-   *  of its own) actually COMMITS — a bare `git commit` always commits the
-   *  WHOLE index, staged by this call or by anything else. In the ordinary
-   *  case that distinction is invisible (each call's `add`+`commit` pair
-   *  runs back-to-back inside one queue link, so nothing else is ever
-   *  staged in between) but it stops holding across an INTERRUPTED pair:
-   *  AEON-1523 rounds 5/6 made `git()` itself reject between an `add` that
-   *  already landed and a `commit` that never got to run (shutdown). That
-   *  staged-but-uncommitted content can survive to the next launch, where
-   *  the first commit of ANY kind — not necessarily one that touched those
-   *  files — sweeps it in under an unrelated message. The guarantee this
-   *  method actually offers is "scoped staging", not "scoped commits";
-   *  don't read it as the stronger one.
+   *  Scoped commits leave unrelated staged entries for their owner.
    *
    *  `t0`/`_checkCommitLatency` (AEON-1487): captured at CALL time, not when the queued closure
    *  actually starts running, so the measured latency includes any time this commit spent
@@ -5461,6 +5448,53 @@ export class HiveManager {
       body: `Three consecutive hive commits failed. The last failure was during ${stage}. Check the app log and the hive Git index.`,
     }, 'system'));
   }
+
+  /** Publish staged removals even for ignored files still on disk. A path-limited
+   *  porcelain commit would read those files back from the worktree. Build this
+   *  rare migration's tree from the captured parent and the named index entries; publish
+   *  only if HEAD still names that parent. Hooks see the proposed index. */
+  private async commitUntracking(root: string, message: string, dir: string, pathspec: string) {
+    const gitDir = gitDirsOf(root)?.own || join(root, '.git');
+    const operation = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].find((file) => existsSync(join(gitDir, file)));
+    if (operation) return { ok: false, out: '', err: 'cannot make a partial commit during ' + operation };
+    const msg = join(dir, 'message');
+    const env = {
+      ...process.env, GIT_INDEX_FILE: join(dir, 'index'),
+      GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'Hive',
+      GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'hive@local'
+    };
+    const isolated = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
+    const parent = await this.git(['rev-parse', 'HEAD'], root);
+    if (!parent.ok) return parent;
+    const base = parent.out.trim();
+    const snapshot = await this.git(['write-tree'], root);
+    if (!snapshot.ok) return snapshot;
+    const seeded = await isolated(['read-tree', base]);
+    if (!seeded.ok) return seeded;
+    const applied = await isolated(['restore', '--source=' + snapshot.out.trim(),
+      '--staged', '--pathspec-from-file=' + pathspec, '--pathspec-file-nul']);
+    if (!applied.ok) return applied;
+    writeFileSync(msg, message + '\n');
+    for (const [hook, ...args] of [['pre-commit'], ['prepare-commit-msg', msg, 'message'], ['commit-msg', msg]]) {
+      const checked = await isolated(['hook', 'run', '--ignore-missing', hook, '--', ...args]);
+      if (!checked.ok) return checked;
+    }
+    const tree = await isolated(['write-tree']);
+    if (!tree.ok) return tree;
+    const previous = await this.git(['rev-parse', base + '^{tree}'], root);
+    if (!previous.ok) return previous;
+    if (tree.out.trim() === previous.out.trim()) return { ok: false, out: 'nothing to commit', err: '' };
+    const commit = await isolated(['commit-tree', tree.out.trim(), '-p', base, '-F', msg]);
+    if (!commit.ok) return commit;
+    const published = await this.git(['update-ref', '-m', 'commit: ' + message.split('\n')[0],
+      'HEAD', commit.out.trim(), base], root);
+    if (published.ok) await isolated(['hook', 'run', '--ignore-missing', 'post-commit']);
+    return published;
+  }
+
+  // Probe on startup as well: a previous process may have staged the migration
+  // and exited before committing. Stop probing once the removals have landed.
+  private checkUntrackDeletions = true;
 
   private async doCommit(message: string, paths?: string[]): Promise<void> {
     const root = this.root();
@@ -5517,7 +5551,39 @@ export class HiveManager {
         await sleep(50 * (attempt + 1));
         continue;
       }
-      const commit = await this.git(['commit', '-q', '-m', message], root);
+      let untrack: string[] = [];
+      if (scopedPaths && this.checkUntrackDeletions) {
+        const removed = await this.git(['diff', '--cached', '--diff-filter=D', '--no-renames',
+          '--name-only', '-z', '--', 'cost-ledger.jsonl', ':(glob)agents/*/.codex/**'], root);
+        if (!removed.ok) { this.recordCommitFailure('staging'); return; }
+        untrack = removed.out.split('\0').filter(Boolean);
+        this.checkUntrackDeletions = untrack.length > 0;
+      }
+      let commit;
+      if (!scopedPaths) {
+        commit = await this.git(['commit', '-q', '-m', message], root);
+      } else {
+        // Ask the index for actual changes: ignored paths and never-tracked
+        // vanished files would otherwise make Git reject the whole pathspec.
+        const diff = await this.git(['--literal-pathspecs', 'diff', '--cached', '--name-only',
+          '--no-renames', '-z', '--', ...scopedPaths], root);
+        if (!diff.ok) { this.recordCommitFailure('staging'); return; }
+        const files = [...new Set([...diff.out.split('\0').filter(Boolean), ...untrack])];
+        if (!files.length) {
+          commit = { ok: false, out: 'nothing added to commit', err: '' };
+        } else {
+          const dir = mkdtempSync(join(tmpdir(), 'md-hive-index-'));
+          try {
+            const pathspec = join(dir, 'paths');
+            writeFileSync(pathspec, files.map((path) => ':(literal)' + path).join('\0') + '\0');
+            commit = untrack.length ? await this.commitUntracking(root, message, dir, pathspec)
+              : await this.git(['commit', '-q', '-m', message, '--only', '--pathspec-file-nul',
+                  '--pathspec-from-file=' + pathspec], root);
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
+        }
+      }
       if (commit.ok) {
         this.consecutiveCommitFailures = 0;
         this.maybeScheduleMaintenanceGc(root);
@@ -5540,7 +5606,7 @@ export class HiveManager {
         const status = await this.git(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths], root);
         if (status.ok && !status.out) return;
       }
-      if (/index\.lock/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
+      if (/index\.lock|cannot lock ref/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
         await sleep(50 * (attempt + 1));
         continue;
       }
