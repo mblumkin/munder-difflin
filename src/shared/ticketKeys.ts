@@ -14,7 +14,7 @@
  *     on the live board or in the archive, so a counter lost with a hand
  *     written file (an agent that rewrote tasks.json without the `ticket` key)
  *     or a crash between two files can never hand out a key twice.
- *   - A card whose id is empty or not a key gets PREFIX-N; the id it had moves
+ *   - A new card whose id is empty or not a key gets PREFIX-N; the id it had moves
  *     to `alias`, so a dependsOn, blockedBy or humanQA naming the old id still
  *     resolves (resolveTask, by id OR alias). The old id to key mapping is
  *     remembered, so an agent writing its old copy back gets the same key.
@@ -95,17 +95,18 @@ export function readTicketMeta(file: unknown, folderName: string): TicketMeta {
  * them, and whether anything changed. Cards are returned in the same order;
  * only `id` and `alias` are touched.
  */
-export function assignTicketKeys(tasks: unknown, meta: TicketMeta, archive: unknown = []): { tasks: unknown[]; meta: TicketMeta; changed: boolean } {
+export function assignTicketKeys(tasks: unknown, meta: TicketMeta, archive: unknown = [], existing: readonly unknown[] = []): { tasks: unknown[]; meta: TicketMeta; changed: boolean } {
   const list = Array.isArray(tasks) ? tasks : [];
   const archived = Array.isArray(archive) ? archive : [];
   const aliases: Record<string, string> = { ...(meta.aliases ?? {}) };
   let next = Math.max(1, meta.next);
   for (const t of [...list, ...archived]) if (isRaw(t)) next = Math.max(next, numberUnder(meta.prefix, t.id) + 1);
+  const existingIds = new Set(existing.filter(isRaw).map(t => t.id).filter(id => typeof id === 'string' && id.trim()));
   const taken = new Set<string>();
   for (const t of list) if (isRaw(t) && isTicketKey(t.id)) taken.add(t.id);
   let changed = next !== meta.next;
   const out = list.map((t) => {
-    if (!isRaw(t) || isTicketKey(t.id)) return t;
+    if (!isRaw(t) || existingIds.has(t.id) || isTicketKey(t.id)) return t;
     const old = typeof t.id === 'string' ? t.id.trim() : '';
     let key = old && aliases[old] && !taken.has(aliases[old]) ? aliases[old] : '';
     if (!key) { key = `${meta.prefix}-${next}`; next += 1; }

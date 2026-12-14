@@ -880,11 +880,21 @@ export class HiveManager {
    *  derived from the workspace folder name. */
   private _ticketPrefix: string | null = null;
   setTicketPrefix(prefix: string | null | undefined): void {
-    this._ticketPrefix = isTicketPrefix(prefix) ? prefix : null;
+    const next = isTicketPrefix(prefix) ? prefix : null;
+    if (next === this._ticketPrefix) return;
+    this._ticketPrefix = next;
+    this.tasksSeenPath = this.livePath();
+    this.tasksSeenMtime = 0;
+    this.tasksSeen = undefined;
+    if (next && this.tasksSeenPath) {
+      // Capture existing IDs before the next router tick sees any new cards.
+      try {
+        const current = this.currentTaskLedger();
+        if (Array.isArray(current.tasks)) this.tasksSeen = current.tasks;
+      } catch { /* Use the first readable board as the baseline. */ }
+    }
   }
-  /** Fork (AEON-3931): upstream's ticket keys rename every card whose id is not already `<PREFIX>-<n>`, AEON-N
-   *  included. The hive's ids are referenced everywhere, so keying runs only once the person chose a prefix in
-   *  Settings > Tasks (off by default). */
+  /** Only allocate new ticket keys after a prefix is chosen in Settings. */
   private ticketKeysOn(): boolean {
     return this._ticketPrefix !== null;
   }
@@ -928,13 +938,15 @@ export class HiveManager {
     if (!this.ticketKeysOn()) {
       const { tasks } = stampTaskTimes(prev, cards, new Date().toISOString());
       this.writeJson(path, { ...base, tasks });
-      if (path === this.livePath()) this.tasksSeen = tasks;
+      this.tasksSeenPath = path;
+      this.tasksSeen = tasks;
       return tasks;
     }
-    const keyed = assignTicketKeys(cards, this.ticketMeta(current), this.archivedTasks());
+    const keyed = assignTicketKeys(cards, this.ticketMeta(current), this.archivedTasks(), this.tasksSeenPath === path ? this.tasksSeen ?? prev : prev);
     const { tasks } = stampTaskTimes(prev, keyed.tasks, new Date().toISOString());
     this.writeJson(path, { ...base, tasks, ticket: keyed.meta });
-    if (path === this.livePath()) this.tasksSeen = tasks;
+    this.tasksSeenPath = path;
+    this.tasksSeen = tasks;
     return tasks;
   }
   private livePath(): string | null {
@@ -948,11 +960,10 @@ export class HiveManager {
    *  the board as we last saw it (0.5.3 task times). The first look after a
    *  start only remembers the board: with nothing to compare against, a stamp
    *  would put every card in Today. Returns how many cards were keyed. */
+  private tasksSeenPath: string | null = null;
   private tasksSeenMtime = 0;
   private tasksSeen: unknown[] | undefined;
   keyAgentTasks(): number {
-    // Off unless keying is on: an unlocked router rewrite of tasks.json races the hive's tasks-lock.sh writers
-    // (§12.183, lost updates), and keying would rename every AEON-N card.
     if (!this.ticketKeysOn()) return 0;
     return this.mutateLedger(() => {
       const root = this.root();
@@ -960,12 +971,17 @@ export class HiveManager {
       const path = join(root, 'tasks.json');
       let mtime = 0;
       try { mtime = statSync(path).mtimeMs; } catch { return 0; }
+      if (path !== this.tasksSeenPath) {
+        this.tasksSeenPath = path;
+        this.tasksSeen = undefined;
+        this.tasksSeenMtime = 0;
+      }
       if (mtime === this.tasksSeenMtime) return 0;
       let current: unknown;
       try { current = JSON.parse(readFileSync(path, 'utf8')); } catch { return 0; } // mid write or hand broken: next tick
       const cards = current && typeof current === 'object' && Array.isArray((current as { tasks?: unknown }).tasks) ? (current as { tasks: unknown[] }).tasks : null;
       if (!cards) { this.tasksSeenMtime = mtime; return 0; }
-      const keyed = assignTicketKeys(cards, this.ticketMeta(current), this.archivedTasks());
+      const keyed = assignTicketKeys(cards, this.ticketMeta(current), this.archivedTasks(), this.tasksSeen ?? cards);
       const hasMeta = !!(current as { ticket?: unknown }).ticket;
       const stamped = this.tasksSeen ? stampTaskTimes(this.tasksSeen, keyed.tasks, new Date().toISOString()) : { tasks: keyed.tasks, changed: false };
       this.tasksSeen = stamped.tasks;
