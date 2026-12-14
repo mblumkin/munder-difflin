@@ -26,6 +26,12 @@ async function hiveWithStrays(t) {
   hive.ensureHive();
   await hive.flushGit();
   const root = path.join(home, 'hive');
+  const binFile = 'bin/foreign.cjs';
+  fs.writeFileSync(path.join(root, binFile), '// baseline\n');
+  git(root, 'add', '--', binFile);
+  assert.equal(spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid',
+    'commit', '-qm', 'fixture baseline', '--', binFile], { cwd: root }).status, 0);
+  fs.appendFileSync(path.join(root, binFile), '// dirty\n');
   // Another seat's work in progress, which a commit about this agent must not sweep in.
   fs.writeFileSync(path.join(root, 'stray-root.txt'), 'not mine\n');
   fs.mkdirSync(path.join(root, 'agents', 'someone-else'), { recursive: true });
@@ -38,15 +44,16 @@ const staged = (root) => git(root, 'diff', '--cached', '--name-only').trim();
 
 test('registering an agent commits its own files and registry.json, not the rest of the hive', async (t) => {
   const { hive, root } = await hiveWithStrays(t);
+  git(root, 'add', '--', 'stray-root.txt');
   await hive.ensureAgent({ id: 'worker-a', name: 'A', cwd: os.tmpdir() });
   await hive.flushGit();
+  assert.match(git(root, 'status', '--porcelain', '--', 'bin/foreign.cjs'), /^ M bin\/foreign.cjs/m);
   const [subject, ...files] = committed(root);
   assert.equal(subject, 'hive: register worker-a');
   assert.ok(files.includes('registry.json'), files.join(', '));
   assert.ok(files.some((f) => f.startsWith('agents/worker-a/')), files.join(', '));
   assert.deepEqual(files.filter((f) => /stray-root|someone-else/.test(f)), [], `swept in other files: ${files.join(', ')}`);
-  assert.equal(staged(root), '', 'nothing is left staged');
-  assert.match(git(root, 'status', '--porcelain'), /\?\? stray-root\.txt/);
+  assert.equal(staged(root), 'stray-root.txt');
 });
 
 test('settling an inbox commits its log line, not the rest of the hive', async (t) => {
@@ -58,15 +65,47 @@ test('settling an inbox commits its log line, not the rest of the hive', async (
   fs.writeFileSync(path.join(root, 'agents', 'someone-else', 'later.md'), 'not mine either\n');
   const inbox = path.join(root, 'agents', 'worker-b', 'inbox');
   fs.writeFileSync(path.join(inbox, 'm1.json'), JSON.stringify({ id: 'm1', from: 'god', act: 'inform', subject: 's', created_at: '2026-10-21T04:00:00Z' }));
+  git(root, 'add', '--', 'stray-later.txt');
   const settled = hive.settleInbox('worker-b');
   assert.equal(settled.moved, 1);
   await hive.flushGit();
+  assert.match(git(root, 'status', '--porcelain', '--', 'bin/foreign.cjs'), /^ M bin\/foreign.cjs/m);
   const [subject, ...files] = committed(root);
   assert.match(subject, /^hive: settle inbox of worker-b/);
   // Inbox files are git-ignored per agent dir, so the settle is recorded by its log line alone.
   assert.deepEqual(files, ['log.jsonl'], `swept in other files: ${files.join(', ')}`);
   assert.match(git(root, 'show', 'HEAD', '--', 'log.jsonl'), /inbox-settled/);
-  assert.equal(staged(root), '');
+  assert.equal(staged(root), 'stray-later.txt');
+});
+
+test('a housekeeping deletion commits while another seat keeps its staged blob', async (t) => {
+  const { hive, root } = await hiveWithStrays(t);
+  const ledger = path.join(root, 'cost-ledger.jsonl');
+  fs.writeFileSync(ledger, 'historical ledger\n');
+  git(root, 'add', '-f', '--', 'cost-ledger.jsonl');
+  git(root, '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'legacy ledger');
+  git(root, 'add', '--', 'stray-root.txt');
+  fs.appendFileSync(path.join(root, 'stray-root.txt'), 'still editing\n');
+  const original = git(root, 'rev-parse', ':stray-root.txt');
+  const restarted = new HiveManager(() => path.dirname(root));
+  t.after(() => restarted.flushGit());
+  fs.unlinkSync(path.join(root, 'board.md'));
+  // A private-index migration must honor the partial-commit restriction during a merge.
+  const mergeHead = path.join(root, '.git', 'MERGE_HEAD');
+  const before = git(root, 'rev-parse', 'HEAD').trim();
+  fs.writeFileSync(mergeHead, before + '\n');
+  restarted.commit('housekeeping during merge', [path.join(root, 'board.md')]);
+  await restarted.flushGit();
+  assert.equal(git(root, 'rev-parse', 'HEAD').trim(), before);
+  assert.equal(staged(root).includes('stray-root.txt'), true);
+  fs.unlinkSync(mergeHead);
+  restarted.commit('housekeeping deletion', [path.join(root, 'board.md')]);
+  await restarted.flushGit();
+  assert.deepEqual(committed(root), ['housekeeping deletion', 'board.md', 'cost-ledger.jsonl']);
+  assert.equal(fs.readFileSync(ledger, 'utf8'), 'historical ledger\n');
+  assert.equal(staged(root), 'stray-root.txt');
+  assert.equal(git(root, 'rev-parse', ':stray-root.txt'), original);
+  assert.match(fs.readFileSync(path.join(root, 'stray-root.txt'), 'utf8'), /still editing/);
 });
 
 test('a git command that times out is recorded in log.jsonl with the command', async (t) => {
