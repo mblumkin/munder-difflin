@@ -6,7 +6,7 @@ description: |
   temporal context without computing dates by hand. Read-only: no writes, no
   network. Use before a task over last month (monthly reports, month-end summaries).
 allowed-tools:
-  - Bash
+  - 'Bash(node "$AGENT_DIR/.claude/skills/temporal/when.mjs" lastMonth)'
 ---
 
 ## /lastMonth
