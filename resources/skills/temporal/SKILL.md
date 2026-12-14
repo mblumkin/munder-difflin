@@ -8,7 +8,8 @@ description: |
   to your run time. Read-only: no writes, no network. Use whenever a task is
   time-scoped and you need exact start/end dates without computing them by hand.
 allowed-tools:
-  - Bash
+  - 'Bash(node "$AGENT_DIR/.claude/skills/temporal/when.mjs":*)'
+  - 'Bash(node ~/.claude/skills/temporal/when.mjs:*)'
 ---
 
 ## /temporal — concrete date ranges, relative to now

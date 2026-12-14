@@ -6,7 +6,7 @@ description: |
   temporal context without computing dates by hand. Read-only: no writes, no
   network. Use before a task scoped to yesterday (daily reports, "what changed yesterday").
 allowed-tools:
-  - Bash
+  - 'Bash(node "$AGENT_DIR/.claude/skills/temporal/when.mjs" yesterday)'
 ---
 
 ## /yesterday

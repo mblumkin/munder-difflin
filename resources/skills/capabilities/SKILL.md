@@ -8,7 +8,17 @@ description: |
   whenever you are unsure what tools or integrations you have or how to invoke
   them.
 allowed-tools:
-  - Bash
+  - 'Bash(node "$AGENT_DIR/.claude/skills/temporal/when.mjs":*)'
+  - 'Bash(curl -s -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/integrations")'
+  - 'Bash(curl -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/i/*")'
+  - 'Bash(md-models)'
+  - 'Bash(md-models --json)'
+  - 'Bash(md-limits)'
+  - 'Bash(md-limits --json)'
+  - 'Bash(md-memory search:*)'
+  - 'Bash(node "$KG_CLI" list)'
+  - 'Bash(node "$KG_CLI" search:*)'
+  - 'Bash(node "$KG_CLI" get:*)'
 ---
 
 # Capability catalog
