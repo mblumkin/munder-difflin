@@ -210,3 +210,46 @@ test('three failed commits page god once, and a successful commit rearms the ale
   await attempt();
   assert.deepEqual(countAlerts(), [2, 2]);
 });
+
+test('scoped staging failures retain the final sanitized reason in the event and inbox', async (t) => {
+  const home = tmpHome();
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  await hive.ensureAgent({ id: 'chief', name: 'Chief', provider: 'claude', cwd: home, isGod: true });
+  await hive.flushGit();
+  const root = path.join(home, 'hive');
+  const board = path.join(root, 'board.md');
+  const realGit = hive.git.bind(hive);
+  let attempts = 0;
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
+  let failure = 'cannot lock index';
+  hive.git = (args, ...rest) => failure && args[0] === 'add'
+    ? Promise.resolve({ ok: false, out: '', err: ++attempts % 5 === 0
+      ? 'fatal: ' + failure + ' token=fixture_private_value\n' : 'earlier failure' })
+    : realGit(args, ...rest);
+  async function write() {
+    fs.appendFileSync(board, 'edit\n');
+    hive.commit('scoped board edit', [board]);
+    await hive.flushGit();
+  }
+  for (const reason of ['cannot lock index', 'pathspec failed']) {
+    failure = reason;
+    attempts = 0;
+    for (let i = 0; i < 3; i++) await write();
+    const events = fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    const event = events.filter(e => e.kind === 'hive-commit-failed').at(-1);
+    const expected = 'git add: fatal: ' + reason + ' token=[redacted]';
+    assert.equal(event.reason, expected);
+    assert.ok(warnings.some(line => line.includes(expected)));
+    assert.ok(!warnings.join(' ').includes('fixture_private_value'));
+    const inbox = path.join(root, 'agents/chief/inbox');
+    const alerts = fs.readdirSync(inbox).filter(f => f.endsWith('.json'))
+      .map(f => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')))
+      .filter(m => m.subject === 'Hive Git commits are failing');
+    assert.ok(alerts.some(m => m.body.includes(expected)));
+    assert.ok(!JSON.stringify([event, alerts]).includes('fixture_private_value'));
+    failure = '';
+    await write();
+  }
+});

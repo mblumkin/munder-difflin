@@ -5439,13 +5439,19 @@ export class HiveManager {
 
   private consecutiveCommitFailures = 0;
 
-  private recordCommitFailure(stage: string): void {
+  private gitFailureReason(command: string, error: string): string {
+    const safe = redactSecrets(error.replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@'))
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 240);
+    return `git ${command}: ${safe || 'no diagnostic returned'}`;
+  }
+
+  private recordCommitFailure(stage: string, reason: string): void {
     if (++this.consecutiveCommitFailures !== 3) return;
-    this.appendLog({ kind: 'hive-commit-failed', stage, consecutiveFailures: 3 });
+    this.appendLog({ kind: 'hive-commit-failed', stage, reason, consecutiveFailures: 3 });
     // Routing directly avoids queuing another commit while Git is failing.
     this.routeMessage(this.normalize({
       to: 'god', act: 'inform', subject: 'Hive Git commits are failing',
-      body: `Three consecutive hive commits failed. The last failure was during ${stage}. Check the app log and the hive Git index.`,
+      body: `Three consecutive hive commits failed. The last failure was during ${stage}. ${reason}. Check the app log and the hive Git index.`,
     }, 'system'));
   }
 
@@ -5509,8 +5515,10 @@ export class HiveManager {
     // log.jsonl on every migrated commit — a real, silent regression, not hypothetical).
     const scopedPaths = paths !== undefined ? [...new Set([...paths, join(root, 'log.jsonl')])] : null;
     let stage = 'staging';
+    let reason = '';
     for (let attempt = 0; attempt < 5; attempt++) {
       this.clearStaleLock(root);
+      let stagingCommand = 'add';
       let add: { ok: boolean; out: string; err: string };
       if (scopedPaths) {
         // AEON-1522 round 2 (found live proving Dwight's own routeOnce fix, not theorized):
@@ -5542,12 +5550,14 @@ export class HiveManager {
           }
         }
         const rmResult = vanished.length ? await this.git(['rm', '--cached', '--ignore-unmatch', '--', ...vanished], root) : { ok: true, out: '', err: '' };
-        add = { ok: addResult.ok && rmResult.ok, out: addResult.out + rmResult.out, err: addResult.err + rmResult.err };
+        stagingCommand = rmResult.ok ? 'add' : 'rm';
+        add = rmResult.ok ? addResult : rmResult;
       } else {
         add = await this.git(['add', '-A'], root);
       }
       if (!add.ok) {
         stage = 'staging';
+        reason = this.gitFailureReason(stagingCommand, add.err || add.out);
         await sleep(50 * (attempt + 1));
         continue;
       }
@@ -5555,7 +5565,7 @@ export class HiveManager {
       if (scopedPaths && this.checkUntrackDeletions) {
         const removed = await this.git(['diff', '--cached', '--diff-filter=D', '--no-renames',
           '--name-only', '-z', '--', 'cost-ledger.jsonl', ':(glob)agents/*/.codex/**'], root);
-        if (!removed.ok) { this.recordCommitFailure('staging'); return; }
+        if (!removed.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', removed.err || removed.out)); return; }
         untrack = removed.out.split('\0').filter(Boolean);
         this.checkUntrackDeletions = untrack.length > 0;
       }
@@ -5567,7 +5577,7 @@ export class HiveManager {
         // vanished files would otherwise make Git reject the whole pathspec.
         const diff = await this.git(['--literal-pathspecs', 'diff', '--cached', '--name-only',
           '--no-renames', '-z', '--', ...scopedPaths], root);
-        if (!diff.ok) { this.recordCommitFailure('staging'); return; }
+        if (!diff.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', diff.err || diff.out)); return; }
         const files = [...new Set([...diff.out.split('\0').filter(Boolean), ...untrack])];
         if (!files.length) {
           commit = { ok: false, out: 'nothing added to commit', err: '' };
@@ -5590,6 +5600,7 @@ export class HiveManager {
         return;
       }
       stage = 'commit';
+      reason = this.gitFailureReason('commit', commit.err || commit.out);
       if (/nothing to commit/i.test(commit.out + commit.err)) return;
       // "nothing added to commit but untracked files present" (distinct from
       // "nothing to commit" above, and pre-existing in 0.5.3's synchronous
@@ -5610,12 +5621,12 @@ export class HiveManager {
         await sleep(50 * (attempt + 1));
         continue;
       }
-      this.recordCommitFailure(stage);
-      console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, commit.err || commit.out);
+      this.recordCommitFailure(stage, reason);
+      console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, reason);
       return;
     }
-    this.recordCommitFailure(stage);
-    console.warn('[hive] commit gave up after 5 attempts');
+    this.recordCommitFailure(stage, reason);
+    console.warn('[hive] commit gave up after 5 attempts:', reason);
   }
 
   // — periodic maintenance gc (AEON-1493-for-0.5.2) —
