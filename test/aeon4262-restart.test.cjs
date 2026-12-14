@@ -8,8 +8,10 @@ const load = require('./load-ts.cjs');
 const { createMissionScheduler } = load('src/main/automationArming.ts');
 const { HiveManager } = load('src/main/hive.ts');
 
+const tempDir = require('./temp-dir.cjs');
+
 function scratch(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-restart-'));
+  const root = tempDir(path.join(os.tmpdir(), 'office-restart-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
