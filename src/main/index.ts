@@ -1674,7 +1674,12 @@ function teardownPty(id: string, reason: TeardownReason): void {
   }
   // A worker whose isolation failed (non-repo cwd) has no worktree to gate above —
   // still clear its tracking entry so the controller stops watching a dead PTY.
-  if (liveWorkers.has(id)) liveWorkers.delete(id);
+  const withoutWorktree = liveWorkers.get(id);
+  if (withoutWorktree) {
+    liveWorkers.delete(id);
+    const cards = outstandingCardNotice(withoutWorktree);
+    if (cards) informTempAsker(withoutWorktree.from, `[temp completed] ${withoutWorktree.workerId}`, cards, withoutWorktree.slack);
+  }
   // Archive the dead worker's floor card (mirrors killAgent's voice-kill path;
   // the renderer's archiveAgent is a no-op if the card is already gone). NOT
   // done for regular agents: their kill flows already manage their own card.
@@ -1759,6 +1764,21 @@ function noteCloneSource(worker: WorkerRec, where: string): void {
   }
 }
 
+/** Read the remaining assignments after the temp's completion has settled its own card. */
+function outstandingCardNotice(worker: WorkerRec): string {
+  if (worker.result !== 'done') return '';
+  let ledger: { tasks?: HiveTask[] } | null;
+  try { ledger = hive.tasks() as typeof ledger; }
+  catch (error) {
+    console.warn('[worker] could not read outstanding assignments:', error);
+    return 'Outstanding card assignments could not be read.';
+  }
+  const ids = (Array.isArray(ledger?.tasks) ? ledger.tasks : [])
+    .filter(card => card?.assignee === worker.workerId && card.status !== 'done' && card.status !== 'cancelled')
+    .map(card => card.id);
+  return ids.length ? `Open cards assigned to ${worker.workerId}: ${ids.join(', ')}.` : '';
+}
+
 /** Teardown of a temp's worktree. Since 0.5.6 the folder goes by default
  *  (founder, 10 Oct 2026: "worktree destruction must happen by default"): what
  *  the temp left uncommitted is committed to its branch, the folder is removed,
@@ -1778,6 +1798,7 @@ async function finalizeWorkerWorktree(wtPath: string, origCwd: string, worker: W
     const fate = deps.ok
       ? await finalizeTempWorktree(origCwd, wtPath, worker.baseBranch, worker.workerId, work)
       : { removed: false as const, why: `its dependency link could not be removed: ${deps.error}` };
+    const cards = outstandingCardNotice(worker);
     if (!fate.removed) {
       const refused = 'refused' in fate && fate.refused === true;
       console.warn(`[worker] PRESERVING worktree ${refused ? '(removal refused)' : 'with unintegrated work'}: ${wtPath} (${work.detail}; ${fate.why})`);
@@ -1795,13 +1816,13 @@ async function finalizeWorkerWorktree(wtPath: string, origCwd: string, worker: W
       informTempAsker(
         worker.from,
         `[worker worktree preserved] ${worker.workerId}`,
-        refused
+        (refused
           ? `Ephemeral worker ${worker.workerId} ended and its worktree was kept because the removal was refused: ${fate.why}\n`
             + `Worktree: ${wtPath}\nBranch: ${work.branch}\nState: ${work.detail}\n`
             + 'No file or folder in it was deleted. Look at the folder before anything else removes it; the Worktrees screen lists it.'
           : `Ephemeral worker ${worker.workerId} ended but its worktree holds unintegrated work, so it was NOT auto-removed (you are the sole integrator).\n`
             + `Worktree: ${wtPath}\nBranch: ${work.branch}\nState: ${work.detail}\nWhy it was kept: ${fate.why}\n`
-            + `Review/merge it — it will be auto-reclaimed once its work lands in ${worker.baseBranch}, or remove it now with: git -C "${origCwd}" worktree remove "${wtPath}"`,
+            + `Review/merge it — it will be auto-reclaimed once its work lands in ${worker.baseBranch}, or remove it now with: git -C "${origCwd}" worktree remove "${wtPath}"`) + (cards ? `\n${cards}` : ''),
         worker.slack
       );
       noteCloneSource(worker, `Its folder was kept, on branch ${work.branch}: ${wtPath}`);
@@ -1826,7 +1847,10 @@ async function finalizeWorkerWorktree(wtPath: string, origCwd: string, worker: W
         `The temp ${worker.workerId} ended and its folder was removed. Its branch ${fate.branch} holds ${count} that ${worker.baseBranch} does not have`
         + `${fate.committed ? ', the last one being the files it left uncommitted' : ''}.${made}\n`
         + `The branch is in the repo at ${origCwd}. Merge it where the work belongs. To drop it instead: git -C "${origCwd}" branch -D ${fate.branch}`
+        + (cards ? `\n${cards}` : '')
       );
+    } else if (cards) {
+      informTempAsker(worker.from, `[temp completed] ${worker.workerId}`, cards, worker.slack);
     }
     noteCloneSource(worker, kept
       ? `Its work is on branch ${fate.branch}: ${count} that ${worker.baseBranch} does not have. Its folder was removed.` + made
