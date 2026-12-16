@@ -41,6 +41,7 @@ const FABLE: ModelPrice = { inputPerM: 10, outputPerM: 50, cacheReadPerM: 0.25, 
  */
 const PER_ID: Record<string, ModelPrice> = {
   // Standard short-context API equivalents, 30-minute cache writes (developers.openai.com/api/docs/pricing).
+  'gpt-6.3-astra': { inputPerM: 8, outputPerM: 40, cacheReadPerM: 0.4, cacheWritePerM: 10 },
   'gpt-6.2-astra': { inputPerM: 8, outputPerM: 40, cacheReadPerM: 0.4, cacheWritePerM: 10 },
   'gpt-6.2-sol': { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5 },
   'gpt-6-astra': { inputPerM: 10, outputPerM: 50, cacheReadPerM: 1, cacheWritePerM: 12.5 },
