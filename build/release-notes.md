@@ -1,5 +1,5 @@
-- **Archived task cards are kept when the archive is trimmed.**
-- **A damaged memory or handoff proposal no longer blocks new ones.**
-- **Parked seats no longer receive broadcasts.**
-- **Spending caps act once measured usage exceeds them.**
-- **Stopping an agent leaves no stray processes.**
+- **A missed weekly mission is delivered once after a restart.**
+- **Choosing a ticket prefix no longer renames existing cards.**
+- **Each seat keeps its own plugin choices when the app starts.**
+- **Built-in skills no longer approve every shell command in advance.**
+- **GPT-6.3 Astra is in the model list.**
