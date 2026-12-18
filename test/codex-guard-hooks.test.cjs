@@ -126,6 +126,44 @@ test('CLAUDE_CONFIG_DIR is honoured the way Claude Code honours it', () => {
   }
 });
 
+async function runFixtureProcess(command, args, options) {
+  const detached = process.platform !== 'win32';
+  let child;
+  const code = await new Promise((resolve, reject) => {
+    child = spawn(command, args, { ...options, stdio: 'ignore', detached });
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  // A plugin clone can keep writing after the CLI exits. Its process group
+  // survives the leader, so wait for the last writer before releasing the fixture.
+  while (detached) {
+    try {
+      process.kill(-child.pid, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') break;
+      throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return code;
+}
+
+test('fixture cleanup waits for a plugin writer after the CLI exits', { skip: process.platform === 'win32' }, async () => {
+  const work = makeTempDir(path.join(home, 'writer-'));
+  const plugins = path.join(work, '.codex', '.tmp', 'plugins-clone-fixture', 'plugins');
+  fs.mkdirSync(plugins, { recursive: true });
+  // The writer inherits the CLI group and outlives the shell. It can only
+  // finish after the shell exits, even on a heavily loaded host.
+  const script = `leader=$$
+    (while kill -0 "$leader" 2>/dev/null; do sleep 0.02; done
+     echo finished > finished) &
+    echo started > started`;
+  const code = await runFixtureProcess('sh', ['-c', script], { cwd: plugins });
+  assert.equal(code, 0);
+  assert.ok(fs.existsSync(path.join(plugins, 'started')));
+  assert.ok(fs.existsSync(path.join(plugins, 'finished')), 'plugin writer must finish before teardown');
+});
+
 const codexBin = spawnSync('sh', ['-c', 'command -v codex'], { env: { ...process.env, HOME: realHome } }).stdout.toString().trim();
 
 test('live codex: a denied command never runs and the reason reaches the model', { skip: (!codexBin && 'codex CLI not installed') || require('./seat-env.cjs').nestedSandbox() }, async () => {
@@ -174,13 +212,14 @@ test('live codex: a denied command never runs and the reason reaches the model',
   const top = 'model = "mock-model"\nmodel_provider = "mock"\n';
   fs.writeFileSync(path.join(codexHome, 'config.toml'), top + cfg.replace(top, ''));
 
-  const code = await new Promise((resolve) => {
-    const p = spawn(codexBin, ['exec', '--enable', 'code_mode_only', '--dangerously-bypass-hook-trust',
+  let code;
+  try {
+    code = await runFixtureProcess(codexBin, ['exec', '--enable', 'code_mode_only', '--dangerously-bypass-hook-trust',
       '-c', 'approval_policy="never"', '-s', 'workspace-write', '--skip-git-repo-check', 'go'],
-      { cwd: work, env: { ...process.env, HOME: home, CODEX_HOME: codexHome, MOCK_KEY: 'x' }, stdio: ['ignore', 'ignore', 'ignore'] });
-    p.on('close', resolve);
-  });
-  server.close();
+    { cwd: work, env: { ...process.env, HOME: home, CODEX_HOME: codexHome, MOCK_KEY: 'x' } });
+  } finally {
+    server.close();
+  }
   assert.equal(code, 0);
   assert.equal(requests.length, 2, 'the model got a second turn carrying the tool results');
   assert.ok(fs.existsSync(path.join(work, 'allowed.marker')), 'control: an allowed command still runs');

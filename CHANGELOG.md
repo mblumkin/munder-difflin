@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.37] - 2026-12-18 (local-only, not a public release)
+
+### Added
+
+- GPT-6.3 Astra is in the model list, with its price, so a lasting ChatGPT seat can be set to it (AEON-4502).
+
+### Fixed
+
+- After a restart, the most recent weekly mission that was missed is delivered once, even after a long outage, and the coordinator is told which parked temps have no terminal (AEON-4262).
+- A scoped hive commit leaves files that another agent has staged for that agent to commit (AEON-4197).
+- The notice that a temp has finished names the cards it still has open (AEON-4310).
+- When a scoped hive commit fails, the event, the alert and the warning log say why (AEON-4311).
+- Choosing a ticket prefix in Settings applies only to cards added afterwards. Existing cards keep their keys (AEON-4312).
+- Starting the app keeps each seat's own plugin choices when it rewrites the seat's settings (AEON-4315).
+- The skills the app gives to each seat no longer approve every shell command in advance, and their descriptions load without a stray tag (AEON-4347).
+- The memory skill reads the handoff and the rules first and searches the rest of an agent's memory when needed, instead of reading all of it (AEON-4349).
+- A test of the app's Codex guard waits for the live process to end before it removes its files (AEON-4351).
+
 ## [0.5.36] - 2026-12-08 (local-only, not a public release)
 
 ### Fixed

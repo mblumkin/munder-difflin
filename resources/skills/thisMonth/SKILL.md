@@ -6,7 +6,7 @@ description: |
   temporal context without computing dates by hand. Read-only: no writes, no
   network. Use before a month-to-date task (MTD metrics, "so far this month").
 allowed-tools:
-  - Bash
+  - 'Bash(node "$AGENT_DIR/.claude/skills/temporal/when.mjs" thisMonth)'
 ---
 
 ## /thisMonth

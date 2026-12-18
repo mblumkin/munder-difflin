@@ -8,7 +8,17 @@ description: |
   whenever you are unsure what tools or integrations you have or how to invoke
   them.
 allowed-tools:
-  - Bash
+  - 'Bash(node "$AGENT_DIR/.claude/skills/temporal/when.mjs":*)'
+  - 'Bash(curl -s --max-time 5 -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/integrations")'
+  - 'Bash(curl -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/i/*")'
+  - 'Bash(md-models)'
+  - 'Bash(md-models --json)'
+  - 'Bash(md-limits)'
+  - 'Bash(md-limits --json)'
+  - 'Bash(md-memory search:*)'
+  - 'Bash(node "$KG_CLI" list)'
+  - 'Bash(node "$KG_CLI" search:*)'
+  - 'Bash(node "$KG_CLI" get:*)'
 ---
 
 # Capability catalog
@@ -19,6 +29,26 @@ when the job is finished. This catalog tells you **what you can do and how to
 call it**, your date skills and your external integrations, so you never have to
 guess. Everything here is read only to invoke (the integrations themselves may
 act, but they are mediated and credential free from your side).
+
+### When someone invokes /capabilities
+
+For the current catalog, make these two Bash calls separately, exactly as
+written. The first lists live integrations. The second lists installed engines
+and their models. Keep the variable references literal when sending the command
+to Bash so the shell expands them. Each fenced block is one complete call.
+
+```bash
+curl -s --max-time 5 -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/integrations"
+```
+
+```bash
+md-models
+```
+
+Summarize the two results and the date shortcuts below. The session brief
+supplies your identity and workspace. If either lookup fails, identify the
+lookup that failed and follow its recovery instructions below. Run usage,
+date, memory and knowledge-graph queries only when the request calls for them.
 
 ## 1. Your environment
 
@@ -104,7 +134,7 @@ not a fixed contract.
 could reach when you started. It changes while you run (the person switches
 things on and off), so ask the broker when it matters:
 
-    curl -s -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/integrations"
+    curl -s --max-time 5 -H "Authorization: Bearer $MD_BROKER_TOKEN" "$MD_BROKER_URL/integrations"
 
 It answers `{"integrations":[...]}`: one entry for each integration you may
 reach now, only those switched on. Each has `id`, `name`, `kind` (`api` or

@@ -1,6 +1,5 @@
 ---
 name: md-audit
-version: 1.0.0
 description: |
   Read-only code quality audit — scan the current working directory for common
   issues (bugs, dead code, security hotspots, missing error handling) and return
@@ -9,7 +8,6 @@ description: |
   or "what's wrong with this codebase". (munder-difflin)
 allowed-tools:
   - Read
-  - Bash
   - Grep
 ---
 

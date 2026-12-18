@@ -118,7 +118,7 @@ export interface MissionScheduler {
   /** Active timers keyed by mission id. */
   readonly timers: Map<string, MissionTimer>;
   /** Clear everything, then arm every enabled mission from what is saved. */
-  sync(): void;
+  sync(restart?: boolean): void;
   /** Clear and forget every timer. What is armed is then nothing. */
   clear(): void;
   /** sync() only when the saved missions differ from the armed ones. True when it re-armed. */
@@ -140,7 +140,7 @@ export function createMissionScheduler(deps: MissionSchedulerDeps): MissionSched
     armedKey = null;
   };
 
-  const sync = (): void => {
+  const sync = (restart = false): void => {
     clear();
     const missions = deps.readMissions();
     armedKey = missionsArmingKey(missions);
@@ -171,7 +171,7 @@ export function createMissionScheduler(deps: MissionSchedulerDeps): MissionSched
         const rearm = (justFired: boolean): void => {
           const now = clock.now();
           const persisted = deps.readMissions().find((x) => x.id === m.id)?.lastFiredAt ?? 0;
-          const delay = weeklyDelayMs(weekly, now, justFired ? Math.max(persisted, now) : persisted);
+          const delay = weeklyDelayMs(weekly, now, justFired ? Math.max(persisted, now) : persisted, restart && !justFired);
           if (delay === null) return;
           entry.timeout = clock.setTimeout(() => { fire(); rearm(true); }, delay);
         };

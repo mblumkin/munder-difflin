@@ -37,6 +37,7 @@ test('missing context and unknown Codex prices stay unmeasured', () => {
   const { codexFleetCost } = loadTs('src/main/pricing.ts');
   const counts = { inputTokens: 12, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
   assert.equal(codexFleetCost('unpriced-model', counts), null);
+  assert.equal(codexFleetCost('gpt-6.3-astra', { ...counts, inputTokens: 1e6, outputTokens: 1e6 }), 48);
   assert.equal(codexFleetCost('gpt-6.2-astra', { ...counts, cacheWriteTokens: 2 }), null);
   const rec = { type: 'event_msg', timestamp: '2026-12-07T00:00:00Z', payload: { type: 'token_count',
     info: { total_token_usage: { input_tokens: 12, cached_input_tokens: 0, output_tokens: 1 } } } };

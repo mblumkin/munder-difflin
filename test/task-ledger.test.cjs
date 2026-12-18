@@ -171,3 +171,34 @@ test('hive.writeTasks can still empty the ledger', (t) => {
   hive.writeTasks([]);
   assert.deepEqual(ledger(), []);
 });
+
+test('changing the ticket prefix preserves existing cards and keys only additions', async (t) => {
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-ticket-prefix-'));
+  const hive = new HiveManager(() => home);
+  t.after(() => hive.flushGit());
+  const ledger = path.join(home, 'hive', 'tasks.json');
+  const read = () => JSON.parse(fs.readFileSync(ledger, 'utf8'));
+  hive.writeTasks([
+    { id: 'AEON-4312', title: 'Existing card', status: 'todo', dependsOn: ['legacy-id'] },
+    { id: 'legacy-id', title: 'Older card', status: 'todo' }
+  ]);
+  const original = read().tasks;
+
+  hive.setTicketPrefix('ZZZ');
+  assert.equal(hive.keyAgentTasks(), 0);
+  assert.deepEqual(read().tasks, original);
+  hive.writeTasks([...original, { id: 'new-ui-card', title: 'New', status: 'todo' }]);
+  assert.deepEqual(read().tasks.slice(0, 2), original);
+  assert.equal(read().tasks[2].id, 'ZZZ-1');
+
+  const restarted = new HiveManager(() => home);
+  t.after(() => restarted.flushGit());
+  restarted.setTicketPrefix('ABC');
+  const file = read();
+  file.tasks.push({ id: 'agent-draft', title: 'Handwritten', status: 'todo' });
+  fs.writeFileSync(ledger, JSON.stringify(file));
+  assert.equal(restarted.keyAgentTasks(), 1);
+  assert.deepEqual(read().tasks.slice(0, 3), file.tasks.slice(0, 3));
+  assert.match(read().tasks[3].id, /^ABC-\d+$/);
+  assert.equal(read().tasks[3].alias, 'agent-draft');
+});

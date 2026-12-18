@@ -553,3 +553,30 @@ test('generated Claude settings forward failed tool calls through the same hook 
   assert.ok(hooks.PostToolUse?.[0].hooks.length);
   assert.deepEqual(hooks.PostToolUseFailure, hooks.PostToolUse);
 });
+
+test('Claude seat plugin overrides survive restart independently of generated settings', async () => {
+  const home = tmpHome();
+  const seats = ['a1', 'a2', 'a3'].map(id => ({ id, name: id, provider: 'claude', cwd: home }));
+  const file = id => path.join(home, 'hive', 'agents', id, 'settings.json');
+  const overrides = [{ 'superpowers@claude-plugins-official': false }, { 'another@market': true }];
+  const first = new HiveManager(() => home);
+  try {
+    for (const seat of seats) await first.ensureAgent(seat);
+    for (const [i, enabledPlugins] of overrides.entries()) {
+      fs.writeFileSync(file(seats[i].id), JSON.stringify({ enabledPlugins, hooks: {} }));
+    }
+  } finally {
+    await first.flushGit();
+  }
+  const restarted = new HiveManager(() => home);
+  try {
+    for (const [i, seat] of seats.entries()) {
+      await restarted.ensureAgent(seat);
+      const settings = JSON.parse(fs.readFileSync(file(seat.id), 'utf8'));
+      assert.deepEqual(settings.enabledPlugins, overrides[i]);
+      assert.ok(settings.hooks.Stop.length);
+    }
+  } finally {
+    await restarted.flushGit();
+  }
+});
