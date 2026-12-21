@@ -151,15 +151,32 @@ exit 0
   assert.equal(staged(root), '');
   assert.ok(fs.existsSync(path.join(root, 'agents', 'guarded', 'memory.md')));
 
-  git(root, 'add', '--', 'stray-root.txt');
+  const alternate = path.join(root, '.git', 'alternate');
+  fs.copyFileSync(path.join(root, '.git', 'index'), alternate);
+  fs.appendFileSync(path.join(root, 'registry.json'), '\n');
+  git(root, 'add', '--', 'registry.json', 'stray-root.txt');
+  git(root, 'rm', '--cached', 'bin/foreign.cjs');
   const original = git(root, 'rev-parse', ':stray-root.txt');
   fs.appendFileSync(path.join(root, 'stray-root.txt'), 'later edit\n');
+  const snapshot = () => git(root, 'diff', '--cached', '--no-renames', '--raw', '--no-abbrev');
+  const before = snapshot();
+  const inherited = process.env.GIT_INDEX_FILE;
+  try {
+    process.env.GIT_INDEX_FILE = alternate;
+    await hive.ensureAgent({ id: 'second', name: 'Second', cwd: os.tmpdir() });
+    await hive.flushGit();
+  } finally {
+    if (inherited === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = inherited;
+  }
+  assert.deepEqual(committed(root), ['hive: register second', 'log.jsonl']);
+  assert.equal(snapshot(), before);
   const head = git(root, 'rev-parse', 'HEAD');
   fs.appendFileSync(path.join(root, 'board.md'), 'guarded edit\n');
   hive.commit('guard refuses all paths', [path.join(root, 'board.md')]);
   await hive.flushGit();
   assert.equal(git(root, 'rev-parse', 'HEAD'), head);
-  assert.equal(staged(root), 'stray-root.txt');
+  assert.equal(snapshot(), before);
   assert.equal(git(root, 'rev-parse', ':stray-root.txt'), original);
 });
 

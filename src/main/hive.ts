@@ -5524,7 +5524,11 @@ export class HiveManager {
         }
         // Preserve the owner's exact staged entries, including deletions and
         // paths that this commit also touches. Name both sides of renames.
-        const staged = await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'], root);
+        // An inherited GIT_INDEX_FILE may name an unrelated staging area.
+        // Before the first commit the lock is an empty placeholder.
+        const shared = { ...process.env, GIT_INDEX_FILE: existsSync(index) ? lock : index };
+        const staged = await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'],
+          root, this.gitTimeoutMs, shared);
         if (!staged.ok) {
           this.recordCommitFailure('staging', this.gitFailureReason('diff', staged.err));
           return;
