@@ -74,6 +74,19 @@ test('only the app descendants, floor holders and commands naming an office path
   assert.deepEqual(hp.hiveRelated(table, scope).map(r => r.pid), [200, 201, 202, 900, 910, 911, 912]);
 });
 
+test('self lists the calling seat terminal and what runs under it, inside the office only', async () => {
+  assert.deepEqual(hp.hostPsAnswer(table, scope, { self: true }, 200).rows.map(r => r.pid), [200, 201, 202]);
+  assert.deepEqual(hp.hostPsAnswer(table, scope, { self: true }, 201).rows.map(r => r.pid), [201, 202]);
+  assert.deepEqual(hp.hostPsAnswer(table, scope, { self: true }, 950).rows, [], 'a terminal outside the office lists nothing');
+  assert.deepEqual(hp.hostPsAnswer(table, scope, { self: true }).rows, []);
+  const deps = { read: async () => table, scope: async () => scope, limiter: new hp.HostPsLimiter() };
+  const none = await hp.hostPsRequest('pam', 'self=1', deps);
+  assert.equal(none.status, 404);
+  assert.equal(none.body.code, 'no_terminal');
+  const mine = await hp.hostPsRequest('pam', 'self=1', deps, 201);
+  assert.deepEqual(mine.body.rows.map(r => r.pid), [201, 202]);
+});
+
 test('a pid outside the office answers exactly as a pid that does not exist', () => {
   for (const pid of [950, 951, 960, 99999]) assert.deepEqual(hp.hostPsAnswer(table, scope, { pid }), { rows: [], truncated: false }, String(pid));
   assert.deepEqual(hp.hostPsAnswer(table, scope, { pid: 201 }).rows.map(r => r.pid), [201]);
@@ -92,11 +105,12 @@ test('answers are redacted and cut to 256 KB', () => {
   assert.equal(hp.hostPsAnswer(table, scope, {}).truncated, false);
 });
 
-test('the query takes pid or pgid only', () => {
+test('the query takes one of pid, pgid or self', () => {
   assert.deepEqual(hp.parseHostPsQuery(''), {});
   assert.deepEqual(hp.parseHostPsQuery('pid=42'), { pid: 42 });
   assert.deepEqual(hp.parseHostPsQuery('pgid=7'), { pgid: 7 });
-  for (const bad of ['pid=0', 'pid=-1', 'pid=1e3', 'pid=12345678901', 'cmd=ls', 'pid=1&pid=2', 'pid=1&pgid=1', 'pid=', 'pid=%20']) {
+  assert.deepEqual(hp.parseHostPsQuery('self=1'), { self: true });
+  for (const bad of ['pid=0', 'pid=-1', 'pid=1e3', 'pid=12345678901', 'cmd=ls', 'pid=1&pid=2', 'pid=1&pgid=1', 'pid=', 'pid=%20', 'self=0', 'self=true', 'self=1&pid=3', 'self=1&self=1']) {
     assert.ok('error' in hp.parseHostPsQuery(bad), bad);
   }
 });
@@ -115,7 +129,7 @@ test('one call at a time per seat, and 30 a minute', () => {
 test('every call writes one audit line, refused or not', async () => {
   const events = [];
   let reads = 0;
-  const deps = { read: async () => { reads++; return table; }, scope: () => scope, limiter: new hp.HostPsLimiter(2), log: e => events.push(e), now: () => 5 };
+  const deps = { read: async () => { reads++; return table; }, scope: async () => scope, limiter: new hp.HostPsLimiter(2), log: e => events.push(e), now: () => 5 };
   assert.equal((await hp.hostPsRequest('pam', 'pid=201', deps)).status, 200);
   assert.equal((await hp.hostPsRequest('pam', 'cmd=rm', deps)).status, 400);
   assert.equal((await hp.hostPsRequest('pam', '', deps)).status, 200);
@@ -133,7 +147,7 @@ test('every call writes one audit line, refused or not', async () => {
   assert.equal(thrown.status, 500);
 });
 
-test('floor holders are read from the ticket queue and the floor hold', t => {
+test('floor holders are read from the ticket queue and the floor hold', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hostps-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'locks', 'gate-queue'), { recursive: true });
@@ -141,9 +155,9 @@ test('floor holders are read from the ticket queue and the floor hold', t => {
   fs.writeFileSync(path.join(root, 'locks', 'gate-queue', '2-42.ticket'), 'pid=42\n');
   fs.mkdirSync(path.join(root, 'locks', 'gate-queue', 'sub'));
   fs.writeFileSync(path.join(root, 'locks', 'floor-hold'), 'holder=hive-bin-apply\nuntil=pid:43\nreason=x\n');
-  assert.deepEqual([...hp.floorPids(root)].sort(), [41, 42, 43]);
-  assert.deepEqual([...hp.floorPids(path.join(root, 'none'))], []);
-  assert.deepEqual([...hp.floorPids(null)], []);
+  assert.deepEqual([...await hp.floorPids(root)].sort(), [41, 42, 43]);
+  assert.deepEqual([...await hp.floorPids(path.join(root, 'none'))], []);
+  assert.deepEqual([...await hp.floorPids(null)], []);
 });
 
 test('the broker serves GET /host/ps to a valid token only', async t => {

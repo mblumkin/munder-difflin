@@ -108,7 +108,7 @@ export interface IntegrationBrokerDeps {
    */
   webhooks?: () => WebhookListInput[];
   /**
-   * AEON-4893: `GET /host/ps[?pid=N|?pgid=N]`, the office's own processes for
+   * AEON-4893: `GET /host/ps[?pid=N|?pgid=N|?self=1]`, the office's own processes for
    * a seat whose sandbox hides ps (main/hostPs.ts filters, limits and logs).
    * The worker id is the one the token was granted to. Absent: the route is 404.
    */
@@ -307,7 +307,7 @@ export class IntegrationBroker {
     if (hostPsRoute) {
       const list = this.deps.hostPs;
       if (!list) return IntegrationBroker.sendError(res, 404, 'not_found', 'the process list is not available');
-      if ((req.method ?? 'GET').toUpperCase() !== 'GET') return IntegrationBroker.sendError(res, 405, 'method_not_allowed', 'GET /host/ps[?pid=N|?pgid=N]');
+      if ((req.method ?? 'GET').toUpperCase() !== 'GET') return IntegrationBroker.sendError(res, 405, 'method_not_allowed', 'GET /host/ps[?pid=N|?pgid=N|?self=1]');
       list(cap.workerId, (hostPsRoute[1] ?? '').slice(1)).then((r) => {
         if (res.writableEnded) return;
         res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });

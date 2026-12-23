@@ -16,7 +16,7 @@
  * DEPENDENCY-FREE of electron: main wires the inputs (index.ts).
  */
 import { execFile } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 
 export interface HostPsRow {
@@ -138,56 +138,76 @@ export function hiveRelated(rows: readonly HostPsRow[], scope: HostPsScope): Hos
 
 /** Pids named by the floor queue's tickets and the floor hold (`pid=N`,
  *  `until=pid:N`). Unreadable files are skipped. */
-export function floorPids(hiveRoot: string | null | undefined): Set<number> {
+export async function floorPids(hiveRoot: string | null | undefined): Promise<Set<number>> {
   const pids = new Set<number>();
   if (!hiveRoot) return pids;
-  const read = (path: string): void => {
+  const read = async (path: string): Promise<void> => {
     try {
-      if (!lstatSync(path).isFile()) return;
-      for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+      if (!(await lstat(path)).isFile()) return;
+      for (const line of (await readFile(path, 'utf8')).split(/\r?\n/)) {
         const m = /^(?:pid=|until=pid:)(\d+)$/.exec(line.trim());
         if (m) pids.add(Number(m[1]));
       }
     } catch { /* settled while reading */ }
   };
   const queue = join(hiveRoot, 'locks', 'gate-queue');
-  if (existsSync(queue)) {
-    try { for (const name of readdirSync(queue)) read(join(queue, name)); } catch { /* unreadable */ }
-  }
-  read(join(hiveRoot, 'locks', 'floor-hold'));
+  let names: string[] = [];
+  try { names = await readdir(queue); } catch { /* no queue */ }
+  await Promise.all([...names.map(name => read(join(queue, name))), read(join(hiveRoot, 'locks', 'floor-hold'))]);
   return pids;
 }
 
-export interface HostPsQuery { pid?: number; pgid?: number }
+export interface HostPsQuery { pid?: number; pgid?: number; self?: true }
 
-/** `?pid=N`, `?pgid=N` or nothing. Anything else is refused. */
+/** `?pid=N`, `?pgid=N`, `?self=1` (the calling seat's own terminal and what
+ *  runs under it) or nothing (every office process). Anything else is refused. */
 export function parseHostPsQuery(search: string): HostPsQuery | { error: string } {
   const params = new URLSearchParams(search);
   const out: HostPsQuery = {};
+  const seen = new Set<string>();
   for (const [k, v] of params) {
-    if (k !== 'pid' && k !== 'pgid') return { error: `unknown parameter ${k.slice(0, 32)}; use ?pid=N or ?pgid=N` };
-    if (!/^[1-9]\d{0,9}$/.test(v)) return { error: `${k} must be a positive whole number` };
-    if (out[k as keyof HostPsQuery] !== undefined) return { error: `${k} given twice` };
-    out[k as keyof HostPsQuery] = Number(v);
+    if (seen.has(k)) return { error: `${k.slice(0, 32)} given twice` };
+    seen.add(k);
+    if (k === 'self') {
+      if (v !== '1') return { error: 'self takes only 1' };
+      out.self = true;
+    } else if (k === 'pid' || k === 'pgid') {
+      if (!/^[1-9]\d{0,9}$/.test(v)) return { error: `${k} must be a positive whole number` };
+      out[k] = Number(v);
+    } else {
+      return { error: `unknown parameter ${k.slice(0, 32)}; use ?pid=N, ?pgid=N or ?self=1` };
+    }
   }
-  if (out.pid !== undefined && out.pgid !== undefined) return { error: 'give pid or pgid, not both' };
+  if (seen.size > 1) return { error: 'give one of pid, pgid or self' };
   return out;
 }
 
 /** The answer for one query: the matching office rows, commands redacted,
  *  sorted by pid, cut to MAX_ANSWER_BYTES. A pid outside the office reads as
- *  absent, the same as one that does not exist. */
-export function hostPsAnswer(rows: readonly HostPsRow[], scope: HostPsScope, query: HostPsQuery): { rows: HostPsRow[]; truncated: boolean } {
+ *  absent, the same as one that does not exist. `selfPid` is the calling
+ *  seat's terminal; `self` lists it and its descendants. */
+export function hostPsAnswer(rows: readonly HostPsRow[], scope: HostPsScope, query: HostPsQuery, selfPid?: number): { rows: HostPsRow[]; truncated: boolean } {
   let shown = hiveRelated(rows, scope);
   if (query.pid !== undefined) shown = shown.filter(r => r.pid === query.pid);
   if (query.pgid !== undefined) shown = shown.filter(r => r.pgid === query.pgid);
-  shown = shown.map(r => ({ ...r, command: redactCommand(r.command) })).sort((a, b) => a.pid - b.pid);
-  let truncated = false;
-  while (shown.length && Buffer.byteLength(JSON.stringify({ rows: shown, truncated: true })) > MAX_ANSWER_BYTES) {
-    shown = shown.slice(0, Math.floor(shown.length * 0.9));
-    truncated = true;
+  if (query.self) {
+    const tree = new Set<number>(selfPid ? [selfPid] : []);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const r of shown) if (tree.has(r.ppid) && !tree.has(r.pid)) { tree.add(r.pid); grew = true; }
+    }
+    shown = shown.filter(r => tree.has(r.pid));
   }
-  return { rows: shown, truncated };
+  shown = shown.map(r => ({ ...r, command: redactCommand(r.command) })).sort((a, b) => a.pid - b.pid);
+  // One serialization per row; the envelope and commas are counted in the budget.
+  let budget = MAX_ANSWER_BYTES - Buffer.byteLength(JSON.stringify({ rows: [], truncated: true }));
+  let keep = 0;
+  for (const r of shown) {
+    budget -= Buffer.byteLength(JSON.stringify(r)) + (keep ? 1 : 0);
+    if (budget < 0) break;
+    keep++;
+  }
+  return { rows: shown.slice(0, keep), truncated: keep < shown.length };
 }
 
 /** The host's process table, read with a fixed argv and no shell. */
@@ -234,15 +254,16 @@ export interface HostPsEvent {
 
 export interface HostPsDeps {
   read: () => Promise<HostPsRow[] | null>;
-  scope: () => HostPsScope;
+  scope: () => Promise<HostPsScope>;
   limiter: HostPsLimiter;
   log?: (event: HostPsEvent) => void;
   now?: () => number;
 }
 
 /** The whole route behind the broker's token check: limits, the read, the
- *  filter, and one audit line per call, refused or not. */
-export async function hostPsRequest(workerId: string, search: string, deps: HostPsDeps): Promise<{ status: number; body: unknown }> {
+ *  filter, and one audit line per call, refused or not. `selfPid` is the
+ *  caller's own terminal, for `?self=1`; a token with none gets 404. */
+export async function hostPsRequest(workerId: string, search: string, deps: HostPsDeps, selfPid?: number): Promise<{ status: number; body: unknown }> {
   const now = deps.now ?? Date.now;
   const t0 = now();
   const query = parseHostPsQuery(search);
@@ -251,13 +272,14 @@ export async function hostPsRequest(workerId: string, search: string, deps: Host
     return { status, body };
   };
   if ('error' in query) return finish(400, { error: query.error, code: 'bad_request' }, 0, 'bad_request');
+  if (query.self && !selfPid) return finish(404, { error: 'this token has no terminal of its own', code: 'no_terminal' }, 0, 'no_terminal');
   const slot = deps.limiter.take(workerId, t0);
   if (slot === 'busy') return finish(429, { error: 'one process list at a time per seat', code: 'busy' }, 0, 'busy');
   if (slot === 'rate') return finish(429, { error: `at most ${RATE_PER_MINUTE} process lists a minute per seat`, code: 'rate_limited' }, 0, 'rate_limited');
   try {
     const rows = await deps.read();
     if (!rows) return finish(503, { error: 'the process table could not be read', code: 'ps_failed' }, 0, 'ps_failed');
-    const answer = hostPsAnswer(rows, deps.scope(), query);
+    const answer = hostPsAnswer(rows, await deps.scope(), query, selfPid);
     return finish(200, answer, answer.rows.length);
   } catch {
     return finish(500, { error: 'the process list failed', code: 'internal' }, 0, 'internal');

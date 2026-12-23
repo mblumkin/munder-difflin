@@ -1408,13 +1408,13 @@ hookServer.modelSavedForNextStart = id => savedSeatModels.has(id);
  *  folder or the Claude temp folders (main/hostPs.ts). */
 const hostPsDeps: HostPsDeps = {
   read: () => readHostPs(),
-  scope: () => {
+  scope: async () => {
     const uid = process.getuid?.() ?? -1;
     const root = hive.root();
     let cwds: (string | undefined)[] = [];
     try { cwds = Object.values(hive.registry().agents).flatMap(a => [a.cwd, a.startDir]); } catch { /* hive not bootstrapped yet */ }
     const home = readConfig().harnessHome ?? (root ? dirname(root) : null);
-    return { appPid: process.pid, uid, roots: hostPsRoots(home, cwds, uid, homedir()), floorPids: floorPids(root) };
+    return { appPid: process.pid, uid, roots: hostPsRoots(home, cwds, uid, homedir()), floorPids: await floorPids(root) };
   },
   limiter: new HostPsLimiter(),
   log: (event) => { try { hive.appendLog({ ...event }); } catch { /* hive not bootstrapped yet */ } }
@@ -1430,7 +1430,7 @@ const integrationBroker = new IntegrationBroker({
   limits: async () => limitsAnswer(await usageLimits.read(), 'this computer', (id) => hive.registry().agents[id]?.name),
   // 0.5.8 (hire-defaults-058): md-models. The engines, which are installed and signed in here, and their models.
   models: () => engineModels.read(),
-  hostPs: (pty, search) => hostPsRequest(ptyToAgent.get(pty) ?? pty, search, hostPsDeps),
+  hostPs: (pty, search) => hostPsRequest(ptyToAgent.get(pty) ?? pty, search, hostPsDeps, ptyManager.pidOf(pty)),
   seatModel: async (pty, raw) => {
     const godId = hive.registry().godId;
     if (!godId || ptyToAgent.get(pty) !== godId) {
