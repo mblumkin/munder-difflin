@@ -199,8 +199,9 @@ export function hostPsAnswer(rows: readonly HostPsRow[], scope: HostPsScope, que
     shown = shown.filter(r => tree.has(r.pid));
   }
   shown = shown.map(r => ({ ...r, command: redactCommand(r.command) })).sort((a, b) => a.pid - b.pid);
-  // One serialization per row; the envelope and commas are counted in the budget.
-  let budget = MAX_ANSWER_BYTES - Buffer.byteLength(JSON.stringify({ rows: [], truncated: true }));
+  // One serialization per row; the envelope and commas are counted in the budget. PITFALL: budget the
+  // longer envelope (false is one byte longer than true), or an uncut answer can end one byte over the cap.
+  let budget = MAX_ANSWER_BYTES - Buffer.byteLength(JSON.stringify({ rows: [], truncated: false }));
   let keep = 0;
   for (const r of shown) {
     budget -= Buffer.byteLength(JSON.stringify(r)) + (keep ? 1 : 0);

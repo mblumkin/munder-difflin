@@ -105,6 +105,33 @@ test('answers are redacted and cut to 256 KB', () => {
   assert.equal(hp.hostPsAnswer(table, scope, {}).truncated, false);
 });
 
+test('an answer of exactly 256 KB is whole, and one byte more is cut to fit', () => {
+  // Rows whose uncut answer serializes to exactly `total` bytes.
+  const sized = (total) => {
+    const rows = Array.from({ length: 480 }, (_, i) => row(5000 + i, 100, 'c'.repeat(400)));
+    const size = () => Buffer.byteLength(JSON.stringify({ rows, truncated: false }));
+    for (let i = rows.length - 1, need = total - size(); need > 0; i--) {
+      const add = Math.min(need, hp.MAX_COMMAND_CHARS - rows[i].command.length);
+      rows[i] = { ...rows[i], command: rows[i].command + 'c'.repeat(add) };
+      need -= add;
+    }
+    assert.equal(size(), total);
+    return rows;
+  };
+  for (const total of [hp.MAX_ANSWER_BYTES - 1, hp.MAX_ANSWER_BYTES]) {
+    const answer = hp.hostPsAnswer(sized(total), scope, {});
+    assert.equal(answer.truncated, false, String(total));
+    assert.equal(answer.rows.length, 480);
+    assert.equal(Buffer.byteLength(JSON.stringify(answer)), total);
+  }
+  for (const total of [hp.MAX_ANSWER_BYTES + 1, hp.MAX_ANSWER_BYTES + 2]) {
+    const answer = hp.hostPsAnswer(sized(total), scope, {});
+    assert.equal(answer.truncated, true, String(total));
+    assert.equal(answer.rows.length, 479);
+    assert.ok(Buffer.byteLength(JSON.stringify(answer)) <= hp.MAX_ANSWER_BYTES, String(total));
+  }
+});
+
 test('the query takes one of pid, pgid or self', () => {
   assert.deepEqual(hp.parseHostPsQuery(''), {});
   assert.deepEqual(hp.parseHostPsQuery('pid=42'), { pid: 42 });
