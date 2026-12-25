@@ -120,3 +120,15 @@ test('legacy cards retain their configured-command fallback and repeated saves a
   d.write = () => assert.fail('unchanged roster was written again');
   assert.equal(saveSeatModel(d, 'pam', model).status, 200);
 });
+
+test('a Claude seat can be set to every Claude model md-models lists, Opus 5.6 included', () => {
+  const { modelsOf, catalogProvidersWith } = load('src/core/engineModels.ts');
+  const models = modelsOf('claude', catalogProvidersWith(null), '').flatMap((m) => m.id ? [m.id] : []);
+  for (const requested of new Set([...models, 'claude-opus-5-6', 'claude-opus-5-6[1m]'])) {
+    const { d } = fixture();
+    const card = { ...d.snapshot.agents[0], provider: 'claude', command: 'claude --model old' };
+    Object.assign(d, { seat: { provider: 'claude' }, runs: [], models, snapshot: { agents: [card], archived: [], restorable: [], version: 1 } });
+    assert.equal(saveSeatModel(d, 'pam', requested).status, 200, requested);
+    assert.equal(d.snapshot.agents[0].model, requested);
+  }
+});
