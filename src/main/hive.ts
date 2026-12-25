@@ -5460,9 +5460,9 @@ export class HiveManager {
 
   private consecutiveCommitFailures = 0;
 
-  private gitFailureReason(command: string, error: string): string {
+  private gitFailureReason(command: string, error: string, limit = 240): string {
     const safe = redactSecrets(error.replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@'))
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 240);
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, limit);
     return `git ${command}: ${safe || 'no diagnostic returned'}`;
   }
 
@@ -5473,6 +5473,26 @@ export class HiveManager {
     this.routeMessage(this.normalize({
       to: 'god', act: 'inform', subject: 'Hive Git commits are failing',
       body: `Three consecutive hive commits failed. The last failure was during ${stage}. ${reason}. Check the app log and the hive Git index.`,
+    }, 'system'));
+  }
+
+  private lastRefusalNoticeAt = -Infinity;
+  private refusalsSinceNotice = 0;
+
+  /** AEON-5036: a refused commit is not retried and the next good commit resets the count above, so one
+   *  hook refusal between good commits reached nobody. Every refusal is logged with its paths; the
+   *  orchestrator hears at most once an hour, because the app commits every few seconds. */
+  private recordCommitRefusal(reason: string, files: string[]): void {
+    const paths = files.slice(0, 20);
+    this.appendLog({ kind: 'hive-commit-refused', reason, paths, pathCount: files.length });
+    const now = Date.now();
+    if (now - this.lastRefusalNoticeAt < 3_600_000) { this.refusalsSinceNotice++; return; }
+    const earlier = this.refusalsSinceNotice ? ` Refused since the last notice and only logged: ${this.refusalsSinceNotice}.` : '';
+    this.lastRefusalNoticeAt = now;
+    this.refusalsSinceNotice = 0;
+    this.routeMessage(this.normalize({
+      to: 'god', act: 'inform', subject: 'A hive Git commit was refused',
+      body: `The app's hive commit was refused and will not be retried, so these changes are not in Git: ${paths.join(', ') || 'the whole hive'}${files.length > paths.length ? ` and ${files.length - paths.length} more` : ''}. ${reason}.${earlier} Every refusal is a hive-commit-refused line in log.jsonl; the next notice is at least an hour away.`,
     }, 'system'));
   }
 
@@ -5591,6 +5611,7 @@ export class HiveManager {
         this.checkUntrackDeletions = untrack.length > 0;
       }
       let commit;
+      let files: string[] = [];
       if (!scopedPaths) {
         commit = await this.git(['commit', '-q', '-m', message], root);
       } else {
@@ -5599,7 +5620,7 @@ export class HiveManager {
         const diff = await this.git(['--literal-pathspecs', 'diff', '--cached', '--name-only',
           '--no-renames', '-z', '--', ...scopedPaths], root);
         if (!diff.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', diff.err || diff.out)); return; }
-        const files = [...new Set([...diff.out.split('\0').filter(Boolean), ...untrack])];
+        files = [...new Set([...diff.out.split('\0').filter(Boolean), ...untrack])];
         if (!files.length) {
           commit = { ok: false, out: 'nothing added to commit', err: '' };
         } else {
@@ -5638,11 +5659,16 @@ export class HiveManager {
         const status = await this.git(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths], root);
         if (status.ok && !status.out) return;
       }
-      if (/index\.lock|cannot lock ref/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
+      // Only Git's own lock error is transient. A hook that merely mentions a lock has refused.
+      if (/^(?:fatal|error): .*(?:index\.lock|cannot lock ref)/im.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
         await sleep(50 * (attempt + 1));
         continue;
       }
       this.recordCommitFailure(stage, reason);
+      // A timeout already has its own git-timeout line and is not a refusal.
+      if (!/^git timed out$/.test(commit.err)) {
+        this.recordCommitRefusal(this.gitFailureReason('commit', commit.err || commit.out, 600), files);
+      }
       console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, reason);
       return;
     }
