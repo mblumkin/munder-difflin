@@ -87,3 +87,93 @@ test('doCommit retries (not "gave up") on a real "nothing added to commit" race,
     `must retry through the race silently, not warn: ${JSON.stringify(warnings)}`
   );
 });
+
+test('AEON-5036: one commit refused by a pre-commit hook is tried once and reaches the log and the orchestrator', async (t) => {
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-commit-refused-'));
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  await hive.ensureAgent({ id: 'chief', name: 'Chief', provider: 'claude', cwd: home, isGod: true });
+  await hive.flushGit();
+  const root = path.join(home, 'hive');
+  const board = path.join(root, 'board.md');
+  const tries = path.join(home, 'tries');
+  const hook = path.join(root, '.git', 'hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  // The message names a lock on purpose: a hook's words must not read as Git's own lock error.
+  fs.writeFileSync(hook, `#!/bin/sh
+echo x >> "${tries}"
+echo 'REFUSED: gitlink staged token=fixture_private_value (not an index.lock problem)' >&2
+exit 1
+`, { mode: 0o755 });
+  const realWarn = console.warn;
+  console.warn = () => {};
+  t.after(() => { console.warn = realWarn; });
+  const edit = async () => {
+    fs.appendFileSync(board, 'edit\n');
+    hive.commit('board changed', [board]);
+    await hive.flushGit();
+  };
+  const seen = () => {
+    const inbox = path.join(root, 'agents', 'chief', 'inbox');
+    return {
+      events: fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+        .filter((e) => e.kind === 'hive-commit-refused'),
+      mail: fs.readdirSync(inbox).filter((f) => f.endsWith('.json'))
+        .map((f) => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')))
+        .filter((m) => m.subject === 'A hive Git commit was refused')
+    };
+  };
+
+  await edit();
+  assert.equal(fs.readFileSync(tries, 'utf8'), 'x\n', 'a refusal that cannot change is not retried');
+  let { events, mail } = seen();
+  assert.equal(events.length, 1);
+  assert.equal(mail.length, 1);
+  for (const text of [events[0].reason, mail[0].body]) {
+    assert.match(text, /REFUSED: gitlink staged/);
+    assert.doesNotMatch(text, /fixture_private_value/);
+  }
+  assert.ok(events[0].paths.includes('board.md'));
+  assert.match(mail[0].body, /board\.md/);
+
+  // The next refusal in the hour is logged and sends no second message.
+  await edit();
+  ({ events, mail } = seen());
+  assert.equal(events.length, 2);
+  assert.equal(mail.length, 1);
+
+  // An hour on, the notice counts the one that was only logged.
+  hive.lastRefusalNoticeAt -= 3_600_000;
+  await edit();
+  ({ events, mail } = seen());
+  assert.equal(events.length, 3);
+  assert.equal(mail.length, 2);
+  assert.ok(mail.some((m) => /only logged: 1\./.test(m.body)));
+
+  // Control: a guard that answers "nothing to commit" is a no-op, as before.
+  fs.writeFileSync(hook, "#!/bin/sh\necho 'nothing to commit' >&2\nexit 1\n", { mode: 0o755 });
+  await edit();
+  ({ events, mail } = seen());
+  assert.equal(events.length, 3);
+  assert.equal(mail.length, 2);
+
+  // A guard that prints a routine line and then outlives the limit is a timeout, not a refusal.
+  const { gitTimeoutMs, gitKillGraceMs } = hive;
+  hive.gitTimeoutMs = 2000;
+  hive.gitKillGraceMs = 200;
+  fs.writeFileSync(hook, "#!/bin/sh\necho 'guard: unstaged registry.json' >&2\nexec sleep 10\n", { mode: 0o755 });
+  await edit();
+  Object.assign(hive, { gitTimeoutMs, gitKillGraceMs });
+  assert.match(fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8'), /"git-timeout".*commit -q -m board changed/);
+  ({ events, mail } = seen());
+  assert.equal(events.length, 3);
+  assert.equal(mail.length, 2);
+
+  // Control: with the hook gone the same edit commits and nothing new is reported.
+  fs.rmSync(hook);
+  await edit();
+  ({ events, mail } = seen());
+  assert.equal(events.length, 3);
+  assert.equal(mail.length, 2);
+  assert.equal(spawnSync('git', ['log', '-1', '--format=%s'], { cwd: root, encoding: 'utf8' }).stdout.trim(), 'board changed');
+});
