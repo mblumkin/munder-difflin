@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const makeTempDir = require('./temp-dir.cjs');
 const { spawn, spawnSync } = require('node:child_process');
 const hp = require('./load-ts.cjs')('src/main/hostPs.ts');
 const { IntegrationBroker } = require('./load-ts.cjs')('src/main/integrationBroker.ts');
@@ -175,7 +176,7 @@ test('every call writes one audit line, refused or not', async () => {
 });
 
 test('floor holders are read from the ticket queue and the floor hold', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hostps-'));
+  const root = makeTempDir(path.join(os.tmpdir(), 'hostps-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'locks', 'gate-queue'), { recursive: true });
   fs.writeFileSync(path.join(root, 'locks', 'gate-queue', '1-41.member'), 'pid=41\nagent=Jim\nwhat=node x pid=99\n');
