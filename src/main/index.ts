@@ -127,6 +127,7 @@ import { CostLedgerTotals } from './costLifetime';
 import { analytics, isRendererMessageSurface } from './analytics';
 import type { SpawnFailReason } from './analytics';
 import { IntegrationBroker } from './integrationBroker';
+import { HostPsLimiter, floorPids, hostPsRequest, hostPsRoots, readHostPs, type HostPsDeps } from './hostPs';
 import { integrationList, type WebhookListInput } from '../shared/integrationList';
 import { integrationActivity, refusalGate } from './integrationActivity';
 import { BrokerGrants } from './brokerAccess';
@@ -1403,6 +1404,22 @@ const engineModels = createEngineModels({
 // about it and across model reports from the PTY that is still on its old model.
 const savedSeatModels = new Map<string, { provider: 'codex' | 'claude'; model: string; previous?: string }>();
 hookServer.modelSavedForNextStart = id => savedSeatModels.has(id);
+/** AEON-4893: GET /host/ps. Only the office's processes: the app's own
+ *  descendants, floor holders, and commands naming the harness home, a seat's
+ *  folder or the Claude temp folders (main/hostPs.ts). */
+const hostPsDeps: HostPsDeps = {
+  read: () => readHostPs(),
+  scope: async () => {
+    const uid = process.getuid?.() ?? -1;
+    const root = hive.root();
+    let cwds: (string | undefined)[] = [];
+    try { cwds = Object.values(hive.registry().agents).flatMap(a => [a.cwd, a.startDir]); } catch { /* hive not bootstrapped yet */ }
+    const home = readConfig().harnessHome ?? (root ? dirname(root) : null);
+    return { appPid: process.pid, uid, roots: hostPsRoots(home, cwds, uid, homedir()), floorPids: await floorPids(root) };
+  },
+  limiter: new HostPsLimiter(),
+  log: (event) => { try { hive.appendLog({ ...event }); } catch { /* hive not bootstrapped yet */ } }
+};
 const integrationBroker = new IntegrationBroker({
   getRecord: integrations.getRecord,
   // 0.5.8: GET /integrations names the webhooks that bring messages in.
@@ -1414,6 +1431,7 @@ const integrationBroker = new IntegrationBroker({
   limits: async () => limitsAnswer(await usageLimits.read(), 'this computer', (id) => hive.registry().agents[id]?.name),
   // 0.5.8 (hire-defaults-058): md-models. The engines, which are installed and signed in here, and their models.
   models: () => engineModels.read(),
+  hostPs: (pty, search) => hostPsRequest(ptyToAgent.get(pty) ?? pty, search, hostPsDeps, ptyManager.pidOf(pty)),
   seatModel: async (pty, raw) => {
     const godId = hive.registry().godId;
     if (!godId || ptyToAgent.get(pty) !== godId) {
