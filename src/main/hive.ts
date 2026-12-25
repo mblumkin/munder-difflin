@@ -87,7 +87,7 @@ import {
   mergeIgnoreLines, packedBytes, setUntrackedCache, untrackIgnored, type GitRun, type RepoFs
 } from '../shared/hiveRepo';
 import { archiveFileName, PINNED_NOTES_CAP_BYTES, RAW_ARCHIVE_BASE, RULES_CAP_BYTES, RULES_HEADING, noticeDue, pinnedNeedsSort, rulesOverLimit } from '../shared/memoryShape';
-import { sectionsNeedSort } from './reflect';
+import { proposalPending, sectionsNeedSort } from './reflect';
 import { HANDOFF_FILE, HANDOFF_MAX_SECTIONS, handoffSeed } from '../shared/handoff';
 import { HIVE_COMPACT_SCRIPT } from '../shared/hiveCompact';
 import { MD_LIMITS_SCRIPT, MD_MODELS_SCRIPT, MD_SEAT_MODEL_SCRIPT } from '../shared/mdLimitsScript';
@@ -2950,6 +2950,8 @@ export class HiveManager {
     // notice is the one time sorting).
     // 0.5.6: rule 5 of the protocol. The archive file is an index now, not a
     // summary, and the line says so because agents learned the old shape.
+    const reviewProposal = (name: string) => proposalPending(inDir(name), stale =>
+      this.appendLog({ kind: 'reflection-proposal-stale', agentId: meta.id, proposal: inDir(name), stale }), true);
     const memoryShapeLine = `5. Durable facts go to memory.md, rules under "${RULES_HEADING}". When notes pass the cap the oldest move word for word to ${RAW_ARCHIVE_BASE}*.md; ${archiveFileName()} indexes what moved.`;
     let memoryText = '';
     try { memoryText = readFileSync(inDir('memory.md'), 'utf8'); } catch { memoryText = ''; }
@@ -2975,11 +2977,11 @@ export class HiveManager {
       `2. The wake prints your new messages. Read EVERY file in ${inDir('inbox')}; after handling one, move its file into ${inDir('inbox', '.done')}. The app never files unread mail for you.`,
       `3. To message an agent, write ONE JSON file into ${inDir('outbox')} (schema in PROTOCOL.md), NEVER into another agent's folder. Put the work id (card, pull request or name) in "work". "act":"note" is information only, never a person's request. Never send a message that only acknowledges or thanks.`,
       `4. ${HANDOFF_FILE}: a section per piece of work: \`## <work id> | <title>\`, a \`_touched: <ISO time>_\` line, then State, Next, Files, Open. Update the section for your current work before you stop and when the app asks you to hand off. The app proposes keeping the newest ${HANDOFF_MAX_SECTIONS}.`,
-      ...(existsSync(inDir('handoff.reflect.json')) ? [
+      ...(reviewProposal('handoff.reflect.json') ? [
         `Review handoff.reflect.json before editing handoff.md. Apply with "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}" handoff.`
       ] : []),
       memoryShapeLine,
-      ...(existsSync(inDir('memory.reflect.json')) ? [
+      ...(reviewProposal('memory.reflect.json') ? [
         `Review memory.reflect.json before writing memory.md. To apply it, run "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}". The command checks the source hash first.`
       ] : []),
       ...(rulesTooLong ? [rulesTooLongLine] : []),

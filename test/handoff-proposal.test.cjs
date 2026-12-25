@@ -33,3 +33,27 @@ test('handoff publication preserves a concurrent append and the owner can apply 
   assert.match(kept, /concurrent note/);
   assert.doesNotMatch(kept, /## work-0 \|/);
 });
+
+test('the wake offers only current handoff and memory proposals', async t => {
+  const { HiveManager } = load('src/main/hive.ts');
+  const home = require('./temp-dir.cjs')(path.join(os.tmpdir(), 'wake-proposal-'));
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  const meta = { id: 'worker-1', name: 'Reader', provider: 'claude', cwd: home };
+  const wake = async () => (await hive.ensureAgent(meta, {})).args.join('\n');
+  await wake();
+  const dir = path.join(home, 'hive', 'agents', meta.id);
+  for (const name of ['handoff', 'memory']) {
+    const source = name + '.md';
+    const bytes = fs.readFileSync(path.join(dir, source));
+    const sourceSha256 = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+    fs.writeFileSync(path.join(dir, name + '.reflect.json'), JSON.stringify({ source, sourceSha256, text: 'proposal' }));
+  }
+  const fresh = await wake();
+  assert.match(fresh, /Review handoff\.reflect\.json/);
+  assert.match(fresh, /Review memory\.reflect\.json/);
+  for (const name of ['handoff', 'memory']) fs.appendFileSync(path.join(dir, name + '.md'), 'new work\n');
+  const stale = await wake();
+  assert.doesNotMatch(stale, /Review (handoff|memory)\.reflect\.json/);
+  for (const name of ['handoff', 'memory']) assert.ok(fs.existsSync(path.join(dir, name + '.reflect.json.stale')));
+});

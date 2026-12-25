@@ -44,18 +44,23 @@ import {
 } from '../shared/memoryShape';
 
 /** Preserve a damaged proposal for inspection before planning from the source again. */
-export function proposalPending(path: string, onStale: (stale: string) => void): boolean {
+export function proposalPending(path: string, onStale: (stale: string) => void, forReview = false): boolean {
   let text: string;
   try { text = readFileSync(path, 'utf8'); } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+    return !forReview && (error as NodeJS.ErrnoException).code !== 'ENOENT';
   }
   try {
     const plan = JSON.parse(text);
     if (plan?.source === basename(path).replace('.reflect.json', '.md') &&
-        typeof plan.text === 'string' && /^[a-f0-9]{64}$/.test(plan.sourceSha256)) return true;
+        typeof plan.text === 'string' && /^[a-f0-9]{64}$/.test(plan.sourceSha256)) {
+      if (!forReview) return true;
+      let source: Buffer;
+      try { source = readFileSync(join(dirname(path), plan.source)); } catch { return false; }
+      if (createHash('sha256').update(source).digest('hex') === plan.sourceSha256) return true;
+    }
   } catch { /* malformed JSON */ }
   const stale = existsSync(path + '.stale') ? path + '.' + randomUUID() + '.stale' : path + '.stale';
-  try { renameSync(path, stale); } catch { return true; }
+  try { renameSync(path, stale); } catch { return !forReview; }
   onStale(stale);
   return false;
 }
