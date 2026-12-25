@@ -2891,8 +2891,12 @@ export class HiveManager {
     const automationsLine = 'AUTOMATIONS: "scheduled mission", "schedule", "automation", "cron job", "recurring task" and similar words all mean the app\'s Triggers section. Schedules and webhooks live there, never in a system cron or a CLI scheduler, and each one starts the moment it is saved and switched on, with no restart.';
     // Item 13: state the build, so anything that differs between a packaged app
     // and a local dev run (umask being the one that bit us) is visible.
+    const whatsNew = inDir('.claude', 'skills', 'whats-new', 'SKILL.md');
+    const changesHint = rt && existsSync(whatsNew)
+      ? ` What this version changed for you: ${whatsNew}; read it when asked what is new or when something seems unfamiliar.`
+      : '';
     const runtimeLine = rt
-      ? `RUNNING BUILD: Munder Difflin v${rt.version}, ${rt.packaged ? 'packaged app' : 'local dev build'}${rt.appPath ? `, from ${rt.appPath}` : ''}. Say this version when asked which one is running; do not assume behaviour from an older one. A local dev build inherits the launching shell's environment (umask included) and a packaged app does not, so file modes and env can differ. log.jsonl records an app-start event on every launch; that is how you spot a restart or a build switch. What this version changed for you: ${inDir('.claude', 'skills', 'whats-new', 'SKILL.md')}; read it when asked what is new or when something seems unfamiliar.`
+      ? `RUNNING BUILD: Munder Difflin v${rt.version}, ${rt.packaged ? 'packaged app' : 'local dev build'}${rt.appPath ? `, from ${rt.appPath}` : ''}. Say this version when asked which one is running; do not assume behaviour from an older one. A local dev build inherits the launching shell's environment (umask included) and a packaged app does not, so file modes and env can differ. log.jsonl records an app-start event on every launch; that is how you spot a restart or a build switch.${changesHint}`
       : '';
 
     // The orchestrator's brief: numbered, one rule per line.

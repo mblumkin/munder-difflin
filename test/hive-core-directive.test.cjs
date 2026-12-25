@@ -30,3 +30,20 @@ for (const [label, meta] of [['god', { isGod: true }], ['worker', {}], ['assista
     assert.ok(prompt.includes('Walking past it is prohibited'));
   });
 }
+
+test('AEON-4732: the boot prompt only points at an installed whats-new skill', async (t) => {
+  const home = makeTempDir(path.join(os.tmpdir(), 'md-whats-new-'));
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  hive.setRuntimeInfo({ version: '0.5.37', packaged: true });
+  const agent = { id: 'worker-1', name: 'X', provider: 'claude', cwd: home };
+  const prompt = async () => promptOf(await hive.ensureAgent(agent, {}));
+  const skill = path.join(home, 'hive', 'agents', agent.id, '.claude', 'skills', 'whats-new', 'SKILL.md');
+  const initial = await prompt();
+  assert.match(initial, /RUNNING BUILD: Munder Difflin v0\.5\.37/);
+  assert.equal(fs.existsSync(skill), false);
+  assert.ok(!initial.includes('What this version changed for you'));
+  fs.mkdirSync(path.dirname(skill), { recursive: true });
+  fs.writeFileSync(skill, '# Changes');
+  assert.ok((await prompt()).includes(skill));
+});
