@@ -68,3 +68,62 @@ test('a fast commit queued behind a slow one warns for time spent waiting', asyn
   assert.match(warnings()[0], /commit queue latency 1200ms/);
   assert.match(warnings()[1], /commit queue latency 1201ms/);
 });
+
+test('AEON-4997: samples are at most hourly and only the newest 50 are kept', async t => {
+  const fs = require('node:fs');
+  const { hive, sample } = fixture(t, [1000, 1000 + 59 * 60_000, 1000 + 60_000]);
+  const dir = path.join(hive.root(), 'diagnostics');
+  fs.mkdirSync(dir, { recursive: true });
+  const name = i => `commit-latency-2026-01-01T00-00-00-${String(i).padStart(3, '0')}Z.sample.txt`;
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(dir, name(i)), 'old');
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'someone else\'s file');
+  const samples = () => fs.readdirSync(dir).filter(f => f.startsWith('commit-latency-')).sort();
+  let finish;
+  sample.mock.mockImplementation((command, args, done) => {
+    // Named after the seeded files whatever the mocked clock says.
+    fs.writeFileSync(path.join(dir, name(100)), args[0]);
+    finish = done;
+  });
+  hive.commit('slow 1');
+  await hive.flushGit();
+  assert.equal(sample.mock.callCount(), 1);
+  finish(null);
+  for (let i = 0; i < 200 && samples().length > 50; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(samples().length, 50);
+  assert.equal(samples()[0], name(11), 'the oldest go first');
+  assert.equal(samples().at(-1), name(100), 'the new sample stays');
+  assert.ok(fs.existsSync(path.join(dir, 'notes.txt')), 'only the app\'s own samples are removed');
+
+  hive.commit('slow 2, 59 minutes and a second later');
+  await hive.flushGit();
+  assert.equal(sample.mock.callCount(), 1, 'inside the hour');
+  hive.commit('slow 3');
+  await hive.flushGit();
+  assert.equal(sample.mock.callCount(), 2, 'past the hour');
+});
+
+test('AEON-4997: the slow commit count is logged and sent to the orchestrator once a day', async t => {
+  const day = 24 * 3_600_000;
+  const { hive } = fixture(t, [10, 1500, 4200, day, 10, day, day]);
+  const events = [], mail = [];
+  hive.appendLog = e => events.push(e);
+  hive.routeMessage = m => mail.push(m);
+  hive.commitDay.since = Date.now();
+  for (let i = 0; i < 3; i++) { hive.commit('x'); await hive.flushGit(); }
+  assert.deepEqual([events, mail], [[], []], 'nothing before the day is over');
+  hive.commit('x');
+  await hive.flushGit();
+  assert.deepEqual(events, [{ kind: 'hive-commit-slow', commits: 4, slow: 3, slowestMs: day, hours: 24 }]);
+  assert.equal(mail.length, 1);
+  assert.equal(mail[0].to, 'god');
+  assert.match(mail[0].subject, /3 of 4 in 24 h/);
+  hive.commit('x');
+  await hive.flushGit();
+  assert.equal(mail.length, 1, 'once a day');
+  // Control: a day whose only commit was fast sends nothing.
+  hive.commitDay = { since: Date.now() - day, commits: 0, slow: 0, slowestMs: 0 };
+  hive.doCommit = async () => {};
+  hive.commit('x');
+  await hive.flushGit();
+  assert.equal(mail.length, 1);
+});
