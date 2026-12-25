@@ -1826,12 +1826,10 @@ export class HiveManager {
     if (!cwd.valid) {
       this.appendLog({ kind: 'cwd_invalid', agentId: meta.id, cwd: meta.cwd, issue: cwd.issue });
     }
-    // AEON-2495: scoped like every other commit. A bare `add -A` here staged the whole hive (594
-    // untracked files at the time), and a timed-out add left the shared index half staged.
-    // Everything this method writes is under the agent's own dir (identity, memory, cursor,
-    // the bundled-skills tree) plus registry.json; `git add -- <dir>` stages the dir's adds,
-    // edits and deletions alike, so nothing has to be enumerated file by file.
-    this.commit(`hive: register ${meta.id}`, [dir, join(root, 'registry.json')]);
+    // AEON-4555: save the seat before walking its potentially large work folder.
+    // Keep the normal registration sweep for other tracked files and deletions.
+    this.commit(`hive: identity and memory ${meta.id}`, [identity, memory], { seat: meta, exact: true });
+    this.commit(`hive: register ${meta.id}`, [dir, join(root, 'registry.json')], { seat: meta });
 
     const env: Record<string, string> = {
       AGENT_ID: meta.id,
@@ -5108,6 +5106,14 @@ export class HiveManager {
         if (timedOut) {
           // AEON-2495: a timeout used to leave no trace, so a half-staged index had no cause on record.
           try { this.appendLog({ kind: 'git-timeout', message: `git timed out after ${timeoutMs} ms: git ${gitCommandLine(args)}` }); } catch { /* best-effort */ }
+          const seat = this.pendingSeatWarning;
+          if (seat) {
+            this.pendingSeatWarning = undefined; // one notice across staging retries
+            try {
+              this.emitDegraded(seat.id, seat.name, 'git-timeout',
+                'Saving this seat to Git timed out. Changes may still be on disk only. Check the hive Git status.');
+            } catch { /* a closed window must not stall the Git queue */ }
+          }
           settle({ ok: false, out, err: err || 'git timed out' });
           return;
         }
@@ -5426,7 +5432,7 @@ export class HiveManager {
    *  exactly which files it touched, passing them here scopes `git add` to
    *  just those paths instead of `-A`, closing the granularity blur two
    *  `commit()` calls fired in the same synchronous burst used to cause (see
-   *  `gitQueue`'s doc comment for the mechanism). `doCommit` always adds
+   *  `gitQueue`'s doc comment for the mechanism). `doCommit` normally adds
    *  `log.jsonl` to a passed `paths` automatically — every migrated call
    *  site logs via `appendLog` right before calling this, so requiring each
    *  one to repeat the same path would just invite the one omission that
@@ -5462,18 +5468,23 @@ export class HiveManager {
    *  "for every commit" scope) rather than only successful ones. */
   // paths is required: every caller names what it wrote (AEON-1522/2495). Only the init commit, which
   // calls doCommit directly, may stage the whole tree.
-  commit(message: string, paths: string[]): void {
+  commit(message: string, paths: string[], options?: { seat: { id: string; name: string }; exact?: boolean }): void {
     const t0 = Date.now();
     this.enqueueGit(async () => {
       try {
-        await this.doCommit(message, paths);
+        this.pendingSeatWarning = options?.seat;
+        await this.doCommit(message, paths, options?.exact);
       } finally {
+        this.pendingSeatWarning = undefined;
         this._checkCommitLatency(t0);
       }
     });
   }
 
   private consecutiveCommitFailures = 0;
+
+  // Only the current serialized commit can own this notice.
+  private pendingSeatWarning?: { id: string; name: string };
 
   private gitFailureReason(command: string, error: string): string {
     const safe = redactSecrets(error.replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@'))
@@ -5495,7 +5506,7 @@ export class HiveManager {
   // a path there leaves the earlier add in the shared index, even on refusal.
   // Stage from HEAD in a private index instead. Hold the normal index lock so
   // another writer cannot commit the old index against our new HEAD.
-  private async doCommit(message: string, paths?: string[]): Promise<void> {
+  private async doCommit(message: string, paths?: string[], exact = false): Promise<void> {
     const root = this.root();
     if (!root || !existsSync(join(root, '.git'))) return;
     const gitDir = gitDirsOf(root)?.own || join(root, '.git');
@@ -5553,7 +5564,7 @@ export class HiveManager {
           const exclude = staged.out.split('\0').filter(Boolean).map(file => ':(top,literal,exclude)' + file);
           writeFileSync(keep, ['.', ...exclude].join('\0') + '\0');
         }
-        if (!await this.commitPrivate(root, message, paths, env)) return;
+        if (!await this.commitPrivate(root, message, paths, env, exact)) return;
         // Reconcile only the locked copy with the actual post-hook HEAD.
         // No worktree writes. A refused commit never reaches publication.
         if (staged.out) {
@@ -5580,7 +5591,7 @@ export class HiveManager {
   }
 
   private async commitPrivate(root: string, message: string, paths: string[] | undefined,
-                              env: NodeJS.ProcessEnv): Promise<true | void> {
+                              env: NodeJS.ProcessEnv, exact = false): Promise<true | void> {
     const run = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
     await this.untrackCostLedger(root, env);
     await this.untrackCodexHomes(root, env);
@@ -5590,7 +5601,7 @@ export class HiveManager {
     // fails that check (found live: it misclassified as "vanished", routing it through
     // `git rm --cached` instead of `git add` and actually UNSTAGING a previously-committed
     // log.jsonl on every migrated commit — a real, silent regression, not hypothetical).
-    const scopedPaths = paths !== undefined ? [...new Set([...paths, join(root, 'log.jsonl')])] : null;
+    const scopedPaths = paths !== undefined ? [...new Set(exact ? paths : [...paths, join(root, 'log.jsonl')])] : null;
     let stage = 'staging';
     let reason = '';
     for (let attempt = 0; attempt < 5; attempt++) {

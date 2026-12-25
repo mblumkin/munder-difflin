@@ -193,3 +193,35 @@ test('AEON-4802: an earlier staged registry edit survives registration without s
   assert.equal(staged(root), 'registry.json');
   assert.equal(git(root, 'rev-parse', ':registry.json'), saved);
 });
+
+test('AEON-4555: a slow seat add cannot strand identity or memory and the floor gets one warning', async (t) => {
+  const { hive, root } = await hiveWithStrays(t);
+  // This hive opts memory into history. Fresh installs keep it local.
+  fs.appendFileSync(path.join(root, '.gitignore'), '\n!/agents/*/memory.md\n');
+  const dir = path.join(root, 'agents', 'slow-seat');
+  fs.mkdirSync(path.join(dir, 'wip'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'wip', 'example.txt'), 'pending');
+  fs.writeFileSync(path.join(dir, 'memory.md'), 'new memory');
+  git(root, 'add', '--', 'stray-root.txt');
+  const slow = path.join(root, '..', 'slow-add.cjs');
+  fs.writeFileSync(slow, `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`, { mode: 0o755 });
+  const real = hive.git.bind(hive);
+  let delayed = 0, first;
+  hive.git = async (args, ...rest) => {
+    if (args[0] !== 'add' || !args.includes(dir)) return real(args, ...rest);
+    if (!delayed++) first = committed(root).slice(1).sort();
+    const bin = hive.gitBin;
+    try { hive.gitBin = slow; return await real(args, root, 150); }
+    finally { hive.gitBin = bin; }
+  };
+  await hive.ensureAgent({ id: 'slow-seat', name: 'Slow', cwd: os.tmpdir() });
+  await hive.flushGit();
+  assert.ok(delayed);
+  assert.deepEqual(first, ['identity.md', 'memory.md'].map(f => 'agents/slow-seat/' + f));
+  assert.equal(git(root, 'show', 'HEAD:agents/slow-seat/memory.md'), 'new memory');
+  assert.equal(staged(root), 'stray-root.txt');
+  const notices = hive.takeDegraded().filter(n => n.reason === 'git-timeout');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].agentId, 'slow-seat');
+  assert.match(notices[0].message, /timed out/i);
+});
