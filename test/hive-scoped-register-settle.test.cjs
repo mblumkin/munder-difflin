@@ -124,3 +124,72 @@ test('a git command that times out is recorded in log.jsonl with the command', a
   assert.ok(timeout, `no git-timeout event in log.jsonl: ${events.map((e) => e.kind).join(', ')}`);
   assert.match(timeout.message, /git timed out after 2000 ms: git .*commit -q -m hive: slow one/);
 });
+
+test('AEON-4802: a router guard can drop the registered seat without leaving it staged', async (t) => {
+  const { hive, root } = await hiveWithStrays(t);
+  const hooks = path.join(root, '.git', 'hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.mkdirSync(path.join(root, 'locks'), { recursive: true });
+  git(root, 'config', 'core.hooksPath', '.git/hooks');
+  // AEON-817 retains only log.jsonl for Hive commits. Allow replay with the
+  // deployed hook as well as this self-contained version of its reset.
+  const guard = process.env.AEON_817_GUARD;
+  if (guard) fs.copyFileSync(guard, path.join(hooks, 'guard'));
+  fs.writeFileSync(path.join(hooks, 'pre-commit'), guard ? '#!/bin/sh\n. .git/hooks/guard\n' :
+    `#!/bin/sh
+set -e
+if [ "$GIT_AUTHOR_NAME" = Hive ]; then
+  git reset -q HEAD -- . ':(exclude)log.jsonl'
+  git diff --cached --quiet HEAD -- && exit 1
+fi
+exit 0
+`, { mode: 0o755 });
+  assert.equal(staged(root), '');
+  await hive.ensureAgent({ id: 'guarded', name: 'Guarded', cwd: os.tmpdir() });
+  await hive.flushGit();
+  assert.deepEqual(committed(root), ['hive: register guarded', 'log.jsonl']);
+  assert.equal(staged(root), '');
+  assert.ok(fs.existsSync(path.join(root, 'agents', 'guarded', 'memory.md')));
+
+  const alternate = path.join(root, '.git', 'alternate');
+  fs.copyFileSync(path.join(root, '.git', 'index'), alternate);
+  fs.appendFileSync(path.join(root, 'registry.json'), '\n');
+  git(root, 'add', '--', 'registry.json', 'stray-root.txt');
+  git(root, 'rm', '--cached', 'bin/foreign.cjs');
+  const original = git(root, 'rev-parse', ':stray-root.txt');
+  fs.appendFileSync(path.join(root, 'stray-root.txt'), 'later edit\n');
+  const snapshot = () => git(root, 'diff', '--cached', '--no-renames', '--raw', '--no-abbrev');
+  const before = snapshot();
+  const inherited = process.env.GIT_INDEX_FILE;
+  try {
+    process.env.GIT_INDEX_FILE = alternate;
+    await hive.ensureAgent({ id: 'second', name: 'Second', cwd: os.tmpdir() });
+    await hive.flushGit();
+  } finally {
+    if (inherited === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = inherited;
+  }
+  assert.deepEqual(committed(root), ['hive: register second', 'log.jsonl']);
+  assert.equal(snapshot(), before);
+  const head = git(root, 'rev-parse', 'HEAD');
+  fs.appendFileSync(path.join(root, 'board.md'), 'guarded edit\n');
+  hive.commit('guard refuses all paths', [path.join(root, 'board.md')]);
+  await hive.flushGit();
+  assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+  assert.equal(snapshot(), before);
+  assert.equal(git(root, 'rev-parse', ':stray-root.txt'), original);
+});
+
+test('AEON-4802: an earlier staged registry edit survives registration without staging other files', async (t) => {
+  const { hive, root } = await hiveWithStrays(t);
+  const registry = path.join(root, 'registry.json');
+  fs.appendFileSync(registry, '\n');
+  git(root, 'add', '--', 'registry.json');
+  const saved = git(root, 'rev-parse', ':registry.json');
+  assert.equal(staged(root), 'registry.json');
+  await hive.ensureAgent({ id: 'overlap', name: 'Overlap', cwd: os.tmpdir() });
+  await hive.flushGit();
+  assert.equal(committed(root)[0], 'hive: register overlap');
+  assert.equal(staged(root), 'registry.json');
+  assert.equal(git(root, 'rev-parse', ':registry.json'), saved);
+});

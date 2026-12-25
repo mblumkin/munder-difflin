@@ -29,10 +29,10 @@ import { PendingNotices, type DegradedNotice } from './degradedPending';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync,
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
-  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync
+  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, constants
 } from 'node:fs';
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { codexGuardHooksToml, readClaudeGuards } from './codexGuardHooks';
 import { grokThemeEnv } from '../shared/grokTheme';
 import { redactSecrets } from '../shared/redactSecrets';
@@ -5137,14 +5137,14 @@ export class HiveManager {
    * separate untrack pass: they inherit the ignored active path and match the
    * same wildcard after rotation.
    */
-  private async untrackCostLedger(root: string): Promise<void> {
+  private async untrackCostLedger(root: string, env: NodeJS.ProcessEnv): Promise<void> {
     if (this.untrackedCostLedger) return;
     this.untrackedCostLedger = true;
     // Probe before mutating: `rm --cached` on a repo that never tracked it
     // would still rewrite the index on every launch, inside the retry path.
-    const tracked = await this.git(['ls-files', '--', 'cost-ledger.jsonl'], root);
+    const tracked = await this.git(['ls-files', '--', 'cost-ledger.jsonl'], root, this.gitTimeoutMs, env);
     if (!tracked.ok || !tracked.out.trim()) return;
-    await this.git(['rm', '--cached', '-q', '--ignore-unmatch', '--', 'cost-ledger.jsonl'], root);
+    await this.git(['rm', '--cached', '-q', '--ignore-unmatch', '--', 'cost-ledger.jsonl'], root, this.gitTimeoutMs, env);
     console.warn('[hive] untracked the cost ledger from the hive repo');
   }
 
@@ -5164,7 +5164,7 @@ export class HiveManager {
    * `.codex` path from the index. The files stay on disk, so `codex --resume`
    * is unaffected; only their history stops.
    */
-  private async untrackCodexHomes(root: string): Promise<void> {
+  private async untrackCodexHomes(root: string, env: NodeJS.ProcessEnv): Promise<void> {
     if (this.untrackedCodexHomes) return;
     this.untrackedCodexHomes = true;
     const agentsDir = join(root, 'agents');
@@ -5174,9 +5174,9 @@ export class HiveManager {
     } catch { /* best-effort */ }
     // Probe before mutating: `rm --cached` on a clean repo would still rewrite
     // the index on every launch, and this runs inside the commit retry path.
-    const tracked = await this.git(['ls-files', '--', 'agents/*/.codex'], root);
+    const tracked = await this.git(['ls-files', '--', 'agents/*/.codex'], root, this.gitTimeoutMs, env);
     if (!tracked.ok || !tracked.out.trim()) return;
-    await this.git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', 'agents/*/.codex'], root);
+    await this.git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', 'agents/*/.codex'], root, this.gitTimeoutMs, env);
     console.warn('[hive] untracked previously-committed Codex homes from the hive repo');
   }
 
@@ -5491,58 +5491,99 @@ export class HiveManager {
     }, 'system'));
   }
 
-  /** Publish staged removals even for ignored files still on disk. A path-limited
-   *  porcelain commit would read those files back from the worktree. Build this
-   *  rare migration's tree from the captured parent and the named index entries; publish
-   *  only if HEAD still names that parent. Hooks see the proposed index. */
-  private async commitUntracking(root: string, message: string, dir: string, pathspec: string) {
-    const gitDir = gitDirsOf(root)?.own || join(root, '.git');
-    const operation = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].find((file) => existsSync(join(gitDir, file)));
-    if (operation) return { ok: false, out: '', err: 'cannot make a partial commit during ' + operation };
-    const msg = join(dir, 'message');
-    const env = {
-      ...process.env, GIT_INDEX_FILE: join(dir, 'index'),
-      GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'Hive',
-      GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'hive@local'
-    };
-    const isolated = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
-    const parent = await this.git(['rev-parse', 'HEAD'], root);
-    if (!parent.ok) return parent;
-    const base = parent.out.trim();
-    const snapshot = await this.git(['write-tree'], root);
-    if (!snapshot.ok) return snapshot;
-    const seeded = await isolated(['read-tree', base]);
-    if (!seeded.ok) return seeded;
-    const applied = await isolated(['restore', '--source=' + snapshot.out.trim(),
-      '--staged', '--pathspec-from-file=' + pathspec, '--pathspec-file-nul']);
-    if (!applied.ok) return applied;
-    writeFileSync(msg, message + '\n');
-    for (const [hook, ...args] of [['pre-commit'], ['prepare-commit-msg', msg, 'message'], ['commit-msg', msg]]) {
-      const checked = await isolated(['hook', 'run', '--ignore-missing', hook, '--', ...args]);
-      if (!checked.ok) return checked;
-    }
-    const tree = await isolated(['write-tree']);
-    if (!tree.ok) return tree;
-    const previous = await this.git(['rev-parse', base + '^{tree}'], root);
-    if (!previous.ok) return previous;
-    if (tree.out.trim() === previous.out.trim()) return { ok: false, out: 'nothing to commit', err: '' };
-    const commit = await isolated(['commit-tree', tree.out.trim(), '-p', base, '-F', msg]);
-    if (!commit.ok) return commit;
-    const published = await this.git(['update-ref', '-m', 'commit: ' + message.split('\n')[0],
-      'HEAD', commit.out.trim(), base], root);
-    if (published.ok) await isolated(['hook', 'run', '--ignore-missing', 'post-commit']);
-    return published;
-  }
-
-  // Probe on startup as well: a previous process may have staged the migration
-  // and exited before committing. Stop probing once the removals have landed.
-  private checkUntrackDeletions = true;
-
+  // AEON-4802: --only hands pre-commit a second index. A guard that removes
+  // a path there leaves the earlier add in the shared index, even on refusal.
+  // Stage from HEAD in a private index instead. Hold the normal index lock so
+  // another writer cannot commit the old index against our new HEAD.
   private async doCommit(message: string, paths?: string[]): Promise<void> {
     const root = this.root();
     if (!root || !existsSync(join(root, '.git'))) return;
-    await this.untrackCostLedger(root);
-    await this.untrackCodexHomes(root);
+    const gitDir = gitDirsOf(root)?.own || join(root, '.git');
+    const index = join(gitDir, 'index');
+    const lock = index + '.lock';
+    for (let attempt = 0; ; attempt++) {
+      this.clearStaleLock(root);
+      try {
+        if (existsSync(index)) copyFileSync(index, lock, constants.COPYFILE_EXCL);
+        else writeFileSync(lock, '', { flag: 'wx' });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt === 4) {
+          this.recordCommitFailure('staging', this.gitFailureReason('index.lock', String(error)));
+          return;
+        }
+        await sleep(50 * (attempt + 1));
+      }
+    }
+    let published = false;
+    try {
+      const operation = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].find(file => existsSync(join(gitDir, file)));
+      if (operation) {
+        this.recordCommitFailure('commit', 'cannot make a partial commit during ' + operation);
+        return;
+      }
+      const dir = mkdtempSync(join(gitDir, 'md-hive-index-'));
+      try {
+        const env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index') };
+        const parent = await this.git(['rev-parse', '--verify', 'HEAD'], root);
+        if (!parent.ok && existsSync(index)) {
+          this.recordCommitFailure('staging', this.gitFailureReason('rev-parse', parent.err));
+          return;
+        }
+        if (parent.ok) {
+          const seeded = await this.git(['read-tree', parent.out.trim()], root, this.gitTimeoutMs, env);
+          if (!seeded.ok) {
+            this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
+            return;
+          }
+        }
+        // Preserve the owner's exact staged entries, including deletions and
+        // paths that this commit also touches. Name both sides of renames.
+        // An inherited GIT_INDEX_FILE may name an unrelated staging area.
+        // Before the first commit the lock is an empty placeholder.
+        const shared = { ...process.env, GIT_INDEX_FILE: existsSync(index) ? lock : index };
+        const staged = await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'],
+          root, this.gitTimeoutMs, shared);
+        if (!staged.ok) {
+          this.recordCommitFailure('staging', this.gitFailureReason('diff', staged.err));
+          return;
+        }
+        const keep = join(dir, 'paths');
+        if (staged.out) {
+          const exclude = staged.out.split('\0').filter(Boolean).map(file => ':(top,literal,exclude)' + file);
+          writeFileSync(keep, ['.', ...exclude].join('\0') + '\0');
+        }
+        if (!await this.commitPrivate(root, message, paths, env)) return;
+        // Reconcile only the locked copy with the actual post-hook HEAD.
+        // No worktree writes. A refused commit never reaches publication.
+        if (staged.out) {
+          const merged = await this.git(['reset', '-q', '--pathspec-file-nul', '--pathspec-from-file=' + keep, 'HEAD'],
+            root, this.gitTimeoutMs, { ...process.env, GIT_INDEX_FILE: lock });
+          if (!merged.ok) {
+            this.recordCommitFailure('index update', this.gitFailureReason('reset', merged.err));
+            console.warn('[hive] commit landed but index update failed:', merged.err);
+            return;
+          }
+        } else {
+          renameSync(env.GIT_INDEX_FILE, lock);
+        }
+        renameSync(lock, index);
+        published = true;
+        this.consecutiveCommitFailures = 0;
+        this.maybeScheduleMaintenanceGc(root);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } finally {
+      if (!published) rmSync(lock, { force: true });
+    }
+  }
+
+  private async commitPrivate(root: string, message: string, paths: string[] | undefined,
+                              env: NodeJS.ProcessEnv): Promise<true | void> {
+    const run = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
+    await this.untrackCostLedger(root, env);
+    await this.untrackCodexHomes(root, env);
     // AEON-1522 round 2: `log.jsonl` must be an ABSOLUTE path (join(root, ...)), matching
     // every other entry `paths` ever carries — the existsSync split just below resolves
     // relative to `process.cwd()`, not `root`. A bare relative `'log.jsonl'` almost always
@@ -5553,7 +5594,6 @@ export class HiveManager {
     let stage = 'staging';
     let reason = '';
     for (let attempt = 0; attempt < 5; attempt++) {
-      this.clearStaleLock(root);
       let stagingCommand = 'add';
       let add: { ok: boolean; out: string; err: string };
       if (scopedPaths) {
@@ -5572,24 +5612,24 @@ export class HiveManager {
         // stage the former, uniformly, with no way to pick the wrong branch.
         const existing = scopedPaths.filter((p) => existsSync(p));
         const vanished = scopedPaths.filter((p) => !existsSync(p));
-        let addResult = existing.length ? await this.git(['add', '--', ...existing], root) : { ok: true, out: '', err: '' };
+        let addResult = existing.length ? await run(['add', '--', ...existing]) : { ok: true, out: '', err: '' };
         if (!addResult.ok) {
           // Git may have staged only part of the list. Retry the complete trackable
           // subset and trust its exit status. check-ignore skips indexed files.
           const trackable: string[] = [];
           for (const file of existing) {
-            if (!(await this.git(['check-ignore', '-q', '--', file], root)).ok) trackable.push(file);
+            if (!(await run(['check-ignore', '-q', '--', file])).ok) trackable.push(file);
           }
           if (trackable.length < existing.length) {
             if (!trackable.length && !vanished.length) return;
-            addResult = trackable.length ? await this.git(['add', '--', ...trackable], root) : { ok: true, out: '', err: '' };
+            addResult = trackable.length ? await run(['add', '--', ...trackable]) : { ok: true, out: '', err: '' };
           }
         }
-        const rmResult = vanished.length ? await this.git(['rm', '--cached', '--ignore-unmatch', '--', ...vanished], root) : { ok: true, out: '', err: '' };
+        const rmResult = vanished.length ? await run(['rm', '--cached', '--ignore-unmatch', '--', ...vanished]) : { ok: true, out: '', err: '' };
         stagingCommand = rmResult.ok ? 'add' : 'rm';
         add = rmResult.ok ? addResult : rmResult;
       } else {
-        add = await this.git(['add', '-A'], root);
+        add = await run(['add', '-A']);
       }
       if (!add.ok) {
         stage = 'staging';
@@ -5597,44 +5637,8 @@ export class HiveManager {
         await sleep(50 * (attempt + 1));
         continue;
       }
-      let untrack: string[] = [];
-      if (scopedPaths && this.checkUntrackDeletions) {
-        const removed = await this.git(['diff', '--cached', '--diff-filter=D', '--no-renames',
-          '--name-only', '-z', '--', 'cost-ledger.jsonl', ':(glob)agents/*/.codex/**'], root);
-        if (!removed.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', removed.err || removed.out)); return; }
-        untrack = removed.out.split('\0').filter(Boolean);
-        this.checkUntrackDeletions = untrack.length > 0;
-      }
-      let commit;
-      if (!scopedPaths) {
-        commit = await this.git(['commit', '-q', '-m', message], root);
-      } else {
-        // Ask the index for actual changes: ignored paths and never-tracked
-        // vanished files would otherwise make Git reject the whole pathspec.
-        const diff = await this.git(['--literal-pathspecs', 'diff', '--cached', '--name-only',
-          '--no-renames', '-z', '--', ...scopedPaths], root);
-        if (!diff.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', diff.err || diff.out)); return; }
-        const files = [...new Set([...diff.out.split('\0').filter(Boolean), ...untrack])];
-        if (!files.length) {
-          commit = { ok: false, out: 'nothing added to commit', err: '' };
-        } else {
-          const dir = mkdtempSync(join(tmpdir(), 'md-hive-index-'));
-          try {
-            const pathspec = join(dir, 'paths');
-            writeFileSync(pathspec, files.map((path) => ':(literal)' + path).join('\0') + '\0');
-            commit = untrack.length ? await this.commitUntracking(root, message, dir, pathspec)
-              : await this.git(['commit', '-q', '-m', message, '--only', '--pathspec-file-nul',
-                  '--pathspec-from-file=' + pathspec], root);
-          } finally {
-            rmSync(dir, { recursive: true, force: true });
-          }
-        }
-      }
-      if (commit.ok) {
-        this.consecutiveCommitFailures = 0;
-        this.maybeScheduleMaintenanceGc(root);
-        return;
-      }
+      const commit = await run(['commit', '-q', '-m', message]);
+      if (commit.ok) return true;
       stage = 'commit';
       reason = this.gitFailureReason('commit', commit.err || commit.out);
       if (/nothing to commit/i.test(commit.out + commit.err)) return;
@@ -5650,7 +5654,7 @@ export class HiveManager {
       if (scopedPaths && /nothing added to commit/i.test(commit.out)) {
         // Git also says this when only unrelated untracked files exist.
         // A clean write-set is a no-op. A changed write-set still gets retried.
-        const status = await this.git(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths], root);
+        const status = await run(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths]);
         if (status.ok && !status.out) return;
       }
       if (/index\.lock|cannot lock ref/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
