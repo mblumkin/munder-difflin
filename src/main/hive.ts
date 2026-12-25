@@ -1574,16 +1574,13 @@ export class HiveManager {
 
   // — bootstrap —
 
-  /** Replace the generated hive docs with the bundled versions. Called once per
-   *  app start by bootstrapHiveServices. It used to happen only when absent,
-   *  which meant a hive created once never saw a protocol change again; the
-   *  files are generated and agents treat them as the authority, so a stale
-   *  copy is worse than a rewrite. */
+  /** At startup, refresh only missing or outdated bundled documents. */
   refreshGeneratedDocs(): void {
     const root = this.root();
     if (!root) return;
     for (const { filename, contents } of GENERATED_HIVE_DOCS) {
-      writeFileSync(join(root, filename), contents, 'utf8');
+      const path = join(root, filename);
+      if (!existsSync(path) || readFileSync(path, 'utf8') !== contents) writeFileSync(path, contents, 'utf8');
     }
   }
 

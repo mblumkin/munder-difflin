@@ -56,6 +56,45 @@ function assertGenerated(root, docs = GENERATED_DOCS) {
   }
 }
 
+function pinDocTimes(root) {
+  return GENERATED_DOCS.map(({ filename }) => {
+    const file = path.join(root, filename);
+    fs.utimesSync(file, 1000000000, 1000000000);
+    return fs.statSync(file).mtimeMs;
+  });
+}
+
+function docTimes(root) {
+  return GENERATED_DOCS.map(({ filename }) => fs.statSync(path.join(root, filename)).mtimeMs);
+}
+
+test('a real task edit leaves both generated document timestamps untouched', (t) => {
+  const { hive, root } = floor(t);
+  const before = pinDocTimes(root);
+  hive.writeTasks([{ id: 'sample', title: 'Write the board', status: 'todo' }]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'tasks.json'), 'utf8')).tasks[0].title, 'Write the board');
+  assert.deepEqual(docTimes(root), before);
+});
+
+test('startup preserves both current documents and refreshes only changed content', (t) => {
+  const { hive, root } = floor(t);
+  const before = pinDocTimes(root);
+  hive.refreshGeneratedDocs();
+  assert.deepEqual(docTimes(root), before);
+  for (const { filename } of GENERATED_DOCS) {
+    const file = path.join(root, filename);
+    const original = fs.readFileSync(file);
+    const stale = Buffer.from(original);
+    stale[0] ^= 1;
+    fs.writeFileSync(file, stale);
+    const pinned = pinDocTimes(root);
+    hive.refreshGeneratedDocs();
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.deepEqual(docTimes(root).map((time, i) => time !== pinned[i]),
+      GENERATED_DOCS.map(doc => doc.filename === filename));
+  }
+});
+
 test('writeTasks preserves existing generated hive docs', (t) => {
   const { hive, root } = floor(t);
   writeSentinels(root);
