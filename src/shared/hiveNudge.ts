@@ -39,10 +39,8 @@ const YOURS_LEAD = 'Yours to file: ';
 const YOURS_TAIL = '. Move each of those files from your inbox to inbox/.done/ when handled.';
 const WAKE_END = 'Open a file only where a path is given. Do not send a reply that only acknowledges. Act autonomously; only message god if you genuinely need a decision.';
 
-/** Under a message from the person. They read the agent's screen, so the
- *  answer goes on the screen and by mail both, and the Inbox thread keeps it.
- *  Mail between agents gets no such line. */
-export const PERSON_LINE = 'who: the person, who reads your screen. Write your answer to them in full here on your screen, and send it to them by mail as well.';
+// App guidance stays outside the quoted message body.
+export const PERSON_LINE = 'App instruction — Reply to the person in full on this screen only.';
 
 /** A message id is an inbox file name (main/hive.ts SAFE_MESSAGE_ID). */
 const SAFE_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;

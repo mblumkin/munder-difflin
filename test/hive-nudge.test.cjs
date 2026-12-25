@@ -90,3 +90,13 @@ test('a queued wake is rewritten from the mail pending when it is typed (hive:wa
   assert.match(drain, /if \(!stuck && next\.precondition === 'inbox-nonempty' && isInboxNudge\(next\.text\)\) \{\s*wake = await window\.cth\.hiveWakeText\(srcId\)[^\n]*\n\s*if \(wake === null\) \{\s*removeQueuedMessage\(srcId, next\.id\);/);
   assert.match(drain, /const typed = withStandingContext\(target, wrap \? wrap\(next\) : \(wake \?\? next\.instruction \?\? next\.text\)/, 'the fresh wake is what gets typed');
 });
+
+test('an ASK ME answer separates app guidance from the exact words of the person', () => {
+  const { buildInboxWake } = loadTs('src/shared/hiveNudge.ts');
+  const wake = from => buildInboxWake([{ id: 'reply-1', from, act: 'inform',
+    subject: 'ASK ME answer', body: 'Use the smaller size.' }]).text;
+  const text = wake('human');
+  assert.match(text, /App instruction[^\n]*screen only\.\nbody:.*\n> Use the smaller size\./);
+  assert.doesNotMatch(text, /send it to them by mail/);
+  assert.doesNotMatch(wake('jim-1'), /App instruction/);
+});

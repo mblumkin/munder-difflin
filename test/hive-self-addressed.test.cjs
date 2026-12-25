@@ -58,3 +58,51 @@ test('god mail to "human" still does not loop back to god', async (t) => {
   assert.equal(hive.inbox('god').length, 0);
   assert.deepEqual(messages(hive).at(-1).delivered, []);
 });
+
+test('a reply to human with no recipient gives the sender a separate delivery notice', async (t) => {
+  const { hive } = await floor(t);
+  queue(hive, 'god', { to: 'human', act: 'inform', subject: 'Project answer', body: 'private answer' });
+  const original = messages(hive).find(m => m.subject === 'Project answer');
+  assert.deepEqual(original.delivered, []);
+  const notices = hive.inbox('god');
+  assert.equal(notices.length, 1);
+  const [notice] = notices;
+  assert.equal(notice.from, 'system');
+  assert.equal(notice.act, 'inform');
+  assert.equal(notice.in_reply_to, original.id);
+  assert.match(notice.body, /not delivered.*screen/i);
+  assert.doesNotMatch(notice.body, /private answer/);
+  assert.equal(notice.requires_reply, false);
+});
+
+test('a worker message to human still reaches the orchestrator without a failure notice', async (t) => {
+  const { hive } = await floor(t);
+  queue(hive, 'jim-1', { to: 'human', act: 'inform', subject: 'Question', body: 'Please relay' });
+  assert.deepEqual(messages(hive).at(-1).delivered, ['god']);
+  assert.equal(hive.inbox('jim-1').length, 0);
+});
+
+test('closing instructions, rejection and cancellation never ask for a screen reply', async (t) => {
+  const { buildInboxWake } = loadTs('src/shared/hiveNudge.ts');
+  const { ClosingTimeController } = loadTs('src/main/closingTime.ts');
+  const { hive } = await floor(t);
+  const controller = new ClosingTimeController(hive, () => ['god', 'jim-1'], () => null, () => {});
+  t.after(() => controller.cancel());
+  hive.setRoutedObserver((msg, targets) => controller.onRouted(msg, targets));
+  controller.start();
+  const brief = hive.inbox('god').find(m => m.subject.includes('run the shutdown protocol'));
+  const signal = brief.body.match(/CLOSING-TIME-COMPLETE #\d+/)[0];
+  queue(hive, 'god', { to: 'human', act: 'inform', subject: signal, body: 'premature' });
+  controller.cancel();
+  const mail = hive.inbox('god');
+  assert.equal(mail.length, 3);
+  assert.ok(mail.some(m => m.subject.includes('conclusion rejected')));
+  assert.ok(mail.some(m => m.subject.includes('CANCELLED')));
+  for (const oneLine of [false, true]) {
+    const { text } = buildInboxWake(mail, null, { oneLine });
+    if (oneLine) assert.ok(text.includes(brief.id + ".json"));
+    else assert.ok(text.includes(signal));
+    assert.doesNotMatch(text, /App instruction|reply to the person/i);
+  }
+  assert.ok(mail.every(m => m.from === 'system'));
+});

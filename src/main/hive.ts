@@ -3236,6 +3236,15 @@ export class HiveManager {
     // Main-process observer (fork: the closing-time controller watching for the
     // team's ACKs and the god's COMPLETE). Best-effort, never breaks routing.
     try { this.routedObserver?.(msg, targets); } catch { /* observer error */ }
+    // ClosingTime watches this control message directly, without an inbox.
+    const closingSignal = msg.from === godId && /^\s*CLOSING[-_\s]*TIME[-_\s]*COMPLETE\b/i.test(msg.subject);
+    if (msg.to === 'human' && !delivered.length && !closingSignal && reg.agents[msg.from]) {
+      this.routeMessage(this.normalize({
+        to: msg.from, act: 'inform', in_reply_to: msg.id, conversation: msg.conversation,
+        requires_reply: false, subject: 'No delivery to "human"',
+        body: `Message ${msg.id} was not delivered. The person reads your reply on screen. Reply there once.`
+      }, 'system'));
+    }
   }
 
   /** Observer invoked for EVERY routed message with its resolved targets.
