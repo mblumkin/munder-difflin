@@ -48,3 +48,10 @@ test('the generated protocol names the worker cap and says a request waits while
   assert.match(protocol, /Workers at once/);
   assert.match(protocol, /waits in `spawn-requests\/`\s+even with spawning switched on/);
 });
+
+test('AEON-4562: Settings omits unsupported lasting hires and keeps the stored choice', () => {
+  assert.equal(/settings\.autonomy\.lasting|orchestratorMayAddLasting/.test(MODAL), false);
+  writeConfig({ orchestratorMayAddLasting: true });
+  writeConfig({ maxConcurrentWorkers: 6 });
+  assert.equal(readConfig().orchestratorMayAddLasting, true);
+});

@@ -9,10 +9,7 @@
  * SECURITY MODEL — a manifest is untrusted input:
  *   - It can NEVER auto-spawn an agent from a link or an import. Importing only
  *     pre-fills the Add-Agent modal; the human reviews the final command and
- *     clicks spawn. The one exception (founder 26 Oct 2026): a file the
- *     orchestrator writes into <hive>/hire-requests/ while the human's lasting
- *     agents switch allows it (core/hireRequests.ts). It takes only what that
- *     review opens ticked, so the rule below still holds there.
+ *     clicks spawn.
  *   - It cannot carry a raw executable/command. The spawn binary always comes
  *     from the locally configured provider preset; a manifest may only append
  *     flag-shaped arguments (validated below), which the modal shows in full.

@@ -219,13 +219,6 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
     const n = Number(v);
     if (Number.isInteger(n) && n >= 1 && n <= 16) stage({ maxConcurrentWorkers: n } as Partial<HarnessConfig>);
   };
-  // Lasting agents have their own switch (god's call 1): default OFF, so `=== true`.
-  const [orchLastingOn, setOrchLastingOn] = useState<boolean>(cfgX.orchestratorMayAddLasting === true);
-  const toggleOrchLasting = async () => {
-    const next = !orchLastingOn;
-    setOrchLastingOn(next);
-    stage({ orchestratorMayAddLasting: next } as Partial<HarnessConfig>);
-  };
   const [defaultModelSel, setDefaultModelSel] = useState<string>(cfgX.defaultModel ?? 'claude-opus-5-5');
   const saveDefaultModel = (id: string): void => {
     setDefaultModelSel(id);
@@ -1004,25 +997,6 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
                       </div>
 
                       <div style={{ height: 1, background: 'var(--cth-ink-300)', margin: '12px 0' }} />
-
-                      {/* Lasting agents: their own switch, off until the person turns it on. */}
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--cth-ink-900)' }}>
-                              {t('settings.autonomy.lasting', { god: godName })}
-                            </span>
-                            <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)' }}>
-                              {orchLastingOn ? t('settings.autonomy.lastingOn', { god: godName }) : t('settings.autonomy.lastingOff', { god: godName })}
-                            </span>
-                          </div>
-                          <PixelButton variant={orchLastingOn ? 'primary' : 'secondary'} size="sm" onClick={toggleOrchLasting}>
-                            {orchLastingOn ? t('settings.autonomy.lastingYes', { god: godName }) : t('settings.autonomy.lastingNo')}
-                          </PixelButton>
-                        </div>
-                      </div>
-
-                      <div style={{ height: 1, background: 'var(--cth-ink-300)' }} />
 
                       {/* Circuit breaker — the FULL unit (v0.3.4: all fields have UI) */}
                       <div>
