@@ -26,12 +26,16 @@ const {
 const SHIPPED = {
   claude: [
     ["claude-fable-5-2", "Fable 5.2"],
+    ["claude-opus-5-6", "Opus 5.6"],
+    ["claude-opus-5-6[1m]", "Opus 5.6 · 1M"],
     ["claude-opus-5-5", "Opus 5.5"],
     ["claude-opus-5-5[1m]", "Opus 5.5 · 1M"],
     ["claude-fable-5-1", "Fable 5.1"],
     ["claude-fable-5-1[1m]", "Fable 5.1 · 1M"],
     ["claude-fable-5", "Fable 5"],
     ["claude-opus-5", "Opus 5 · 1M"],
+    ["claude-sonnet-5-6", "Sonnet 5.6"],
+    ["claude-sonnet-5-6[1m]", "Sonnet 5.6 · 1M"],
     ["claude-sonnet-5-5", "Sonnet 5.5"],
     ["claude-sonnet-5-5[1m]", "Sonnet 5.5 · 1M"],
     ["claude-sonnet-5", "Sonnet 5"],
