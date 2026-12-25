@@ -5,14 +5,15 @@ import { basename, join, resolve } from 'node:path';
 /** Where a released worker's hive folder goes: outside agents/, which hive scripts iterate as live agents. */
 export const ARCHIVED_AGENTS_DIR = 'archived-agents';
 
-export interface ScratchArchive { result: 'tracked' | 'archived' | 'unknown'; to?: string }
+export interface ScratchArchive { result: 'tracked' | 'archived' | 'unknown' | 'standing'; to?: string }
 
 /** Move a released worker's hive folder (inbox, outbox, memory, and any wip or patch it delivered) out of agents/
  *  into <hive>/archived-agents/<id>-<time>/. Never deletes (AEON-2507: deleting it took worker-w2492's delivered,
  *  not yet applied 2496 patch). A folder with Git-tracked evidence stays where it is, and unknown Git status
  *  also leaves it in place.
  *  shortcut: the archive is never pruned; add a retention sweep if it grows past what a disk can carry. */
-export function archiveWorkerScratchIfSafe(hiveRoot: string, workerId: string, now = Date.now()): ScratchArchive {
+export function archiveWorkerScratchIfSafe(hiveRoot: string, workerId: string, now = Date.now(), standing = false): ScratchArchive {
+  if (standing) return { result: 'standing' };
   if (!/^worker-[A-Za-z0-9._-]+$/.test(workerId)) return { result: 'unknown' };
   const agentsRoot = join(hiveRoot, 'agents');
   const dir = join(agentsRoot, workerId);

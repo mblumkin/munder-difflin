@@ -1,3 +1,4 @@
+import { STANDING_TEMP_NOTE } from './workerHold';
 import { withTaskLock } from './taskLock';
 import { APPLY_REFLECTION } from './applyReflection';
 import { readTaskArchive } from './taskArchiveFile';
@@ -229,6 +230,7 @@ export interface HiveTask {
 }
 
 export interface AgentMeta {
+  standing?: boolean;
   id: string;
   name: string;
   /** Which CLI this agent runs on. Defaults to 'claude' when unset (legacy). */
@@ -1767,7 +1769,7 @@ export class HiveManager {
     if (meta.cwd) meta = { ...meta, cwd: expandTilde(meta.cwd) };
     const role = preferredAgentRole(meta.role, prev?.role, !!meta.isGod);
     // Set explicitly (undefined included) so a seat that changed provider drops a stale value.
-    meta = { ...meta, role, startDir: this.codexStartDir(meta, dir) };
+    meta = { ...meta, role, standing: role === 'temp' && (meta.standing ?? prev?.standing), startDir: this.codexStartDir(meta, dir) };
 
     // Create only: an existing identity.md is the agent's own (authored roles and
     // rules live there), and a respawn on every app start used to wipe it (AEON-3708).
@@ -2929,6 +2931,7 @@ export class HiveManager {
       ? ''
       : meta.isAssistant
         ? `You are ${godNameForPrompt}'s PREP ASSISTANT. You receive short, possibly vague instructions, each starting with "ENRICH TASK:". For each: (1) work out which project it concerns and cd into that repo (you start in ${godNameForPrompt}'s home directory); (2) gather concrete context READ ONLY (exact paths, current state, relevant code, conventions, active branch, gotchas); never modify, create or delete files; (3) rewrite the instruction into ONE clear, self contained prompt ${godNameForPrompt} can run autonomously, keeping the original intent and inventing no scope. Deliver it as ONE outbox message with "to":"god", "act":"request", a short subject, and the prompt as the body. Do not do the task yourself.`
+        : meta.role === 'temp' && meta.standing ? STANDING_TEMP_NOTE
         : meta.role === 'temp'
           ? 'YOU ARE A TEMP: one job, then done. Your dispatch carries the job, the memory index and your reply rules. When finished send ONE outbox message with "act":"done" and a short result to whoever sent the dispatch (god unless it names another); that releases you. Do not push to any remote; the sender merges your branch.'
           : 'For anything ambiguous, cross cutting, or needing sign off, message "god".';
@@ -2938,7 +2941,7 @@ export class HiveManager {
     // no files) and never a temp: a temp cannot start a temp.
     const ownTempLine = meta.isGod || meta.isAssistant || meta.role === 'temp'
       ? ''
-      : `TEMPS: for a side job you may start a temp: write ONE JSON file into ${inDir('spawn-requests')}/<id>.json with "objective" and "cwd" (the repo); optional "cloneOf" (an agent id; your own id makes a copy of you). It gets its own git worktree, reports done to you and leaves its work on a branch the report names; you merge it. The human caps how many you run at once; extra requests wait.`;
+      : `TEMPS: for a side job you may start a temp: write ONE JSON file into ${inDir('spawn-requests')}/<id>.json with "objective" and "cwd" (the repo); optional "standing": true for a temp that stays available between jobs, and "cloneOf" (an agent id; your own id makes a copy of you). It gets its own git worktree, reports done to you and leaves its work on a branch the report names; you merge it. The human caps how many you run at once; extra requests wait.`;
     const coreDirectiveLine = 'CORE DIRECTIVE — fix or card everything you find along the way: a defect you notice during any task (code, docs, tooling, process, stale board state, a check narrower than its claim) gets exactly one of two outcomes. FIX it now (small, in scope, your verification covers it) or CARD it: one message to god naming the defect, where you saw it, and the evidence. Walking past it is prohibited. When unsure whether it deserves a card, it does.';
     const slackLine = meta.isGod
       ? 'SLACK: requests can arrive from Slack. Integrations, Slack sets who answers. Default: each request comes to you first; hand it to the right agent or start a temp. The human can instead choose an agent, or a temp (plain, or a clone of an agent): then a temp takes each request at once (the harness starts it, switch or not) and you receive one inform per request; do not redo that work, step in only when it fails. If no temp slot frees in 2 minutes the request comes to you. A Slack reply, and the "result" of a Slack origin kanban card (posted to the thread verbatim when the card is done), must answer what was asked with the specifics, in Slack mrkdwn: a short *bold* headline, bullets for several items, `backticks` for code and paths, no walls of text, never a bare "done".'

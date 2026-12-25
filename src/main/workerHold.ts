@@ -1,12 +1,25 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+
+export const STANDING_TEMP_NOTE =
+  'You are a standing temp. Report progress with "act":"inform" and stay available between assignments. '
+  + 'Only send "act":"done" after god releases this hiring by creating agents/god/releases/<your worker id>.';
+
+/** A prior hiring's release or a done sent before permission cannot end this hiring. */
+export function standingReleaseAllowsDone(root: string | null, id: string, hired: number, done: number): boolean {
+  if (!root || !/^worker-[A-Za-z0-9._-]+$/.test(id)) return false;
+  try {
+    const release = statSync(join(root, 'agents', 'god', 'releases', id));
+    return release.isFile() && hired < release.mtimeMs && release.mtimeMs <= done;
+  } catch { return false; }
+}
 
 /** A bounded, current hive hold prevents an otherwise idle worker from being reaped. */
 export function shouldReapIdleWorker(
   hiveRoot: string | null, workerId: string, spawnedAt: number,
-  idleMs: number, timeoutMs: number, now = Date.now()
+  idleMs: number, timeoutMs: number, now = Date.now(), standing = false
 ): boolean {
-  if (idleMs <= timeoutMs) return false;
+  if (standing || idleMs <= timeoutMs) return false;
   if (!hiveRoot || !/^worker-[A-Za-z0-9._-]+$/.test(workerId)) return true;
   try {
     const hold = JSON.parse(readFileSync(join(hiveRoot, 'agents', workerId, 'parked.json'), 'utf8')) as {

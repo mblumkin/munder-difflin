@@ -15,7 +15,7 @@ import { newestRotation } from './rotationSegment';
 import { rmSync, existsSync, readFileSync, readdirSync, statSync, cpSync, writeFileSync, unlinkSync, mkdirSync, renameSync, lstatSync, readlinkSync, symlinkSync, realpathSync } from 'node:fs';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { join, resolve, sep, basename, dirname, isAbsolute } from 'node:path';
-import { disconnectedParkedWorkers, shouldReapIdleWorker } from './workerHold';
+import { disconnectedParkedWorkers, shouldReapIdleWorker, standingReleaseAllowsDone, STANDING_TEMP_NOTE } from './workerHold';
 import { autosaveWip, capReapDetail, capTick, sentHandoffInform, wrapCheck, type CapState } from './workerWrap';
 import { findWorkerHiring } from './workerRehydrate';
 import { describeUnpushed, forceRemainingDescendants, releaseWorkerQueueTickets, signalDescendants, unpushedWorkerBranches, workerQueueOwners, workerTicketName } from './workerProcesses';
@@ -1321,6 +1321,7 @@ const plainCloneFolders = new Map<string, string>();
 
 /** A live god-triggered ephemeral worker, tracked from spawn to teardown. */
 interface WorkerRec {
+  standing?: boolean;
   workerId: string;       // == the PTY id == hive agent id (`worker-<reqId>`)
   reqId: string;          // the spawn-request id
   name?: string;          // display name (for the worker tab)
@@ -1481,6 +1482,7 @@ function agentSecretsRequest(workerId: string, route: 'list' | 'read', body: unk
  *  Tracked so the GC sweep can reclaim it (+ its scratch dir) once the work lands
  *  in base or the worktree is removed by hand — see gcPreservedWorktrees(). */
 interface PreservedWorktree {
+  standing?: boolean;
   workerId: string;
   wtPath: string;
   origCwd: string;        // the parent repo to run `git worktree remove` from
@@ -1807,7 +1809,7 @@ async function finalizeWorkerWorktree(wtPath: string, origCwd: string, worker: W
       // A path refused before is asked again: this is a new preserve.
       gcRefusedWorktrees.delete(wtPath);
       preservedWorktrees.set(wtPath, {
-        workerId: worker.workerId, wtPath, origCwd, baseBranch: worker.baseBranch,
+        workerId: worker.workerId, standing: worker.standing, wtPath, origCwd, baseBranch: worker.baseBranch,
         scratchDir: workerScratchDir(worker.workerId), slack: worker.slack, preservedAt: Date.now(), from: worker.from
       });
       try { setWorkerHistoryWorktree(worker.workerId, 'preserved'); notifyWorkerHistoryUpdated(); } catch { /* ledger is best-effort */ }
@@ -1864,7 +1866,7 @@ async function finalizeWorkerWorktree(wtPath: string, origCwd: string, worker: W
     // the scratch after a window — same throttled path the preserved case uses.
     gcRefusedWorktrees.delete(wtPath);
     preservedWorktrees.set(wtPath, {
-      workerId: worker.workerId, wtPath, origCwd, baseBranch: worker.baseBranch,
+      workerId: worker.workerId, standing: worker.standing, wtPath, origCwd, baseBranch: worker.baseBranch,
       scratchDir: workerScratchDir(worker.workerId), slack: worker.slack, preservedAt: Date.now(), from: worker.from
     });
   } catch (e) {
@@ -1882,12 +1884,12 @@ function workerScratchDir(workerId: string): string | null {
 /** Best-effort archive of a worker's scratch (hive agent) dir: moved, never deleted (AEON-2507). Guarded to only
  *  ever move a path that resolves to exactly HIVE_ROOT/agents/<workerId> and never a still-live worker, so a
  *  crafted/mismatched id can't escape the agents root. Returns where it went, for god's notice. */
-function removeWorkerScratch(workerId: string): string | null {
+function removeWorkerScratch(workerId: string, standing = false): string | null {
   if (liveWorkers.has(workerId)) return null; // never move a live worker's mailbox
   const root = hive.root();
   if (!root) return null;
   try {
-    const out = archiveWorkerScratchIfSafe(root, workerId);
+    const out = archiveWorkerScratchIfSafe(root, workerId, Date.now(), standing);
     if (out.result !== 'archived') console.log(`[worker] keeping ${workerId} scratch: ${out.result}`);
     return out.to ?? null;
   }
@@ -7221,6 +7223,7 @@ completionWatcher.start();
 /** A spawn-request god drops into HIVE_ROOT/spawn-requests/<id>.json. god authors
  *  these directly; `objective` and `cwd` are the only required fields. */
 interface SpawnRequest {
+  standing?: boolean;
   id?: string;
   /** What kind of request. 'slack' and 'inbound' requests (written by main for
    *  a person's message: Slack since 0.4.11, the other inbound channels since
@@ -7382,6 +7385,7 @@ function workerSignaledDone(workerId: string, spawnedAt: number): { body: string
   let found: { body: string; at: number } | null = null;
   for (const dir of [base, join(base, '.sent')]) {
     const candidate = workerMailSummary(dir).done;
+    if (candidate && liveWorkers.get(workerId)?.standing && !standingReleaseAllowsDone(root, workerId, spawnedAt, candidate.at)) continue;
     if (candidate && candidate.at > spawnedAt && (!found || candidate.at > found.at)) found = candidate;
   }
   return found;
@@ -7661,6 +7665,7 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
     // the Slack owner lookup, and the prompts name it once as an id. A clone
     // stays a temp too: teardown, the reaper and the screens read this.
     role: 'temp',
+    standing: raw.standing === true,
     // A clone carries its source's capability tags. Unset for a plain temp, so
     // ensureAgent keeps what the id had (nothing).
     ...(clone?.capabilities ? { capabilities: clone.capabilities } : {}),
@@ -7727,7 +7732,7 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
   // tokenCap is optional plumbing (default unlimited) — only a positive finite cap is kept.
   const tokenCap = typeof raw.tokenCap === 'number' && Number.isFinite(raw.tokenCap) && raw.tokenCap > 0
     ? raw.tokenCap : undefined;
-  liveWorkers.set(workerId, { workerId, reqId, name: meta.name, slack, baseBranch, spawnedAt: Date.now(), tokenCap, handoff: raw.handoff, request: raw, job: objective, provider: spawnOpts.provider ?? provider, model: modelFromArgs(spawnOpts.args ?? []), effort: effortFromArgs(spawnOpts.args ?? []), from, cloneOf: clone?.id });
+  liveWorkers.set(workerId, { workerId, reqId, name: meta.name, slack, baseBranch, spawnedAt: Date.now(), tokenCap, standing: meta.standing, handoff: raw.handoff, request: raw, job: objective, provider: spawnOpts.provider ?? provider, model: modelFromArgs(spawnOpts.args ?? []), effort: effortFromArgs(spawnOpts.args ?? []), from, cloneOf: clone?.id });
   if (from === ORCHESTRATOR_ASKER && (raw.origin === 'inbound' || raw.origin === 'slack')) inboundTemps.add(workerId);
 
   // Dispatch the objective via the standard inbox path (zero new transport),
@@ -7769,14 +7774,14 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
       }) + '\n\n' + context;
     }
     // 0.5.6: a temp an agent started reports to that agent, and says so first.
-    if (from !== ORCHESTRATOR_ASKER) {
+    if (!meta.standing && from !== ORCHESTRATOR_ASKER) {
       context = `[REPORT] ${from} started you. Send your "act":"done" message to "${from}", not to god. ${raw.handoff === 'patch' ? 'Your requester lands your patch.' : from + ' merges your branch.'}\n\n` + context;
     }
     // The catalog path is spelled absolute and joined natively: `$AGENT_DIR` is
     // POSIX only and was dead on a Windows floor.
     const skillFile = join(hive.root() ?? '', 'agents', workerId, '.claude', 'skills', 'capabilities', 'SKILL.md');
     // The done goes to whoever asked (0.5.6), and that one merges the branch.
-    const suffix = `\n\n[CAPABILITIES] Read ${skillFile} once (or run /capabilities) before you start: it lists your date skills (/today, /last30Days, /lastQuarter and more) and the integrations you reach through the loopback broker (MD_BROKER_URL is set for you), with how to call each. Resolve any time window with the date skills, never by hand.\n\n${raw.handoff === 'patch' ? patchCompletionNote(from) : from === ORCHESTRATOR_ASKER ? WORKER_COMPLETION_NOTE : `[DONE] When finished, send ${from} ONE outbox message with "act":"done" and a short result summary; that releases you (terminal closed, your branch handed to ${from}). Do not push to any remote; ${from} is the only integrator.`}`;
+    const suffix = `\n\n[CAPABILITIES] Read ${skillFile} once (or run /capabilities) before you start: it lists your date skills (/today, /last30Days, /lastQuarter and more) and the integrations you reach through the loopback broker (MD_BROKER_URL is set for you), with how to call each. Resolve any time window with the date skills, never by hand.\n\n${meta.standing ? STANDING_TEMP_NOTE : raw.handoff === 'patch' ? patchCompletionNote(from) : from === ORCHESTRATOR_ASKER ? WORKER_COMPLETION_NOTE : `[DONE] When finished, send ${from} ONE outbox message with "act":"done" and a short result summary; that releases you (terminal closed, your branch handed to ${from}). Do not push to any remote; ${from} is the only integrator.`}`;
     // The spawn request selects the handoff included in the brief.
     hive.send({ to: workerId, conversation: `worker-${reqId}`, act: 'request', subject: meta.name, body: `${prefix}${context}${objective}${suffix}` }, from);
   } catch (e) {
@@ -7820,7 +7825,7 @@ async function gcPreservedWorktrees(): Promise<void> {
       // (a) Worktree already gone (removed at clean teardown, or god removed it by
       //     hand per the preserve note) → just reclaim the scratch dir + drop tracking.
       if (!existsSync(e.wtPath)) {
-        const to = removeWorkerScratch(e.workerId);
+        const to = removeWorkerScratch(e.workerId, e.standing);
         preservedWorktrees.delete(key);
         console.log(`[worker gc] ${e.workerId}: worktree already gone — reclaimed scratch`);
         if (to) informGod(`[worker scratch archived] ${e.workerId}`, scratchArchiveNote(e.workerId, to), e.slack);
@@ -7843,7 +7848,7 @@ async function gcPreservedWorktrees(): Promise<void> {
         }
         continue;
       }
-      const to = removeWorkerScratch(e.workerId);
+      const to = removeWorkerScratch(e.workerId, e.standing);
       preservedWorktrees.delete(key);
       console.log(`[worker gc] reclaimed ${e.workerId} (${safe.detail})`);
       informTempAsker(
@@ -7906,13 +7911,19 @@ async function adoptRestoredWorkers(): Promise<void> {
     if (!id.startsWith('worker-') || liveWorkers.has(id) || adoptChecked.has(id)) continue;
     const entry = agents[id];
     if (!entry || entry.archived) continue;   // re-checked next tick: the registry can lag the pty
-    const hiring = findWorkerHiring(join(queue, '.done'), id);
+    let hiring = findWorkerHiring(join(queue, '.done'), id);
+    if (!hiring && entry.standing && hive.root()) {
+      for (const owner of Object.keys(agents)) {
+        hiring = findWorkerHiring(join(hive.root()!, 'agents', owner, 'spawn-requests', '.done'), id);
+        if (hiring) break;
+      }
+    }
     if (!hiring) { adoptChecked.add(id); continue; }
     let baseBranch = 'main';
     try { const br = await getBranch(hiring.cwd); if ('current' in br && br.current) baseBranch = br.current; } catch { /* keep default */ }
     if (liveWorkers.has(id)) continue;
     liveWorkers.set(id, { workerId: id, reqId: hiring.reqId, name: hiring.name, slack: hiring.slack, baseBranch,
-      spawnedAt: hiring.spawnedAt, tokenCap: hiring.tokenCap, handoff: hiring.handoff,
+      spawnedAt: hiring.spawnedAt, tokenCap: hiring.tokenCap, standing: entry.standing, handoff: hiring.handoff,
       // The hire record keeps no objective or asker: the restored temp reports to god, as its dispatch said.
       job: '', from: ORCHESTRATOR_ASKER });
     console.log(`[worker] adopted restored ${id} (hired ${new Date(hiring.spawnedAt).toISOString()}, base=${baseBranch})`);
@@ -8061,7 +8072,7 @@ async function ephemeralWorkerTick(): Promise<void> {
       }
       const idleMs = ptyManager.idleFor(workerId);
       if (idleMs === undefined) continue; // PTY already gone; teardownPty cleans up
-      if (shouldReapIdleWorker(hive.root(), workerId, rec.spawnedAt, idleMs, idleTimeoutMs)) {
+      if (shouldReapIdleWorker(hive.root(), workerId, rec.spawnedAt, idleMs, idleTimeoutMs, Date.now(), rec.standing)) {
         const waitState = ptyManager.queueWaitState(workerId);
         if (waitState !== 'other') {
           if (waitState === 'unknown') console.warn(`[worker] idle reap deferred for ${workerId}: process ancestry unavailable`);
