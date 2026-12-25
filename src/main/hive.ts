@@ -26,6 +26,7 @@ import { officePaths } from '../core/paths';
 import { agentIdentity, HIVE_IDENTITY_FILE, writeCursorIdentity } from '../core/agentIdentity';
 import { hookSockTooLong, shortHookSockPath } from '../core/hookSockPlace';
 import { PendingNotices, type DegradedNotice } from './degradedPending';
+import type { GitOut } from './hiveCommitQueue';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync,
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
@@ -5055,7 +5056,7 @@ export class HiveManager {
   // an inline `gc --auto` that the 8 s timeout then kills partway (tmp_pack
   // garbage, slow commits). The explicit maintenance `git gc` ignores gc.auto
   // and passes its own long timeout.
-  private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs, env?: NodeJS.ProcessEnv): Promise<{ ok: boolean; out: string; err: string }> {
+  private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs, env?: NodeJS.ProcessEnv): Promise<GitOut> {
     if (this.gitShuttingDown) {
       return Promise.reject(new Error(HiveManager.GIT_SHUTDOWN_ERROR));
     }
@@ -5074,7 +5075,7 @@ export class HiveManager {
       let settled = false;
       let timedOut = false;
       let escalation: NodeJS.Timeout | null = null;
-      const settle = (r: { ok: boolean; out: string; err: string }): void => {
+      const settle = (r: GitOut): void => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -5114,7 +5115,7 @@ export class HiveManager {
                 'Saving this seat to Git timed out. Changes may still be on disk only. Check the hive Git status.');
             } catch { /* a closed window must not stall the Git queue */ }
           }
-          settle({ ok: false, out, err: err || 'git timed out' });
+          settle({ ok: false, out, err: err || 'git timed out', timedOut: true });
           return;
         }
         settle({ ok: code === 0, out, err });
@@ -5486,9 +5487,9 @@ export class HiveManager {
   // Only the current serialized commit can own this notice.
   private pendingSeatWarning?: { id: string; name: string };
 
-  private gitFailureReason(command: string, error: string): string {
+  private gitFailureReason(command: string, error: string, limit = 240): string {
     const safe = redactSecrets(error.replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@'))
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 240);
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, limit);
     return `git ${command}: ${safe || 'no diagnostic returned'}`;
   }
 
@@ -5499,6 +5500,27 @@ export class HiveManager {
     this.routeMessage(this.normalize({
       to: 'god', act: 'inform', subject: 'Hive Git commits are failing',
       body: `Three consecutive hive commits failed. The last failure was during ${stage}. ${reason}. Check the app log and the hive Git index.`,
+    }, 'system'));
+  }
+
+  private lastRefusalNoticeAt = -Infinity;
+  private refusalsSinceNotice = 0;
+
+  /** AEON-5036: a refused commit is not retried and the next good commit resets the count above, so one
+   *  hook refusal between good commits reached nobody. The orchestrator hears at most once an hour,
+   *  because the app commits every few seconds; the rest are only logged. A guard that answers
+   *  "nothing to commit" is a no-op and never gets here. */
+  private recordCommitRefusal(reason: string, files: string[]): void {
+    const paths = files.slice(0, 20);
+    this.appendLog({ kind: 'hive-commit-refused', reason, paths, pathCount: files.length });
+    const now = Date.now();
+    if (now - this.lastRefusalNoticeAt < 3_600_000) { this.refusalsSinceNotice++; return; }
+    const earlier = this.refusalsSinceNotice ? ` Refused since the last notice and only logged: ${this.refusalsSinceNotice}.` : '';
+    this.lastRefusalNoticeAt = now;
+    this.refusalsSinceNotice = 0;
+    this.routeMessage(this.normalize({
+      to: 'god', act: 'inform', subject: 'A hive Git commit was refused',
+      body: `The app's hive commit was refused and will not be retried. It was to save: ${paths.join(', ') || 'the whole hive'}${files.length > paths.length ? ` and ${files.length - paths.length} more` : ''}. ${reason}.${earlier} For the next hour, refusals like this are only logged, as hive-commit-refused in log.jsonl.`,
     }, 'system'));
   }
 
@@ -5668,11 +5690,17 @@ export class HiveManager {
         const status = await run(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths]);
         if (status.ok && !status.out) return;
       }
-      if (/index\.lock|cannot lock ref/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
+      // Only Git's own lock error is transient. A hook that merely mentions a lock has refused.
+      if (/^(?:fatal|error): .*(?:index\.lock|cannot lock ref)/im.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
         await sleep(50 * (attempt + 1));
         continue;
       }
       this.recordCommitFailure(stage, reason);
+      // A timeout already has its own git-timeout line and is not a refusal, whatever the hook printed first.
+      if (!commit.timedOut) {
+        this.recordCommitRefusal(this.gitFailureReason('commit', commit.err || commit.out, 600),
+          (scopedPaths ?? []).map((p) => relative(root, p)));
+      }
       console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, reason);
       return;
     }
