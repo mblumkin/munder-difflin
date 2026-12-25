@@ -32,6 +32,7 @@ import {
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
   symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, constants
 } from 'node:fs';
+import { readdir, unlink } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { codexGuardHooksToml, readClaudeGuards } from './codexGuardHooks';
@@ -5239,14 +5240,45 @@ export class HiveManager {
   // instrument god's original sample-1520 evidence used, so a real recurrence produces the same
   // kind of evidence without anyone needing to catch it live by hand again.
   private static readonly COMMIT_LATENCY_WARN_MS = 1000;
-  // Rate-limited so a sustained slow patch (many commits in a row over the threshold) samples
-  // once, not once per commit — the point is catching the FIRST occurrence for diagnosis, not
-  // spawning a profiler in a loop.
-  private static readonly COMMIT_SAMPLE_COOLDOWN_MS = 60_000;
-  private _lastCommitSampleAt = 0;
+  // AEON-4997: at one a minute this took 229 to 294 samples a day, each profiling the app for 3 s just when a
+  // commit was already slow. One an hour still catches a regression.
+  private static readonly COMMIT_SAMPLE_COOLDOWN_MS = 3_600_000;
+  private static readonly COMMIT_SAMPLES_KEPT = 50;
+  private static readonly COMMIT_REPORT_MS = 24 * 3_600_000;
+  private _lastCommitSampleAt = -Infinity;
+  // shortcut: counted in memory, so a restart starts a new day. Persist it if the app ever restarts daily.
+  private commitDay = { since: Date.now(), commits: 0, slow: 0, slowestMs: 0 };
+
+  /** AEON-4997: once a day, tell the orchestrator how many commits were slow. */
+  private reportSlowCommits(now: number): void {
+    const day = this.commitDay;
+    if (now - day.since < HiveManager.COMMIT_REPORT_MS) return;
+    this.commitDay = { since: now, commits: 0, slow: 0, slowestMs: 0 };
+    if (!day.slow) return;
+    const hours = Math.round((now - day.since) / 3_600_000);
+    this.appendLog({ kind: 'hive-commit-slow', commits: day.commits, slow: day.slow, slowestMs: day.slowestMs, hours });
+    this.routeMessage(this.normalize({
+      to: 'god', act: 'inform', subject: `Slow hive commits: ${day.slow} of ${day.commits} in ${hours} h`,
+      body: `${day.slow} of the app's ${day.commits} hive commits in the last ${hours} h took ${HiveManager.COMMIT_LATENCY_WARN_MS / 1000} s or more, waiting included. The slowest took ${(day.slowestMs / 1000).toFixed(1)} s. The newest process samples are in hive/diagnostics.`,
+    }, 'system'));
+  }
+
+  private async pruneCommitSamples(dir: string): Promise<void> {
+    // The names carry an ISO time, so name order is age order.
+    const samples = (await readdir(dir)).filter((f) => /^commit-latency-.*\.sample\.txt$/.test(f)).sort();
+    for (const file of samples.slice(0, -HiveManager.COMMIT_SAMPLES_KEPT)) await unlink(join(dir, file)).catch(() => {});
+  }
+
   private _checkCommitLatency(t0: number): void {
     const elapsed = Date.now() - t0;
-    if (elapsed < HiveManager.COMMIT_LATENCY_WARN_MS) return;
+    const slow = elapsed >= HiveManager.COMMIT_LATENCY_WARN_MS;
+    this.commitDay.commits++;
+    if (slow) {
+      this.commitDay.slow++;
+      this.commitDay.slowestMs = Math.max(this.commitDay.slowestMs, elapsed);
+    }
+    this.reportSlowCommits(Date.now());
+    if (!slow) return;
     console.warn(`[hive] AEON-1487: commit queue latency ${elapsed}ms exceeds ${HiveManager.COMMIT_LATENCY_WARN_MS}ms threshold — main thread should not have blocked (AEON-1493), but the app may still feel slow if callers are piling up behind this`);
     const now = Date.now();
     if (now - this._lastCommitSampleAt < HiveManager.COMMIT_SAMPLE_COOLDOWN_MS) return;
@@ -5260,7 +5292,9 @@ export class HiveManager {
     // sandboxed in a context this process doesn't control) must never affect the commit it is
     // diagnosing — it already resolved by the time this runs.
     try {
-      execFile('sample', [String(process.pid), '3', '-mayDie', '-file', file], () => { /* best-effort */ });
+      execFile('sample', [String(process.pid), '3', '-mayDie', '-file', file], () => {
+        void this.pruneCommitSamples(dir).catch(() => { /* best-effort */ });
+      });
     } catch { /* sample unavailable — the warning above is still the record */ }
   }
 
