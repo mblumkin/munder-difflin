@@ -31,6 +31,15 @@ assert.deepStrictEqual(priceFor('claude-opus-5-5'),
 assert.deepStrictEqual(priceFor('claude-opus-5-5[1m]'), priceFor('claude-opus-5-5'),
   'the 1M variant suffix resolves to the same id, as normalizeModel promises');
 
+assert.deepStrictEqual(priceFor('claude-opus-5-6[1m]'),
+  { inputPerM: 4, outputPerM: 20, cacheReadPerM: 0.2, cacheWritePerM: 5 },
+  'Opus 5.6 is priced per id, not by the Opus family');
+
+for (const id of ['claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-6[1m]']) {
+  assert.deepStrictEqual(priceFor(id), { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5 },
+    `${id} has its own row, not the Sonnet family's`);
+}
+
 assert.deepStrictEqual(priceFor('CLAUDE-OPUS-5-5'), priceFor('claude-opus-5-5'),
   'id matching is case-insensitive, like the family matching below it');
 
