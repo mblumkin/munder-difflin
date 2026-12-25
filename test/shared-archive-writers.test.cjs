@@ -167,3 +167,28 @@ test('a scheduled retention refusal reaches the floor log', async t => {
   const entries = fs.readFileSync(path.join(hiveRoot, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.ok(entries.some(e => e.kind === 'retention-refused' && e.store === 'tasksArchive' && /parsed/.test(e.reason)));
 });
+
+test('AEON-4892: a card keeps its verdicts through a partial write, the archive sweep and the cold archive', t => {
+  const h = floor(t);
+  const { applySweepPlan } = load('src/shared/taskHygiene.ts');
+  const file = name => path.join(h.root(), name);
+  const read = name => JSON.parse(fs.readFileSync(file(name), 'utf8')).tasks;
+  const verdicts = [{ kind: 'live', result: 'PASS', sha256: 'a'.repeat(64), base: 'b'.repeat(40),
+    by: 'seat-1', at: '2026-01-01T00:00:00Z', evidence: 'agents/seat-1/wip/run.log' }];
+  fs.writeFileSync(file('tasks.json'), JSON.stringify({ tasks: [{ id: 'AEON-9001', title: 'a card', status: 'doing', verdicts }] }));
+
+  // The kanban writes only the fields it knows.
+  h.writeTasks([{ id: 'AEON-9001', title: 'a card', status: 'done' }]);
+  assert.equal(read('tasks.json')[0].status, 'done');
+  assert.deepEqual(read('tasks.json')[0].verdicts, verdicts);
+
+  const live = read('tasks.json');
+  const plan = { archive: [{ id: 'AEON-9001', reason: 'done', note: 'done' }], stampDone: [] };
+  assert.equal(h.applyTaskHygiene(live, archive => applySweepPlan(live, archive, plan, '2026-01-02T00:00:00Z')).archived, 1);
+  assert.deepEqual(read('tasks.json'), []);
+  assert.deepEqual(read('tasks-archive.json')[0].verdicts, verdicts);
+
+  assert.ok(!capTasksArchive(h.root(), file('tasks-archive.json'), { max: 0 }).refused);
+  assert.deepEqual(read('tasks-archive.json'), []);
+  assert.deepEqual(read('tasks-archive-cold.json')[0].verdicts, verdicts);
+});
