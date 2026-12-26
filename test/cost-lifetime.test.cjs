@@ -274,6 +274,38 @@ test('a session running on from an archive and ending before the cut is counted 
   }
 });
 
+// AEON-5048 audit B04 review: the trim reads an archive as the reader does, and does not guess when it cannot.
+test('an archive\'s last line without a newline is not counted by the trim either', async () => {
+  const { trimLedger } = loadTs('src/main/retention.ts');
+  const p = ledgerWith([row('a', 's', 60), ...Array(40).fill(row('a', 'next', 12))]);
+  fs.writeFileSync(path.join(path.dirname(p), 'cost-ledger.2026-12-07.jsonl'), row('a', 's', 37));
+  const total = async () => { const t = new CostLedgerTotals(); await t.refreshFully(p); return t.usdFor('a'); };
+  assert.equal(await total(), 72, 'the reader waits for the rest of that line');
+  assert.ok((await trimLedger(path.dirname(p), p, { kind: 'bytes', max: 1024 }, { carry: true })).freedBytes > 0);
+  assert.equal(await total(), 72);
+});
+
+test('the trim leaves the ledger as it was when an archive cannot be listed or read', async () => {
+  const { trimLedger } = loadTs('src/main/retention.ts');
+  for (const fault of ['listing', 'dangling archive']) {
+    const p = ledgerWith([row('a', 's', 60), ...Array(40).fill(row('a', 'next', 12))]);
+    const dir = path.dirname(p);
+    fs.writeFileSync(path.join(dir, 'cost-ledger.2026-12-07.jsonl'), `${row('a', 's', 37)}\n`);
+    if (fault === 'dangling archive') fs.symlinkSync(path.join(dir, 'gone'), path.join(dir, 'cost-ledger.2026-12-08.jsonl'));
+    const before = fs.readFileSync(p);
+    const realReaddir = fs.readdirSync;
+    if (fault === 'listing') fs.readdirSync = (d, ...rest) => {
+      if (path.resolve(String(d)) === dir) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      return realReaddir(d, ...rest);
+    };
+    let trim;
+    try { trim = await trimLedger(dir, p, { kind: 'bytes', max: 1024 }, { carry: true }); }
+    finally { fs.readdirSync = realReaddir; }
+    assert.match(String(trim.refused), /archives could not be read/, fault);
+    assert.deepEqual(fs.readFileSync(p), before, fault);
+  }
+});
+
 test('the carry of each ledger file adds up, whichever is larger', async () => {
   for (const [archived, active] of [[900, 500], [500, 900]]) {
     const p = ledgerWith([row('a', 'retention_carry', active)]);
