@@ -252,10 +252,11 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
 
   // --- circuit-breaker config (Lane A #6 canonical fields, widened view) ---
   // Drives Jim's real breaker: the output token velocity ceiling
-  // (circuitBreaker.tokenVelocityPerMin) and the breaker's own switches. The
-  // floor token budget (costCapTokens) was removed on 16 Oct 2026: the token
-  // limits per period are the budget, set on the orchestrator's Budget and
-  // breaker tab and in each agent's side panel.
+  // (circuitBreaker.tokenVelocityPerMin) and the breaker's own switches.
+  // Upstream removed the floor token budget (costCapTokens) on 16 Oct 2026 and
+  // made the token limits per period the budget, set on the orchestrator's
+  // Budget and breaker tab and in each agent's side panel. The fork keeps the
+  // field, beside those limits (AEON-3931, AEON-5253).
   type BreakerCfgView = HarnessConfig & {
     circuitBreaker?: { tokenVelocityPerMin?: number; enabled?: boolean; hardStop?: boolean; repeatedToolLimit?: number; errorStormLimit?: number };
   };

@@ -37,6 +37,8 @@ function hiveLike(t, worktreeConfig) {
 }
 
 const leaveOut = { dir: 'agents', keep: ['agents/worker-x'], keepFilesIn: ['agents/god'] };
+// AEON-5253: files a slim tree leaves out, so only a whole tree has them (agents/god/memory.md is in both).
+const assertWhole = (wtPath) => { for (const f of ['agents/worker-a/memory.md', 'agents/god/wip/scratch.txt']) assert.ok(fs.existsSync(path.join(wtPath, f)), `${f} is missing: the tree is not whole`); };
 
 test('a hive work tree made with leaveOut has no other seat folders, keeps its own, and reads clean', async (t) => {
   const { repo, wtPath } = hiveLike(t, true);
@@ -66,6 +68,7 @@ test('without per work tree settings the tree is filled whole, as before, and th
   const { repo, wtPath } = hiveLike(t, false);
   const res = await addWorktree(repo, wtPath, 'main', undefined, leaveOut);
   assert.equal(res.ok, true, `addWorktree failed: ${res.error}`);
+  assertWhole(wtPath);
   assert.ok(fs.existsSync(path.join(wtPath, 'agents', 'god', 'memory.md')));
   assert.equal(git(wtPath, 'status', '--porcelain'), '');
   assert.equal(fs.existsSync(path.join(repo, '.git', 'info', 'sparse-checkout')), false);
@@ -76,6 +79,7 @@ test('without leaveOut a work tree is filled whole', async (t) => {
   const res = await addWorktree(repo, wtPath, 'main');
   assert.equal(res.ok, true, `addWorktree failed: ${res.error}`);
   assert.ok(fs.existsSync(path.join(wtPath, 'agents', 'god', 'memory.md')));
+  assertWhole(wtPath);
 });
 
 test("a temp's teardown commits a file it left in the left out folder and keeps the rest of it", async (t) => {
