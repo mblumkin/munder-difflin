@@ -5933,6 +5933,12 @@ export class HiveManager {
 const GENERATED_DOC_NOTICE =
   '<!-- Generated and managed by Munder Difflin. Local edits are replaced when the app starts. -->';
 
+/** Who may interrupt a turn and how, for both documents. The rule itself is takeUrgent in workerWake.ts. */
+const URGENT_MAIL =
+  'A message from `god` or the human whose subject starts with `URGENT` is queued within about 15 s and shown to the agent after its next tool call, in the middle of a turn. '
+  + 'Any other subject waits for the agent\'s next wake. Use it for a floor hold, a freeze and the lifting of either. '
+  + 'From any other sender the word changes nothing. A paused agent gets nothing, and one long tool call still has to end first.';
+
 /** The Claude Code command reference written to <hive>/COMMANDS.md, rendered from
  *  the SAME source as the UI "commands" tab so they never drift. Leads with the
  *  orchestrator note: slash = own session only, cli = shell/fleet; monitor
@@ -5950,6 +5956,8 @@ function renderCommandsMd(): string {
     'To MONITOR the other agents in this hive, read `fleet.json` in the hive root (live per-agent tokens, cost, status, last tool, breaker level, inbox backlog, context fill `contextPct`) plus `registry.json` — `claude agents` does NOT list your hive siblings. Use `claude -p "..." --output-format json` for a one-off headless query.',
     '',
     'To COMPACT an agent, yourself included, write ONE JSON file `compact-requests/<agent id>.json` in the hive root with `"agent"` (its id) and `"reason"`. The app types that agent\'s own compact at its next idle prompt. At most once per agent in 10 minutes; an accepted file moves to `compact-requests/.done/`, a refused one to `compact-requests/.failed/` with an `"error"` saying why.',
+    '',
+    `To REACH a busy agent: ${URGENT_MAIL}`,
     ''
   ];
   for (const g of COMMAND_GROUPS) {
@@ -6009,6 +6017,8 @@ Write one JSON file into \`outbox/\` (any filename ending in \`.json\`):
 \`\`\`
 
 The harness fills in \`id\`, \`from\`, \`hops\`, and timestamps.
+
+**Reaching a busy agent.** ${URGENT_MAIL}
 
 ## Rules of the road
 - Only \`request\`, \`query\`, and \`propose\` expect a reply. \`inform\`, \`note\` and \`done\` are terminal:

@@ -168,3 +168,13 @@ test('generated protocol names backlog as a task status', (t) => {
   hive.refreshGeneratedDocs();
   assert.match(readGeneratedDoc(root, 'PROTOCOL.md'), /kanban[^\n]*backlog/);
 });
+
+test('both documents say who can reach a busy agent mid-turn, and how', (t) => {
+  const { root } = floor(t);
+  for (const { filename } of GENERATED_DOCS) {
+    const contents = readGeneratedDoc(root, filename);
+    assert.match(contents, /from `god` or the human whose subject starts with `URGENT` is queued within about 15 s and shown to the agent after its next tool call/, filename);
+    assert.match(contents, /Any other subject waits for the agent's next wake\. Use it for a floor hold, a freeze and the lifting of either\./, filename);
+    assert.match(contents, /From any other sender the word changes nothing\. A paused agent gets nothing, and one long tool call still has to end first\./, filename);
+  }
+});
