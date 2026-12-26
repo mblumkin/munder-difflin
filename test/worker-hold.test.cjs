@@ -109,19 +109,23 @@ test('a worker with its own live run in the floor queue survives; another seat\'
 // AEON-5049 audit B02: the hive ends only tag and ledger holds after eight hours (bin/floor-hold.mjs); a pid or epoch
 // hold lasts until its own condition, and a pid hold written before the last boot no longer counts.
 test('a long pid or epoch hold still protects a silent worker; a pid hold from before the last boot does not', () => {
-  const nine = now - 9 * 3_600_000;
-  let bootAgo = null;
-  try { bootAgo = os.uptime() * 1000; } catch { /* a sandbox refuses uptime: the boot case is skipped */ }
+  const hour = 3_600_000;
+  const pidHold = `reason=r\nuntil=pid:${process.pid}\n`;
+  // [name, hold, written ms ago, host uptime in hours, reaped]: the uptime is pinned, so a fresh CI host agrees.
   const cases = [
-    ['live pid, nine hours old', `reason=r\nuntil=pid:${process.pid}\n`, nine, false],
-    ['epoch an hour ahead, nine hours old', `reason=r\nuntil=epoch:${Math.floor(now / 1000) + 3600}\n`, nine, false]
+    ['live pid, nine hours old, up twelve hours', pidHold, 9 * hour, 12, false],
+    ['epoch an hour ahead, nine hours old, up one hour', `reason=r\nuntil=epoch:${Math.floor(now / 1000) + 3600}\n`, 9 * hour, 1, false],
+    ['live pid, nine hours old, up one hour', pidHold, 9 * hour, 1, true],
+    ['live pid, fifteen minutes old, up one hour', pidHold, 15 * 60_000, 1, false]
   ];
-  if (bootAgo !== null) cases.push(['live pid written before the last boot', `reason=r\nuntil=pid:${process.pid}\n`,
-    now - bootAgo - 60_000, true]);
-  for (const [name, text, mtime, expected] of cases) withFixture(null, root => {
-    floor(root, 'floor-hold', text, mtime);
-    assert.equal(reap(root, `worker-${name.replace(/[^a-z0-9]+/g, '-')}`), expected, name);
-  });
+  const realUptime = os.uptime;
+  try {
+    for (const [name, text, age, up, expected] of cases) withFixture(null, root => {
+      os.uptime = () => up * 3600;
+      floor(root, 'floor-hold', text, now - age);
+      assert.equal(reap(root, `worker-${name.replace(/[^a-z0-9]+/g, '-')}`), expected, name);
+    });
+  } finally { os.uptime = realUptime; }
 });
 
 // AEON-5049 audit B02: only a member ticket carries seat=; every ticket carries agent=, the display name.
