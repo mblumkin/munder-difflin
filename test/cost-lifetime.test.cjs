@@ -221,3 +221,47 @@ test('a live reader stays exact after retention rewrites closed sessions into ca
   assert.equal(fresh.usdFor('a'), 7);
   assert.equal(live.usdFor('a'), fresh.usdFor('a'));
 });
+
+test('totals hold steady while a trimmed ledger and its archives are read again', async () => {
+  const { trimLedger } = loadTs('src/main/retention.ts');
+  const p = ledgerWith([row('a', 'now', 1), ...Array(40).fill(row('a', 'now', 2))]);
+  // Over one 8 MB pass, so the reread needs several.
+  const filler = `${row('b', 'old', 1)}\n`;
+  fs.writeFileSync(path.join(path.dirname(p), 'cost-ledger.2026-12-07.jsonl'),
+    `${row('a', 'old', 500)}\n${filler.repeat(Math.ceil(17 * 1024 * 1024 / filler.length))}`);
+  const t = new CostLedgerTotals();
+  await t.refresh(p);
+  assert.equal(t.usdFor('a'), null, 'a cold reader still says it has not finished');
+  await t.refreshFully(p);
+  assert.equal(t.usdFor('a'), 502);
+  assert.ok((await trimLedger(path.dirname(p), p, { kind: 'bytes', max: 1024 }, { carry: true })).freedBytes > 0);
+  const seen = [];
+  for (let i = 0; i < 4; i++) { await t.refresh(p); seen.push(t.usdFor('a')); }
+  assert.deepEqual(seen, [502, 502, 502, 502]);
+});
+
+test('a session running across an archive keeps its total through repeated trims', async () => {
+  const { trimLedger } = loadTs('src/main/retention.ts');
+  // The archive ends mid climb at 37; the active file climbs on to 60 and then resets.
+  const p = ledgerWith([row('a', 's', 38), row('a', 's', 60), row('a', 's', 11), ...Array(40).fill(row('a', 's', 12))]);
+  fs.writeFileSync(path.join(path.dirname(p), 'cost-ledger.2026-12-07.jsonl'), `${row('a', 's', 37)}\n`);
+  const total = async () => { const t = new CostLedgerTotals(); await t.refreshFully(p); return t.usdFor('a'); };
+  const trim = async () => assert.ok((await trimLedger(path.dirname(p), p, { kind: 'bytes', max: 1024 }, { carry: true })).freedBytes > 0);
+  assert.equal(await total(), 72);
+  await trim();
+  assert.equal(await total(), 72, 'first trim');
+  fs.appendFileSync(p, `${[row('a', 's', 20), row('a', 's', 3), ...Array(40).fill(row('a', 's', 90))].join('\n')}\n`);
+  assert.equal(await total(), 170);
+  await trim();
+  assert.equal(await total(), 170, 'second trim');
+});
+
+test('the carry of each ledger file adds up, whichever is larger', async () => {
+  for (const [archived, active] of [[900, 500], [500, 900]]) {
+    const p = ledgerWith([row('a', 'retention_carry', active)]);
+    fs.writeFileSync(path.join(path.dirname(p), 'cost-ledger.2026-12-07.jsonl'), `${row('a', 'retention_carry', archived)}\n`);
+    const t = new CostLedgerTotals();
+    await t.refreshFully(p);
+    assert.equal(t.usdFor('a'), 1400);
+  }
+});

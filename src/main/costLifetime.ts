@@ -41,6 +41,7 @@
 
 import { createReadStream, readdirSync, statSync } from 'fs';
 import { basename, dirname, join } from 'path';
+import { CARRY_SESSION_ID } from '../shared/retention';
 
 /** Per (agent, session) fold state: closed segments plus the open one. */
 interface Segment {
@@ -76,6 +77,8 @@ export class CostLedgerTotals {
   /** True once a full pass has completed, so callers can tell "no spend" from
    *  "not read yet" instead of reporting a confident $0. */
   private warm = false;
+  /** Did the last pass reach the end of every file? */
+  private caughtUp = false;
 
   /** Lifetime usd for one agent, or null when the ledger has not been folded
    *  yet. Null rather than 0 so a caller never publishes a cold zero as fact. */
@@ -120,7 +123,7 @@ export class CostLedgerTotals {
   async refreshFully(ledgerPath: string): Promise<void> {
     for (let i = 0; i < 4096; i++) {
       await this.refresh(ledgerPath);
-      if (this.warm) return;
+      if (this.caughtUp) return;
     }
   }
 
@@ -181,10 +184,14 @@ export class CostLedgerTotals {
       if (cursor.offset < file.size) caughtUp = false;
     }
 
-    this.recompute();
     // Existing cursors can grow while this pass runs; another tick will catch
-    // the appended tail. A capped pass is not ready until every chunk is read.
-    this.warm = caughtUp;
+    // the appended tail. A capped pass publishes nothing until every chunk is
+    // read: the hourly trim replaces the ledger, and the refold of the archives
+    // then takes minutes, through which the last complete totals must stand.
+    this.caughtUp = caughtUp;
+    if (!caughtUp) return;
+    this.recompute();
+    this.warm = true;
   }
 
   /** Fold one buffer, holding back any incomplete trailing line per file. */
@@ -209,7 +216,10 @@ export class CostLedgerTotals {
     let s = this.seg.get(key);
     if (!s) { s = { committed: 0, peak: 0 }; this.seg.set(key, s); }
 
-    if (usd < s.peak - EPS) {
+    if (row.session_id === CARRY_SESSION_ID) {
+      // Each file's carry is a sum of its own dropped rows, not a counter.
+      s.committed += usd;
+    } else if (usd < s.peak - EPS) {
       // Counter went backwards: the previous segment ended at its peak.
       s.committed += s.peak;
       s.peak = usd;
@@ -230,8 +240,6 @@ export class CostLedgerTotals {
   private reset(): void {
     this.cursors.clear();
     this.seg.clear();
-    this.totals = new Map();
-    this.warm = false;
   }
 }
 

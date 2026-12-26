@@ -279,9 +279,15 @@ export function planReap(
  * So the trim carries the dropped region forward in two kinds of line, and the
  * arithmetic comes out EXACT:
  *
- *   1. For every key that STRADDLES the cut, its last dropped line, verbatim.
- *      Within an open segment the counter only climbs, so the last value IS the
- *      peak, and the kept rows then fold on from exactly where they left off.
+ *   1. For every key that STRADDLES the cut, its first and last dropped lines,
+ *      verbatim. Within an open segment the counter only climbs, so the last
+ *      value IS the peak, and the kept rows then fold on from exactly where they
+ *      left off. The first line is for the archive before this file: the
+ *      archive's open segment runs on into it, and with that line gone the
+ *      segment's peak would count once in the archive and again in the carry.
+ *      shortcut: a key that ENDED in the dropped region leaves no line, so an
+ *      archive still holding its open segment counts that one peak twice; keep
+ *      a line for it if ledgers are ever archived between trims again.
  *   2. One carry line per agent holding, for every key, the sum of its closed
  *      segment peaks, plus the whole value of any key that ended in the dropped
  *      region and so needs no line of its own. It is written under a reserved
@@ -310,14 +316,16 @@ const EPS = 1e-9;
 interface CarrySegment {
   committed: number;
   peak: number;
+  first: number;
+  firstLine: string;
   lastLine: string;
 }
 
 export interface CostCarryPlan {
   /** One line per agent, written first. */
   readonly carry: string[];
-  /** The last dropped line of every straddling key, in the order the keys first
-   *  appeared, written after the carry lines. */
+  /** The first and last dropped lines of every straddling key, in the order the
+   *  keys first appeared, written after the carry lines. */
   readonly survivors: string[];
 }
 
@@ -364,7 +372,7 @@ export class CostCarryFold {
 
     const key = `${agentId}\t${sessionId}`;
     let s = this.seg.get(key);
-    if (!s) { s = { committed: 0, peak: 0, lastLine: raw }; this.seg.set(key, s); }
+    if (!s) { s = { committed: 0, peak: 0, first: usd, firstLine: raw, lastLine: raw }; this.seg.set(key, s); }
     s.lastLine = raw;
     if (usd < s.peak - EPS) { s.committed += s.peak; s.peak = usd; }
     else if (usd > s.peak) { s.peak = usd; }
@@ -385,8 +393,12 @@ export class CostCarryFold {
     for (const [key, s] of this.seg) {
       const agentId = key.slice(0, key.indexOf('\t'));
       const straddles = keptKeys ? keptKeys.has(key) : true;
-      const carried = straddles ? s.committed : s.committed + s.peak;
+      // The two lines fold as a reset when the last is below the first, which
+      // counts the first by itself; the carry then holds only the rest.
+      const refolded = s.first > s.peak + EPS ? s.first : 0;
+      const carried = straddles ? s.committed - refolded : s.committed + s.peak;
       if (carried > 0) totals.set(agentId, (totals.get(agentId) ?? 0) + carried);
+      if (straddles && s.firstLine !== s.lastLine) survivors.push(s.firstLine);
       if (straddles) survivors.push(s.lastLine);
     }
     const carry: string[] = [];
