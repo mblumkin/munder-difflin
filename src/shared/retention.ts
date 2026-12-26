@@ -61,7 +61,7 @@ const FRESH_FLOOR_MS = 60_000;
  * The table. Every store the survey found growing without a cap.
  *
  * The `why` strings are load bearing: they are the argument for the number, and
- * `test/retention.test.cjs` asserts every policy carries one.
+ * `test/retention-day-coverage.test.cjs` asserts every policy carries one.
  */
 export const RETENTION_POLICIES = {
   costLedger: {
@@ -302,9 +302,9 @@ export function planReap(
  * survivor line per worker forever, which is the exact shape of leak this
  * module exists to remove.
  *
- * test/retention.test.cjs proves the invariant the way it actually matters: it
- * folds the original and the trimmed file through costLifetime.ts's OWN
- * `lifetimeUsdFromLedger` and asserts the totals match, so the two folds can
+ * test/cost-lifetime.test.cjs proves the invariant the way it actually matters:
+ * it reads the ledger through costLifetime.ts's OWN `CostLedgerTotals` before
+ * and after `trimLedger` and asserts the totals match, so the two folds can
  * never drift apart without a red test.
  */
 export const CARRY_SESSION_ID = 'retention_carry';
