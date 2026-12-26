@@ -92,13 +92,54 @@ const wasStopped = (error: string): boolean => error.startsWith(GIT_TIME_LIMIT) 
  *  has, is answered as a query that failed: every caller then keeps the work. */
 const UNSAFE_BASE = { ok: false as const, error: 'invalid revision' };
 
+/** A top folder a new work tree leaves out, and one folder in it that is kept (AEON-5039: the hive's seat
+ *  folders are 1.5 of its 1.6 GB, and a temp's own seat lives in the live hive). The files stay in the index
+ *  as skip-worktree, so a status reads clean and a commit keeps them. Set per work tree, in its own
+ *  config.worktree and info/sparse-checkout, which git reads only where the repository has
+ *  extensions.worktreeConfig (the hive does): elsewhere the tree is filled whole, as before. */
+export interface LeaveOut {
+  dir: string;
+  /** Folders under `dir` kept whole. */
+  keep?: string[];
+  /** Folders under `dir` whose own files are kept, not their sub folders (god's top-level files, which hive tests read). */
+  keepFilesIn?: string[];
+}
+
+/** Written before the tree is filled, in the admin folder `worktree add` just made: the patterns first, so
+ *  a failure part way leaves only a pattern file that nothing reads without the setting. */
+async function writeLeaveOut(wtPath: string, leaveOut: LeaveOut): Promise<{ ok: true } | { ok: false; error: string }> {
+  const name = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+  const keep = leaveOut.keep ?? [];
+  const keepFilesIn = leaveOut.keepFilesIn ?? [];
+  if (![leaveOut.dir, ...keep, ...keepFilesIn].every((n) => name.test(n))) return { ok: false, error: 'not a plain folder name' };
+  const gd = await runGit(wtPath, ['rev-parse', '--path-format=absolute', '--git-dir']);
+  if (!gd.ok) return gd;
+  const gitDir = gd.stdout.trim();
+  const patterns = ['/*', `!/${leaveOut.dir}/`, ...keep.map((k) => `/${k}/`), ...keepFilesIn.flatMap((k) => [`/${k}/*`, `!/${k}/*/`])];
+  try {
+    const info = join(gitDir, 'info');
+    await fsp.mkdir(info, { recursive: true });
+    if (!(await fsp.lstat(info)).isDirectory()) return { ok: false, error: `${info} is not a folder` };
+    // 'wx': never written through a file or link that is already there.
+    await fsp.writeFile(join(info, 'sparse-checkout'), patterns.join('\n') + '\n', { flag: 'wx', mode: 0o644 });
+    await fsp.writeFile(join(gitDir, 'config.worktree'), '[core]\n\tsparseCheckout = true\n', { flag: 'wx', mode: 0o644 });
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+  return { ok: true };
+}
+
 /** Make a work tree and fill it. Two steps: `worktree add` checks nothing out, then
  *  the files are written by a run of its own in the new work tree. Both run
  *  on the private copy of the config, where no filter a client named can
  *  run (src/core/gitSafe.ts). */
-async function addWorktreeFilled(cwd: string, wtPath: string, rest: string[], fillMs = 60000): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
+async function addWorktreeFilled(cwd: string, wtPath: string, rest: string[], fillMs = 60000, leaveOut?: LeaveOut): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
   const added = await runGit(cwd, ['worktree', 'add', '--no-checkout', wtPath, ...rest], Math.min(15000, fillMs));
   if (!added.ok) return added;
+  if (leaveOut) {
+    const sparse = await writeLeaveOut(wtPath, leaveOut);
+    if (!sparse.ok) console.warn(`[worktree] ${wtPath}: filled whole, the folder to leave out could not be set: ${sparse.error}`);
+  }
   const filled = await runGit(wtPath, ['reset', '--hard', '-q'], fillMs);
   if (filled.ok) return added;
   // Not left half made: an empty work tree would read as "every file deleted".
@@ -339,7 +380,7 @@ const WORKTREE_ADD_TIMEOUT_MS = 5 * 60_000;
  *  `baseBranch`. Tries to create a fresh `agent/<id>` branch first; if that
  *  branch already exists, checks it out (reset to `baseBranch` when merged). */
 export async function addWorktree(
-  cwd: string, wtPath: string, baseBranch: string, timeoutMs = WORKTREE_ADD_TIMEOUT_MS
+  cwd: string, wtPath: string, baseBranch: string, timeoutMs = WORKTREE_ADD_TIMEOUT_MS, leaveOut?: LeaveOut
 ): Promise<{ ok: boolean; error?: string }> {
   // The base reaches git as an argument: never one that reads as an option.
   if (!isSafeRev(baseBranch)) return { ok: false, error: 'invalid revision' };
@@ -347,7 +388,7 @@ export async function addWorktree(
   // A big repo's checkout (the hive: 30k files) outlives runGit's 8 s default; a SIGKILLed add leaves
   // `.git/worktrees/<id>/locked` ("initializing") behind for good (AEON-3682). The base is written
   // down beside the worktree (core/worktreeBase.ts), so the Projects view can compare after a restart.
-  const fresh = await addWorktreeFilled(cwd, wtPath, ['-b', branch, baseBranch], timeoutMs);
+  const fresh = await addWorktreeFilled(cwd, wtPath, ['-b', branch, baseBranch], timeoutMs, leaveOut);
   if (fresh.ok) { recordWorktreeBase(wtPath, baseBranch); return { ok: true }; }
   if (fresh.error.startsWith(GIT_TIME_LIMIT)) {
     // Double --force removes a locked tree; prune drops the admin dir if the path never appeared.
@@ -358,7 +399,7 @@ export async function addWorktree(
   // The branch survived an earlier spawn of this id (AEON-3757). Checking out baseBranch instead fails whenever
   // base is checked out elsewhere, so reuse the branch: reset to base when it holds nothing base lacks, else as is.
   const merged = await runGit(cwd, ['merge-base', '--is-ancestor', branch, baseBranch]);
-  const fallback = await addWorktreeFilled(cwd, wtPath, merged.ok ? ['-B', branch, baseBranch] : [branch], timeoutMs);
+  const fallback = await addWorktreeFilled(cwd, wtPath, merged.ok ? ['-B', branch, baseBranch] : [branch], timeoutMs, leaveOut);
   if (fallback.ok) { recordWorktreeBase(wtPath, baseBranch); return { ok: true }; }
   return { ok: false, error: fallback.error };
 }
@@ -618,7 +659,10 @@ export async function commitAllInWorktree(
   const before = await runGit(wtPath, ['status', '--porcelain']);
   if (!before.ok) return { ok: false, error: before.error };
   if (!before.stdout.trim()) return { ok: true, committed: false };
-  const add = await runGit(wtPath, ['add', '-A'], TEARDOWN_GIT_MS);
+  // --sparse (git 2.34+): in a tree that leaves a folder out (AEON-5039), a plain `add -A` refuses a file left
+  // there. A git before 2.34 has neither the flag nor the refusal, so it gets the plain form.
+  let add = await runGit(wtPath, ['add', '-A', '--sparse'], TEARDOWN_GIT_MS);
+  if (!add.ok && /unknown option [`']sparse'/.test(add.error)) add = await runGit(wtPath, ['add', '-A'], TEARDOWN_GIT_MS);
   if (!add.ok) return { ok: false, error: add.error };
   const ident = await runGit(wtPath, ['var', 'GIT_COMMITTER_IDENT']);
   const who = ident.ok ? [] : ['-c', 'user.name=Munder Difflin', '-c', 'user.email=temp@munderdifflin.invalid'];

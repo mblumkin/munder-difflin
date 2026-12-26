@@ -294,7 +294,7 @@ function lsTreeOk(rest: string[]): boolean {
  *  commitAllInWorktree): everything left, staged; one commit with no hook;
  *  and the committer asked for. Each in that one form. */
 function tempFormOk(sub: string, rest: string[]): boolean {
-  if (sub === 'add') return rest.length === 1 && rest[0] === '-A';
+  if (sub === 'add') return rest[0] === '-A' && (rest.length === 1 || (rest.length === 2 && rest[1] === '--sparse'));
   if (sub === 'commit') return rest.length === 3 && rest[0] === '--no-verify' && rest[1] === '-m';
   if (sub === 'var') return rest.length === 1 && rest[0] === 'GIT_COMMITTER_IDENT';
   return false;
