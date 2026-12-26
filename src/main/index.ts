@@ -8090,7 +8090,10 @@ async function ephemeralWorkerTick(): Promise<void> {
       }
       const idleMs = ptyManager.idleFor(workerId);
       if (idleMs === undefined) continue; // PTY already gone; teardownPty cleans up
-      if (shouldReapIdleWorker(hive.root(), workerId, rec.spawnedAt, idleMs, idleTimeoutMs, Date.now(), rec.standing)) {
+      // The name its floor-queue tickets carry, as reapWorkerPty's cleanup matches it: a detached wait must count.
+      const ticketName = workerTicketName(workerId, rec.name ?? workerId, hive.registry().agents);
+      if (shouldReapIdleWorker(hive.root(), workerId, rec.spawnedAt, idleMs, idleTimeoutMs, Date.now(), rec.standing,
+        ticketName)) {
         const waitState = ptyManager.queueWaitState(workerId);
         if (waitState !== 'other') {
           if (waitState === 'unknown') console.warn(`[worker] idle reap deferred for ${workerId}: process ancestry unavailable`);

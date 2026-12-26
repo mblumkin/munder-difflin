@@ -193,7 +193,7 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
     GC_SWEEP_MS: 60_000, process, Date, Set, Math,
     console: { log() {}, warn() {}, error(label, e) { throw e ?? label; } },   // the real error, not the log label
     readConfig: () => ({ maxConcurrentWorkers: 4, workerIdleTimeoutMinutes: 1, orchestratorMaySpawn: true }),
-    hive: { root: () => root, registry: () => ({ agents: { [workerId]: { name: 'Fixture' } } }),
+    hive: { root: () => root, registry: () => ({ agents: { [workerId]: { name: 'Fixture' }, 'worker-detached': { name: 'Detached' } } }),
       settleInbox: () => ({ moved: 0, kept: 0, unanswered: [] }) },
     ptyManager: { idleFor: () => idleMs, queueWaitState: () => waitState,
       kill: (id, children) => { calls.kill.push([id, children]); return { ok: true }; } },
@@ -240,7 +240,13 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
     await ephemeralWorkerTick();
     check('queue wait protects idle worker', calls.kill.length === 0 && worker.releasing === false);
     waitState = 'other';
+    // AEON-5049 audit B02: a temp whose wait was detached from its terminal is found only by the display name its
+    // ticket carries; the idle check must match it as the reap's cleanup does.
+    liveWorkers.set('worker-detached', { reqId: 'detached', name: 'Detached', spawnedAt, releasing: false });
+    ticket('detached.short', 'Detached', process.pid, now);
     await ephemeralWorkerTick();
+    check('a detached floor wait under the display name protects its idle worker',
+      !calls.kill.some(([id]) => id === 'worker-detached') && !calls.teardown.includes('worker-detached'));
     check('idle path stops worker children and tears down exactly once',
       calls.kill.length === 1 && calls.kill[0][0] === workerId && calls.kill[0][1] === true
       && calls.teardown.length === 1 && calls.signal.includes(99999999) && worker.releasing);

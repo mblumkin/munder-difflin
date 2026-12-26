@@ -62,8 +62,8 @@ function floor(root, name, text, mtime = now) {
   return file;
 }
 const DEAD_PID = 99999999;
-const reap = (root, id, at = now, idle = idleMs, spawned = spawnedAt) =>
-  shouldReapIdleWorker(root, id, spawned, idle, timeoutMs, at);
+const reap = (root, id, at = now, idle = idleMs, spawned = spawnedAt, name = id) =>
+  shouldReapIdleWorker(root, id, spawned, idle, timeoutMs, at, false, name);
 
 test('a silent worker survives a live floor hold, then gets a full idle window once it lifts', () => {
   withFixture(null, root => {
@@ -83,6 +83,7 @@ test('a floor hold that is over does not protect a silent worker', () => {
     'dead holder': [`reason=r\nuntil=pid:${DEAD_PID}\n`],
     'past epoch': [`reason=r\nuntil=epoch:${now / 1000 - 1}\n`],
     'older than eight hours': ['reason=r\nuntil=tag:refs/tags/v1\n', now - 9 * 3_600_000],
+    'ledger older than eight hours': ['reason=r\nuntil=ledger:/gate-runs/1.json\n', now - 9 * 3_600_000],
     'no until': ['reason=r\n']
   };
   for (const [name, [text, mtime]] of Object.entries(over)) withFixture(null, root => {
@@ -102,5 +103,33 @@ test('a worker with its own live run in the floor queue survives; another seat\'
   for (const [id, agent, pid, at, expected] of cases) withFixture(null, root => {
     floor(root, 'gate-queue/1-1.member', ticket(agent, pid, at));
     assert.equal(reap(root, id), expected, id);
+  });
+});
+
+// AEON-5049 audit B02: the hive ends only tag and ledger holds after eight hours (bin/floor-hold.mjs); a pid or epoch
+// hold lasts until its own condition, and a pid hold written before the last boot no longer counts.
+test('a long pid or epoch hold still protects a silent worker; a pid hold from before the last boot does not', () => {
+  const nine = now - 9 * 3_600_000;
+  let bootAgo = null;
+  try { bootAgo = os.uptime() * 1000; } catch { /* a sandbox refuses uptime: the boot case is skipped */ }
+  const cases = [
+    ['live pid, nine hours old', `reason=r\nuntil=pid:${process.pid}\n`, nine, false],
+    ['epoch an hour ahead, nine hours old', `reason=r\nuntil=epoch:${Math.floor(now / 1000) + 3600}\n`, nine, false]
+  ];
+  if (bootAgo !== null) cases.push(['live pid written before the last boot', `reason=r\nuntil=pid:${process.pid}\n`,
+    now - bootAgo - 60_000, true]);
+  for (const [name, text, mtime, expected] of cases) withFixture(null, root => {
+    floor(root, 'floor-hold', text, mtime);
+    assert.equal(reap(root, `worker-${name.replace(/[^a-z0-9]+/g, '-')}`), expected, name);
+  });
+});
+
+// AEON-5049 audit B02: only a member ticket carries seat=; every ticket carries agent=, the display name.
+test('a silent worker whose queue ticket names its display name survives; another name does not count', () => {
+  const ticket = (agent) => `pid=${process.pid}\nagent=${agent}\nat=${new Date(now).toISOString()}\nwhy=waiting\n`;
+  for (const [agent, expected] of [['Fixture', false], ['Other', true]]) withFixture(null, root => {
+    floor(root, 'gate-queue/1-2.short', ticket(agent));
+    // A fresh id per case: a seen wait restarts that worker's idle clock for the next call.
+    assert.equal(reap(root, `worker-named-${agent}`, now, idleMs, spawnedAt, 'Fixture'), expected, `agent=${agent}`);
   });
 });

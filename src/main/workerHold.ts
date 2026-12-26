@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { join } from 'node:path';
 
 export const STANDING_TEMP_NOTE =
@@ -14,24 +15,34 @@ export function standingReleaseAllowsDone(root: string | null, id: string, hired
   } catch { return false; }
 }
 
-/** No floor hold counts for longer than this, whatever its until= says: the hive's own backstop. */
-const FLOOR_HOLD_MAX_MS = 8 * 3_600_000;
+/** The hive's backstop (bin/floor-hold.mjs BACKSTOP_S). Like the hive, it ends only tag and ledger holds: a pid or
+ *  epoch hold ends on its own condition, however long that takes. */
+const FLOOR_HOLD_BACKSTOP_MS = 8 * 3_600_000;
 
 /** Only ESRCH proves a process is gone; EPERM is a live one. */
 function pidGone(pid: number): boolean {
   try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
 }
 
+/** Boot time, or null when the system will not say (a sandbox refuses uptime): then no boot rule, as in the hive. */
+function bootedAt(now: number): number | null {
+  try { return now - uptime() * 1000; } catch { return null; }
+}
+
 /** Does a live floor hold stop everyone, or does this worker own a live run in the floor queue? */
-function waitsOnFloor(hiveRoot: string, workerId: string, spawnedAt: number, now: number): boolean {
+function waitsOnFloor(hiveRoot: string, workerId: string, workerName: string, spawnedAt: number, now: number): boolean {
   const locks = join(hiveRoot, 'locks');
   try {
     const file = join(locks, 'floor-hold');
     const until = /^until=(.+)$/m.exec(readFileSync(file, 'utf8'))?.[1].trim();
+    const written = statSync(file).mtimeMs;
     const pid = /^pid:([1-9]\d*)$/.exec(until ?? '');
     const epoch = /^epoch:(\d+)$/.exec(until ?? '');
-    if (until && now - statSync(file).mtimeMs < FLOOR_HOLD_MAX_MS
-      && !(pid && pidGone(Number(pid[1]))) && !(epoch && now >= Number(epoch[1]) * 1000)) return true;
+    // As in the hive (AEON-3391): a pid hold written before the last boot may name a pid that is now another program.
+    const boot = bootedAt(now);
+    const pidOver = pid && ((boot !== null && written < boot) || pidGone(Number(pid[1])));
+    const backstop = /^(tag|ledger):/.test(until ?? '') && now - written >= FLOOR_HOLD_BACKSTOP_MS;
+    if (until && !backstop && !pidOver && !(epoch && now >= Number(epoch[1]) * 1000)) return true;
   } catch { /* no hold */ }
   const queue = join(locks, 'gate-queue');
   let names: string[];
@@ -39,7 +50,8 @@ function waitsOnFloor(hiveRoot: string, workerId: string, spawnedAt: number, now
   return names.some((name) => {
     try {
       const lines = readFileSync(join(queue, name), 'utf8').split(/\r?\n/);
-      if (!lines.includes(`agent=${workerId}`) && !lines.includes(`seat=${workerId}`)) return false;
+      // The queue writes the display name (bin/floor-queue.mjs agent=), the name reap's cleanup also matches.
+      if (![`agent=${workerId}`, `agent=${workerName}`, `seat=${workerId}`].some((l) => lines.includes(l))) return false;
       const at = Date.parse(lines.find((l) => l.startsWith('at='))?.slice(3) ?? '');
       const pid = Number(lines.find((l) => /^pid=[1-9]\d*$/.test(l))?.slice(4));
       // at= is in seconds; an earlier worker's ticket must not protect a reused id.
@@ -55,13 +67,13 @@ const waitedAt = new Map<string, number>();
 /** A current hold or floor wait prevents an otherwise idle worker from being reaped. */
 export function shouldReapIdleWorker(
   hiveRoot: string | null, workerId: string, spawnedAt: number,
-  idleMs: number, timeoutMs: number, now = Date.now(), standing = false
+  idleMs: number, timeoutMs: number, now = Date.now(), standing = false, workerName = workerId
 ): boolean {
   // Runs every tick per worker, so the floor is read only once the silence is worth asking about.
   if (standing || idleMs <= timeoutMs / 2) return false;
   const known = hiveRoot && /^worker-[A-Za-z0-9._-]+$/.test(workerId);
   const key = `${workerId}\t${spawnedAt}`;
-  if (known && waitsOnFloor(hiveRoot, workerId, spawnedAt, now)) { waitedAt.set(key, now); return false; }
+  if (known && waitsOnFloor(hiveRoot, workerId, workerName, spawnedAt, now)) { waitedAt.set(key, now); return false; }
   if (Math.min(idleMs, now - (waitedAt.get(key) ?? 0)) <= timeoutMs) return false;
   if (!known) return true;
   try {
