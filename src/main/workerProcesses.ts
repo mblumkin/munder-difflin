@@ -93,8 +93,9 @@ const QUEUE_ENTRY = /\.(?:ticket|probe|release|member|chain|backstop|light|bare|
 
 /** A queued launcher can already have been detached from the PTY. Its ticket
  *  still names the worker and the live owner PID, so capture it and what it
- *  started before reap. A PID is the owner only if it started before the ticket
- *  was written; a later one belongs to some other program. */
+ *  started before reap. A PID is the owner only if it started before the file
+ *  was last written; a later one belongs to some other program. Not at=: a gate
+ *  that starts puts its new pid= in the ticket and keeps the old at=. */
 export function workerQueueOwners(
   hiveRoot: string | null, workerId: string, spawnedAt: number,
   rows: WorkerProcess[] | null = processSnapshot(), workerName = workerId
@@ -120,7 +121,7 @@ export function workerQueueOwners(
       if (name.endsWith('.chain') && lines.some(line => /^granted=\d/.test(line))
         && !lines.some(line => /^why=./.test(line))) continue;
       const owner = byPid.get(Number(pid.slice(4)));
-      if (!owner || !(Date.parse(owner.started) <= writtenAt + 1000)) continue;
+      if (!owner || !(Date.parse(owner.started) <= lstatSync(path).mtimeMs)) continue;
       for (const row of [owner, ...descendantsOf(rows, owner.pid)]) found.set(row.pid, row);
     } catch { /* concurrently settled or unreadable */ }
   }

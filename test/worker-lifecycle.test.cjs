@@ -82,8 +82,11 @@ test('a reap finds and clears every queue entry type, with what each run started
   fs.mkdirSync(dir, { recursive: true });
   const now = Date.parse('2026-10-20T05:00:00Z');
   const before = 'Tue, 20 Oct 2026 04:00:00 GMT';
-  const ticket = (name, pid, extra = '', agent = 'worker-one') => fs.writeFileSync(path.join(dir, name),
-    `pid=${pid}\nagent=${agent}\nat=2026-10-20T04:59:00Z\n${extra}`);
+  const ticket = (name, pid, extra = '', agent = 'worker-one', written = '2026-10-20T04:59:00Z') => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, `pid=${pid}\nagent=${agent}\nat=2026-10-20T04:59:00Z\n${extra}`);
+    fs.utimesSync(file, new Date(written), new Date(written));
+  };
   const types = ['ticket', 'probe', 'release', 'member', 'chain', 'backstop', 'light', 'bare', 'short'];
   const rows = [];
   types.forEach((type, i) => {
@@ -91,6 +94,9 @@ test('a reap finds and clears every queue entry type, with what each run started
     rows.push({ pid: 99990000 + i, ppid: 1, started: before, command: 'bash run.sh' });
   });
   rows.push({ pid: 99990100, ppid: 99990003, started: before, command: 'node suite.mjs' });
+  // A gate that waited: it started after at=, then wrote its own pid into the ticket.
+  ticket('1-9.ticket', 99990009, '', 'worker-one', '2026-10-20T04:59:40Z');
+  rows.push({ pid: 99990009, ppid: 1, started: 'Tue, 20 Oct 2026 04:59:40 GMT', command: 'bash gate-launch.sh' });
   // Not this worker's to stop: a reused pid, a chain already editing the hive, another seat's run.
   ticket('2-1.member', 99990200);
   rows.push({ pid: 99990200, ppid: 1, started: 'Tue, 20 Oct 2026 04:59:30 GMT', command: 'someone else' });
@@ -99,7 +105,7 @@ test('a reap finds and clears every queue entry type, with what each run started
   ticket('2-3.short', 99990202, '', 'worker-two');
   rows.push({ pid: 99990202, ppid: 1, started: before, command: 'bash run.sh' });
   const pids = workerQueueOwners(root, 'worker-one', now - 2 * 60_000, rows).map(row => row.pid).sort();
-  assert.deepEqual(pids, [...types.map((_, i) => 99990000 + i), 99990100]);
+  assert.deepEqual(pids, [...types.map((_, i) => 99990000 + i), 99990009, 99990100]);
   // Every pid here is dead, so all of this worker's entries go and the other seat's stays.
   releaseWorkerQueueTickets(root, 'worker-one', now);
   assert.deepEqual(fs.readdirSync(dir), ['2-3.short']);
