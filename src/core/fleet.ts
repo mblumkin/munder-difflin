@@ -52,10 +52,10 @@ export function writeFleet(d: FleetDeps): void {
         const u = codex ?? usageById.get(id);
         const spans = snap.spans[id] ?? [];
         const tokens = u ? u.input + u.output + u.cacheRead + u.cacheCreation : 0;
-        // `usd` is LIFETIME (reset-corrected). Until the first fold completes we
-        // fall back to the session figure rather than publishing a cold $0. An
+        // `usd` is LIFETIME (reset-corrected), and null until the first fold
+        // completes: the session figure in its place read as a 97% fall. An
         // agent hired since the last full fold is not in it yet, so the session
-        // figure is also the floor.
+        // figure is the floor.
         const lifetime = costTotals.usdFor(id);
         const estimate = codex && codexFleetCost(codex.model, { inputTokens: codex.input, outputTokens: codex.output,
           cacheReadTokens: codex.cacheRead, cacheWriteTokens: codex.cacheCreation });
@@ -75,7 +75,7 @@ export function writeFleet(d: FleetDeps): void {
           isGod: !!a.isGod,
           breaker: breaker.levelFor(id),
           tokens,
-          usd: lifetime === null || (codex && lifetime === 0) ? sessionUsd : Number(Math.max(lifetime, sessionUsd ?? 0).toFixed(4)),
+          usd: lifetime === null ? null : codex && lifetime === 0 ? sessionUsd : Number(Math.max(lifetime, sessionUsd ?? 0).toFixed(4)),
           ...(a.provider === 'codex' ? {
             sessionUsdSource: estimate != null ? 'standard-api-estimate' : null,
             rate_limits: limits ? Object.fromEntries([

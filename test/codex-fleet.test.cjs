@@ -19,7 +19,7 @@ test('a Codex fleet row uses session totals, last-turn context, and its own last
   writeFleet({
     hive: { enabled: () => true, root: () => null, registry: () => ({ agents: { pam: { provider: 'codex' }, other: { provider: 'codex' } } }),
       inboxBacklog: () => 0, writeFleetSnapshot: snapshot => { rows = snapshot.agents; } },
-    telemetry: { snapshot: () => ({ usage: [], spans: {} }) }, costTotals: { usdFor: () => null },
+    telemetry: { snapshot: () => ({ usage: [], spans: {} }) }, costTotals: { usdFor: () => 0 },
     contextFor: () => undefined, breaker: { levelFor: () => 'healthy' }, floor: () => 'ready', hookHealth: () => ({}),
     codexUsageFor: id => id === 'pam' ? usage : undefined, codexLimitsFor: id => id === 'pam' ? limits : undefined
   });

@@ -4646,7 +4646,7 @@ export class HiveManager {
         ts?: number;
         agents?: Array<{
           id: string; name?: string; role?: string; isGod?: boolean;
-          breaker?: string; tokens?: number; usd?: number;
+          breaker?: string; tokens?: number; usd?: number | null;
           lastTool?: string | null; lastActiveSecAgo?: number | null; lastActiveSource?: string | null; inboxBacklog?: number;
           onHold?: boolean; sleeping?: boolean;
         }>;
@@ -4676,6 +4676,7 @@ export class HiveManager {
         if (a.sleeping) bits.push('Sleeping (broadcasts wait in the inbox; direct mail wakes this seat)');
         if (a.tokens) bits.push(`${Math.round(a.tokens / 1000)}k tok`);
         if (a.usd) bits.push(`$${a.usd.toFixed(2)}`);
+        else if (a.usd === null) bits.push('cost unknown');
         if (a.inboxBacklog) bits.push(`inbox ${a.inboxBacklog}`);
         if (a.breaker && a.breaker !== 'ok' && a.breaker !== 'none') bits.push(`breaker ${a.breaker}`);
         if (a.isGod) bits.push('you');
