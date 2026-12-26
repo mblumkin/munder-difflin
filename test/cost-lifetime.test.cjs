@@ -256,6 +256,24 @@ test('a session running across an archive keeps its total through repeated trims
   assert.equal(await total(), 170, 'second trim');
 });
 
+// AEON-5048 audit B04: a session with no row after the cut leaves no line, so the trim itself must know the archive.
+test('a session running on from an archive and ending before the cut is counted once, through repeated trims', async () => {
+  const { trimLedger } = loadTs('src/main/retention.ts');
+  // [the archive's last value, the session's value in the active file, the lifetime]: it runs on, or it restarted.
+  for (const [archived, active, expected] of [[37, 60, 60 + 12], [70, 60, 70 + 60 + 12]]) {
+    const p = ledgerWith([row('a', 's', active), ...Array(40).fill(row('a', 'next', 12))]);
+    fs.writeFileSync(path.join(path.dirname(p), 'cost-ledger.2026-12-07.jsonl'), `${row('a', 's', archived)}\n`);
+    const total = async () => { const t = new CostLedgerTotals(); await t.refreshFully(p); return t.usdFor('a'); };
+    const trim = async () => assert.ok((await trimLedger(path.dirname(p), p, { kind: 'bytes', max: 1024 }, { carry: true })).freedBytes > 0);
+    assert.equal(await total(), expected, `before the trim, archive ${archived}`);
+    await trim();
+    assert.equal(await total(), expected, `first trim, archive ${archived}`);
+    fs.appendFileSync(p, `${Array(40).fill(row('a', 'next', 12)).join('\n')}\n`);
+    await trim();
+    assert.equal(await total(), expected, `second trim, archive ${archived}`);
+  }
+});
+
 test('the carry of each ledger file adds up, whichever is larger', async () => {
   for (const [archived, active] of [[900, 500], [500, 900]]) {
     const p = ledgerWith([row('a', 'retention_carry', active)]);

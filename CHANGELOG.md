@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format is based on
 
 - A temp that waits on a floor hold, or on its own run in the floor queue, is no longer reaped as idle (AEON-5049).
 - Reaping a temp also stops its queued and running floor-queue entries, and leaves none of them behind (AEON-5111).
-- The hourly trim of the cost ledger no longer drops the lifetime cost to the session's cost, and a new temp's cost shows while the ledger is read again (AEON-5048).
+- The hourly trim of the cost ledger no longer drops the lifetime cost to the session's cost or counts a session that ran on from an archive twice, and a new temp's cost shows while the ledger is read again (AEON-5048).
 - Right after a start, the lifetime cost reads as unknown until the cost ledger has been read, not as the session's cost (AEON-5110).
 - Registering a seat no longer leaves its folder staged in the hive's shared index. Hive commits stage in a private index and publish only what the commit hooks keep (AEON-4802).
 - A hive commit that a hook refuses is no longer retried and then dropped in silence. The coordinator is told, at most once an hour (AEON-5036).

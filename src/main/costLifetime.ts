@@ -43,6 +43,24 @@ import { createReadStream, readdirSync, statSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import { CARRY_SESSION_ID } from '../shared/retention';
 
+/** The ledger's rotated archives, oldest first: the order this reader folds them in, before the active file.
+ *  Null when the folder cannot be listed. retention.ts's trim reads the same list. */
+export function costLedgerArchives(ledgerPath: string): string[] | null {
+  const dir = dirname(ledgerPath);
+  const stem = basename(ledgerPath).replace(/\.jsonl$/, '');
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const archiveRe = new RegExp(`^${escaped}\\.(\\d{4}-\\d{2}-\\d{2})(?:-(\\d+))?\\.jsonl$`);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return null; }
+  return names.filter((name) => archiveRe.test(name))
+    .sort((a, b) => {
+      const ma = archiveRe.exec(a)!;
+      const mb = archiveRe.exec(b)!;
+      return ma[1].localeCompare(mb[1]) || Number(ma[2] ?? 1) - Number(mb[2] ?? 1);
+    })
+    .map((name) => join(dir, name));
+}
+
 /** Per (agent, session) fold state: closed segments plus the open one. */
 interface Segment {
   /** Sum of the peaks of every segment already closed by a reset. */
@@ -128,20 +146,8 @@ export class CostLedgerTotals {
   }
 
   private async fold(ledgerPath: string): Promise<void> {
-    const dir = dirname(ledgerPath);
-    const activeName = basename(ledgerPath);
-    const stem = activeName.replace(/\.jsonl$/, '');
-    const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const archiveRe = new RegExp(`^${escaped}\\.(\\d{4}-\\d{2}-\\d{2})(?:-(\\d+))?\\.jsonl$`);
-    let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
-    const archives = names.filter((name) => archiveRe.test(name))
-      .sort((a, b) => {
-        const ma = archiveRe.exec(a)!;
-        const mb = archiveRe.exec(b)!;
-        return ma[1].localeCompare(mb[1]) || Number(ma[2] ?? 1) - Number(mb[2] ?? 1);
-      })
-      .map((name) => join(dir, name));
+    const archives = costLedgerArchives(ledgerPath);
+    if (!archives) return;
     const paths = [...archives, ledgerPath];
     const files: Array<{ path: string; id: string; size: number }> = [];
     for (const p of paths) {

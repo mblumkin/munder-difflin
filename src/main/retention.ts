@@ -43,6 +43,7 @@ import {
   costLedgerKeyOf, CostCarryFold, planReap, planTrim, retentionLine, retentionSummary,
   RETENTION_POLICIES, type LedgerLine, type RetentionOutcome, type RetentionPolicy
 } from '../shared/retention';
+import { costLedgerArchives } from './costLifetime';
 
 /** Hourly, the same cadence as the task hygiene sweep. Nothing here is urgent:
  *  a store that is over its bound has been over it for weeks. */
@@ -331,6 +332,23 @@ function readRangeSync(path: string, from: number, to: number): Buffer {
  *      synchronous run, and every writer to these files is in this same
  *      process, so no append can land between them.
  */
+/** Archives never change once rotated and can pass 100 MB, so they are read again only when one is added or
+ *  changed. */
+let archiveFold: { id: string; peaks: Map<string, number> } | null = null;
+
+/** Each session's open peak at the end of the ledger's archives, folded as costLifetime.ts folds them. */
+async function archiveOpenPeaks(ledger: string): Promise<Map<string, number>> {
+  const files = (costLedgerArchives(ledger) ?? []).flatMap((p) => {
+    try { const st = statSync(p); return [{ p, size: st.size, mtimeMs: st.mtimeMs }]; } catch { return []; }
+  });
+  const id = files.map((f) => `${f.p}\0${f.size}\0${f.mtimeMs}`).join('\n');
+  if (archiveFold?.id === id) return archiveFold.peaks;
+  const fold = new CostCarryFold();
+  for (const f of files) await eachLine(f.p, 0, f.size, false, (text) => fold.add(text));
+  archiveFold = { id, peaks: fold.openPeaks() };
+  return archiveFold.peaks;
+}
+
 export async function trimLedger(
   root: string | null,
   path: string,
@@ -369,9 +387,10 @@ export async function trimLedger(
       const k = costLedgerKeyOf(text);
       if (k) keptKeys.add(k);
     });
+    const archived = await archiveOpenPeaks(path);
     const fold = new CostCarryFold();
     await eachLine(path, 0, keepFrom, false, (text) => fold.add(text));
-    const carried = fold.finish(opts.now ?? Date.now(), keptKeys);
+    const carried = fold.finish(opts.now ?? Date.now(), keptKeys, archived);
     const all = [...carried.carry, ...carried.survivors];
     head = all.length ? `${all.join('\n')}\n` : '';
   }

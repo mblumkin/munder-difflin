@@ -285,12 +285,12 @@ export function planReap(
  *      left off. The first line is for the archive before this file: the
  *      archive's open segment runs on into it, and with that line gone the
  *      segment's peak would count once in the archive and again in the carry.
- *      shortcut: a key that ENDED in the dropped region leaves no line, so an
- *      archive still holding its open segment counts that one peak twice; keep
- *      a line for it if ledgers are ever archived between trims again.
  *   2. One carry line per agent holding, for every key, the sum of its closed
  *      segment peaks, plus the whole value of any key that ended in the dropped
- *      region and so needs no line of its own. It is written under a reserved
+ *      region and so needs no line of its own. A key that ended there can still
+ *      have begun in an archive, which keeps counting that segment's peak; so
+ *      the trim reads the archives' open peaks (openPeaks, cached by main) and
+ *      carries only what the key added beyond that peak. It is written under a reserved
  *      session id that can never collide with a real session. On the next sweep
  *      that carry line is itself in the dropped region and folds back into the
  *      new one, so carries collapse rather than accumulate.
@@ -378,6 +378,12 @@ export class CostCarryFold {
     else if (usd > s.peak) { s.peak = usd; }
   }
 
+  /** Each key's open segment peak after the lines folded so far: what the
+   *  reader carries from these files into the next one. */
+  openPeaks(): Map<string, number> {
+    return new Map([...this.seg].map(([key, s]) => [key, s.peak]));
+  }
+
   /**
    * The lines to write at the head of the trimmed ledger.
    *
@@ -386,8 +392,11 @@ export class CostCarryFold {
    * value folds into the carry and it needs no line. Omitting the set is still
    * exact, it just leaves a line for every key instead of only the straddling
    * ones, which is the right fallback for a caller that cannot see the tail.
+   * `archived` is openPeaks() of a fold over the ledger's archives, in the
+   * reader's order; without it a key that ended here and began in an archive
+   * counts that archive's peak twice.
    */
-  finish(nowMs: number, keptKeys?: ReadonlySet<string>): CostCarryPlan {
+  finish(nowMs: number, keptKeys?: ReadonlySet<string>, archived?: ReadonlyMap<string, number>): CostCarryPlan {
     const totals = new Map(this.carried);
     const survivors: string[] = [];
     for (const [key, s] of this.seg) {
@@ -396,7 +405,12 @@ export class CostCarryFold {
       // The two lines fold as a reset when the last is below the first, which
       // counts the first by itself; the carry then holds only the rest.
       const refolded = s.first > s.peak + EPS ? s.first : 0;
-      const carried = straddles ? s.committed - refolded : s.committed + s.peak;
+      // The reader folds the archives and this file as one run: a first value
+      // here not below the archive's open peak continues that segment, whose
+      // peak the archive still counts. A lower one is a restart, counted apart.
+      const open = archived?.get(key) ?? 0;
+      const ranOn = open > 0 && s.first >= open - EPS ? open : 0;
+      const carried = straddles ? s.committed - refolded : s.committed + s.peak - ranOn;
       if (carried > 0) totals.set(agentId, (totals.get(agentId) ?? 0) + carried);
       if (straddles && s.firstLine !== s.lastLine) survivors.push(s.firstLine);
       if (straddles) survivors.push(s.lastLine);
