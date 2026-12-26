@@ -1,5 +1,5 @@
-- **A missed weekly mission is delivered once after a restart.**
-- **Choosing a ticket prefix no longer renames existing cards.**
-- **Each seat keeps its own plugin choices when the app starts.**
-- **Built-in skills no longer approve every shell command in advance.**
-- **GPT-6.3 Astra is in the model list.**
+- **Opus 5.6 and Sonnet 5.6 are in the model list.**
+- **A temp's hive copy is no longer a full checkout.**
+- **A new seat's folder is no longer left staged.**
+- **A refused hive commit is reported, not dropped.**
+- **A Settings switch that did nothing is gone.**

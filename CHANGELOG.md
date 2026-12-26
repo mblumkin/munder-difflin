@@ -6,6 +6,33 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.38] - 2026-12-26
+
+### Added
+
+- Opus 5.6 and Sonnet 5.6 are in the model list, with their prices (AEON-5037).
+- A sandboxed seat can read the office's own processes through the broker's read-only process list, GET /host/ps (AEON-4893).
+- A temp can be started in standing mode, so a brief for a stream of batches no longer ends the seat after the first one (AEON-4408).
+
+### Changed
+
+- A temp's own copy of the hive leaves the other seats' folders out, so it no longer takes a full checkout of disk (AEON-5039).
+- COMMANDS.md and PROTOCOL.md are written when the app starts, not on every task-board write (AEON-4891).
+- A slow hive commit is profiled at most once an hour, and only the newest 50 profiles are kept (AEON-4997).
+
+### Removed
+
+- The Settings switch for lasting hires, which did nothing (AEON-4562).
+
+### Fixed
+
+- Registering a seat no longer leaves its folder staged in the hive's shared index. Hive commits stage in a private index and publish only what the commit hooks keep (AEON-4802).
+- A hive commit that a hook refuses is no longer retried and then dropped in silence. The coordinator is told, at most once an hour (AEON-5036).
+- A seat's identity and memory are saved before the rest of its folder, and a seat commit that times out sends one notice (AEON-4555).
+- The wake offers only handoff and memory proposals made from the current files (AEON-4377).
+- An ASK ME answer no longer tells the coordinator to mail the person (AEON-4622).
+- The start-up text names the whats-new skill only when it exists (AEON-4732).
+
 ## [0.5.37] - 2026-12-18 (local-only, not a public release)
 
 ### Added
