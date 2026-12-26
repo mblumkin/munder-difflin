@@ -173,8 +173,16 @@ test('both documents say who can reach a busy agent mid-turn, and how', (t) => {
   const { root } = floor(t);
   for (const { filename } of GENERATED_DOCS) {
     const contents = readGeneratedDoc(root, filename);
-    assert.match(contents, /from `god` or the human whose subject starts with `URGENT` is queued within about 15 s and shown to the agent after its next tool call/, filename);
-    assert.match(contents, /Any other subject waits for the agent's next wake\. Use it for a floor hold, a freeze and the lifting of either\./, filename);
+    assert.match(contents, /from `god` or the human whose subject starts with the word `URGENT` is queued within about 15 s and shown to the agent after its next tool call/, filename);
+    assert.match(contents, /Write it as `URGENT:`\. The check ignores case, leading spaces and one opening `\[`, so `\[urgent\]` counts and `URGENTLY` does not; a subject that does not start with the word waits for the agent's next wake\. Use it for a floor hold, a freeze and the lifting of either\./, filename);
     assert.match(contents, /From any other sender the word changes nothing\. A paused agent gets nothing, and one long tool call still has to end first\./, filename);
   }
+});
+
+// AEON audit B05: the guide's examples are the matcher's, not a reading of it.
+test('the urgent-mail guide\'s examples are what the matcher does', () => {
+  const { isUrgentMessage } = loadTs('src/main/workerWake.ts');
+  const cases = { 'URGENT: hold the floor': true, '[urgent] hold': true, '  Urgent lift': true,
+    'URGENTLY needed': false, 'Re: URGENT hold': false, 'hold the floor': false };
+  for (const [subject, expected] of Object.entries(cases)) assert.equal(isUrgentMessage({ subject }), expected, subject);
 });

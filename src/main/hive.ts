@@ -5936,8 +5936,9 @@ const GENERATED_DOC_NOTICE =
 
 /** Who may interrupt a turn and how, for both documents. The rule itself is takeUrgent in workerWake.ts. */
 const URGENT_MAIL =
-  'A message from `god` or the human whose subject starts with `URGENT` is queued within about 15 s and shown to the agent after its next tool call, in the middle of a turn. '
-  + 'Any other subject waits for the agent\'s next wake. Use it for a floor hold, a freeze and the lifting of either. '
+  'A message from `god` or the human whose subject starts with the word `URGENT` is queued within about 15 s and shown to the agent after its next tool call, in the middle of a turn. '
+  + 'Write it as `URGENT:`. The check ignores case, leading spaces and one opening `[`, so `[urgent]` counts and `URGENTLY` does not; '
+  + 'a subject that does not start with the word waits for the agent\'s next wake. Use it for a floor hold, a freeze and the lifting of either. '
   + 'From any other sender the word changes nothing. A paused agent gets nothing, and one long tool call still has to end first.';
 
 /** The Claude Code command reference written to <hive>/COMMANDS.md, rendered from
