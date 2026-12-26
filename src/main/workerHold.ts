@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const STANDING_TEMP_NOTE =
@@ -14,13 +14,56 @@ export function standingReleaseAllowsDone(root: string | null, id: string, hired
   } catch { return false; }
 }
 
-/** A bounded, current hive hold prevents an otherwise idle worker from being reaped. */
+/** No floor hold counts for longer than this, whatever its until= says: the hive's own backstop. */
+const FLOOR_HOLD_MAX_MS = 8 * 3_600_000;
+
+/** Only ESRCH proves a process is gone; EPERM is a live one. */
+function pidGone(pid: number): boolean {
+  try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
+/** Does a live floor hold stop everyone, or does this worker own a live run in the floor queue? */
+function waitsOnFloor(hiveRoot: string, workerId: string, spawnedAt: number, now: number): boolean {
+  const locks = join(hiveRoot, 'locks');
+  try {
+    const file = join(locks, 'floor-hold');
+    const until = /^until=(.+)$/m.exec(readFileSync(file, 'utf8'))?.[1].trim();
+    const pid = /^pid:([1-9]\d*)$/.exec(until ?? '');
+    const epoch = /^epoch:(\d+)$/.exec(until ?? '');
+    if (until && now - statSync(file).mtimeMs < FLOOR_HOLD_MAX_MS
+      && !(pid && pidGone(Number(pid[1]))) && !(epoch && now >= Number(epoch[1]) * 1000)) return true;
+  } catch { /* no hold */ }
+  const queue = join(locks, 'gate-queue');
+  let names: string[];
+  try { names = readdirSync(queue); } catch { return false; }
+  return names.some((name) => {
+    try {
+      const lines = readFileSync(join(queue, name), 'utf8').split(/\r?\n/);
+      if (!lines.includes(`agent=${workerId}`) && !lines.includes(`seat=${workerId}`)) return false;
+      const at = Date.parse(lines.find((l) => l.startsWith('at='))?.slice(3) ?? '');
+      const pid = Number(lines.find((l) => /^pid=[1-9]\d*$/.test(l))?.slice(4));
+      // at= is in seconds; an earlier worker's ticket must not protect a reused id.
+      return at + 1000 >= spawnedAt && pid > 0 && !pidGone(pid);
+    } catch { return false; } // settled while we looked
+  });
+}
+
+/** When each worker was last seen waiting on the floor. Its idle clock restarts there: without that, the hold's
+ *  end would reap every waiting temp at once, before the news of it could wake them. */
+const waitedAt = new Map<string, number>();
+
+/** A current hold or floor wait prevents an otherwise idle worker from being reaped. */
 export function shouldReapIdleWorker(
   hiveRoot: string | null, workerId: string, spawnedAt: number,
   idleMs: number, timeoutMs: number, now = Date.now(), standing = false
 ): boolean {
-  if (standing || idleMs <= timeoutMs) return false;
-  if (!hiveRoot || !/^worker-[A-Za-z0-9._-]+$/.test(workerId)) return true;
+  // Runs every tick per worker, so the floor is read only once the silence is worth asking about.
+  if (standing || idleMs <= timeoutMs / 2) return false;
+  const known = hiveRoot && /^worker-[A-Za-z0-9._-]+$/.test(workerId);
+  const key = `${workerId}\t${spawnedAt}`;
+  if (known && waitsOnFloor(hiveRoot, workerId, spawnedAt, now)) { waitedAt.set(key, now); return false; }
+  if (Math.min(idleMs, now - (waitedAt.get(key) ?? 0)) <= timeoutMs) return false;
+  if (!known) return true;
   try {
     const hold = JSON.parse(readFileSync(join(hiveRoot, 'agents', workerId, 'parked.json'), 'utf8')) as {
       holder?: unknown; reason?: unknown; since?: unknown; expected_by?: unknown;

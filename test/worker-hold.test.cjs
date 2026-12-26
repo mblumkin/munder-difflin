@@ -53,3 +53,54 @@ test('malformed marker does not suppress reaping', () => {
   withFixture({ holder: workerId, reason: 'hold', since: 'bad', expected_by: 'bad' }, root => assert.equal(
     shouldReapIdleWorker(root, workerId, spawnedAt, idleMs, timeoutMs, now), true));
 });
+
+function floor(root, name, text, mtime = now) {
+  const file = path.join(root, 'locks', name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  fs.utimesSync(file, mtime / 1000, mtime / 1000);
+  return file;
+}
+const DEAD_PID = 99999999;
+const reap = (root, id, at = now, idle = idleMs, spawned = spawnedAt) =>
+  shouldReapIdleWorker(root, id, spawned, idle, timeoutMs, at);
+
+test('a silent worker survives a live floor hold, then gets a full idle window once it lifts', () => {
+  withFixture(null, root => {
+    const id = 'worker-floor-hold';
+    const file = floor(root, 'floor-hold', `reason=an apply chain is running\nuntil=pid:${process.pid}\nholder=x\n`);
+    assert.equal(reap(root, id), false);
+    assert.equal(reap(root, id, now + 3_600_000, idleMs + 3_600_000), false, 'an hour into the hold');
+    fs.unlinkSync(file);
+    const lifted = now + 3_600_000;
+    assert.equal(reap(root, id, lifted + 1500, idleMs + 3_601_500), false, 'the next tick after the lift');
+    assert.equal(reap(root, id, lifted + timeoutMs + 1500, idleMs + 3_600_000 + timeoutMs), true, 'still silent a full window later');
+  });
+});
+
+test('a floor hold that is over does not protect a silent worker', () => {
+  const over = {
+    'dead holder': [`reason=r\nuntil=pid:${DEAD_PID}\n`],
+    'past epoch': [`reason=r\nuntil=epoch:${now / 1000 - 1}\n`],
+    'older than eight hours': ['reason=r\nuntil=tag:refs/tags/v1\n', now - 9 * 3_600_000],
+    'no until': ['reason=r\n']
+  };
+  for (const [name, [text, mtime]] of Object.entries(over)) withFixture(null, root => {
+    floor(root, 'floor-hold', text, mtime);
+    assert.equal(reap(root, `worker-${name.replaceAll(' ', '-')}`), true, name);
+  });
+});
+
+test('a worker with its own live run in the floor queue survives; another seat\'s run, a dead one or an old one does not count', () => {
+  const ticket = (agent, pid, at) => `pid=${pid}\nagent=${agent}\nat=${new Date(at).toISOString()}\nwhy=floor hold\n`;
+  const cases = [
+    ['worker-q-own', 'worker-q-own', process.pid, now, false],
+    ['worker-q-other', 'worker-q-own', process.pid, now, true],
+    ['worker-q-dead', 'worker-q-dead', DEAD_PID, now, true],
+    ['worker-q-old', 'worker-q-old', process.pid, spawnedAt - 60_000, true]
+  ];
+  for (const [id, agent, pid, at, expected] of cases) withFixture(null, root => {
+    floor(root, 'gate-queue/1-1.member', ticket(agent, pid, at));
+    assert.equal(reap(root, id), expected, id);
+  });
+});
