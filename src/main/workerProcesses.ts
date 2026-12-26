@@ -88,8 +88,13 @@ export function workerTicketName(
     ? workerId : displayName;
 }
 
+/** Every entry type the hive's floor queue writes (the name pattern in bin/floor-queue.mjs). */
+const QUEUE_ENTRY = /\.(?:ticket|probe|release|member|chain|backstop|light|bare|short)$/;
+
 /** A queued launcher can already have been detached from the PTY. Its ticket
- *  still names the worker and the live owner PID, so capture it before reap. */
+ *  still names the worker and the live owner PID, so capture it and what it
+ *  started before reap. A PID is the owner only if it started before the ticket
+ *  was written; a later one belongs to some other program. */
 export function workerQueueOwners(
   hiveRoot: string | null, workerId: string, spawnedAt: number,
   rows: WorkerProcess[] | null = processSnapshot(), workerName = workerId
@@ -100,7 +105,7 @@ export function workerQueueOwners(
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const found = new Map<number, WorkerProcess>();
   for (const name of readdirSync(dir)) {
-    if (!/\.(?:ticket|probe|release)$/.test(name)) continue;
+    if (!QUEUE_ENTRY.test(name)) continue;
     try {
       const path = join(dir, name);
       if (!lstatSync(path).isFile()) continue;
@@ -110,8 +115,13 @@ export function workerQueueOwners(
       const pid = lines.find(line => /^pid=\d+$/.test(line));
       const writtenAt = at ? Date.parse(at.slice(3)) : NaN;
       if (!Number.isFinite(writtenAt) || writtenAt + 1000 < spawnedAt || !pid) continue;
+      // PITFALL: a running chain is editing the live hive tools and needs longer than the reaper's 4 s to put
+      // them back, so it is left to finish. It removes its own ticket.
+      if (name.endsWith('.chain') && lines.some(line => /^granted=\d/.test(line))
+        && !lines.some(line => /^why=./.test(line))) continue;
       const owner = byPid.get(Number(pid.slice(4)));
-      if (owner) found.set(owner.pid, owner);
+      if (!owner || !(Date.parse(owner.started) <= writtenAt + 1000)) continue;
+      for (const row of [owner, ...descendantsOf(rows, owner.pid)]) found.set(row.pid, row);
     } catch { /* concurrently settled or unreadable */ }
   }
   return [...found.values()];
@@ -128,7 +138,7 @@ export function releaseWorkerQueueTickets(
   if (!existsSync(dir)) return 0;
   let removed = 0;
   for (const name of readdirSync(dir)) {
-    if (!/\.(?:ticket|probe|release)$/.test(name)) continue;
+    if (!QUEUE_ENTRY.test(name)) continue;
     const path = join(dir, name);
     try {
       if (!lstatSync(path).isFile()) continue;

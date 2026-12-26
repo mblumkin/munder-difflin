@@ -38,7 +38,7 @@ test('reap releases only the old worker queue ticket', () => {
     ticket('new.ticket', 'worker-one', '2026-10-20T05:01:00Z');
     ticket('other.ticket', 'worker-two', '2026-10-20T04:59:00Z');
     assert.deepEqual(workerQueueOwners(root, 'worker-one', now - 2 * 60_000,
-      [{ pid: 99999999, ppid: 1, started: 'snapshot', command: 'bash browser-run.sh' }]).map(row => row.pid), [99999999]);
+      [{ pid: 99999999, ppid: 1, started: 'Tue, 20 Oct 2026 04:00:00 GMT', command: 'bash browser-run.sh' }]).map(row => row.pid), [99999999]);
     assert.equal(releaseWorkerQueueTickets(root, 'worker-one', now), 1);
     assert.equal(fs.existsSync(path.join(dir, 'old.ticket')), false);
     assert.equal(fs.existsSync(path.join(dir, 'new.ticket')), true);
@@ -63,7 +63,7 @@ test('custom worker name finds its ticket and releases only its captured owner',
     ticket('mine.ticket', 99999999, '2026-10-20T04:59:00Z');
     ticket('same-name-other.ticket', 88888888, '2026-10-20T04:59:00Z');
     ticket('new.ticket', 99999999, '2026-10-20T05:01:00Z');
-    const rows = [{ pid: 99999999, ppid: 1, started: 'snapshot', command: 'bash browser-run.sh' }];
+    const rows = [{ pid: 99999999, ppid: 1, started: 'Tue, 20 Oct 2026 04:00:00 GMT', command: 'bash browser-run.sh' }];
     const owners = workerQueueOwners(root, 'worker-pam', now - 2 * 60_000, rows, 'Pam');
     assert.deepEqual(owners.map(row => row.pid), [99999999]);
     assert.equal(releaseWorkerQueueTickets(root, 'worker-pam', now, 'Pam', new Set(owners.map(row => row.pid))), 1);
@@ -73,6 +73,36 @@ test('custom worker name finds its ticket and releases only its captured owner',
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a reap finds and clears every queue entry type, with what each run started', () => {
+  const { releaseWorkerQueueTickets, workerQueueOwners } = loadTs('src/main/workerProcesses.ts');
+  const root = makeTempDir(path.join(os.tmpdir(), 'md-queue-types-'));
+  const dir = path.join(root, 'locks', 'gate-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  const now = Date.parse('2026-10-20T05:00:00Z');
+  const before = 'Tue, 20 Oct 2026 04:00:00 GMT';
+  const ticket = (name, pid, extra = '', agent = 'worker-one') => fs.writeFileSync(path.join(dir, name),
+    `pid=${pid}\nagent=${agent}\nat=2026-10-20T04:59:00Z\n${extra}`);
+  const types = ['ticket', 'probe', 'release', 'member', 'chain', 'backstop', 'light', 'bare', 'short'];
+  const rows = [];
+  types.forEach((type, i) => {
+    ticket(`1-${i}.${type}`, 99990000 + i, 'why=floor hold\ngranted=\n');
+    rows.push({ pid: 99990000 + i, ppid: 1, started: before, command: 'bash run.sh' });
+  });
+  rows.push({ pid: 99990100, ppid: 99990003, started: before, command: 'node suite.mjs' });
+  // Not this worker's to stop: a reused pid, a chain already editing the hive, another seat's run.
+  ticket('2-1.member', 99990200);
+  rows.push({ pid: 99990200, ppid: 1, started: 'Tue, 20 Oct 2026 04:59:30 GMT', command: 'someone else' });
+  ticket('2-2.chain', 99990201, 'why=\ngranted=1792472340000\n');
+  rows.push({ pid: 99990201, ppid: 1, started: before, command: 'bash hive-bin-apply.sh' });
+  ticket('2-3.short', 99990202, '', 'worker-two');
+  rows.push({ pid: 99990202, ppid: 1, started: before, command: 'bash run.sh' });
+  const pids = workerQueueOwners(root, 'worker-one', now - 2 * 60_000, rows).map(row => row.pid).sort();
+  assert.deepEqual(pids, [...types.map((_, i) => 99990000 + i), 99990100]);
+  // Every pid here is dead, so all of this worker's entries go and the other seat's stays.
+  releaseWorkerQueueTickets(root, 'worker-one', now);
+  assert.deepEqual(fs.readdirSync(dir), ['2-3.short']);
 });
 
 test('captured children are terminated leaf first without touching unrelated processes', () => {
@@ -135,7 +165,7 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
   const spawnedAt = now - 120_000;
   const worker = { reqId: 'fixture', name: 'Fixture', spawnedAt, releasing: false };
   const liveWorkers = new Map();
-  const rows = [{ pid: 99999999, ppid: 1, started: 'fixture', command: 'bash browser-run.sh --wait-for-lock=3600' }];
+  const rows = [{ pid: 99999999, ppid: 1, started: new Date(now - 60_000).toString().slice(0, 24), command: 'bash browser-run.sh --wait-for-lock=3600' }];
   const calls = { kill: [], signal: [], teardown: [], timers: [], notices: [] };
   let idleMs = 0;
   let waitState = 'other';
