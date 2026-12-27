@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.39] - 2026-12-27
+
+### Fixed
+
+- Hive commits no longer time out on a large hive. The private commit index keeps its file times, so git does not read every tracked file again for each commit (AEON-5337).
+
 ## [0.5.38] - 2026-12-26
 
 ### Added

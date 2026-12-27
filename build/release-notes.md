@@ -1,5 +1,5 @@
+- **Hive commits no longer time out on a large hive.**
 - **Opus 5.6 and Sonnet 5.6 are in the model list.**
 - **A temp's hive copy is no longer a full checkout.**
 - **A new seat's folder is no longer left staged.**
 - **A refused hive commit is reported, not dropped.**
-- **A temp waiting on the floor is no longer reaped.**

@@ -30,7 +30,7 @@ import type { GitOut } from './hiveCommitQueue';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync,
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
-  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, constants
+  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, utimesSync, constants
 } from 'node:fs';
 import { readdir, unlink } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -5599,9 +5599,32 @@ export class HiveManager {
           return;
         }
         if (parent.ok) {
-          const seeded = await this.git(['read-tree', parent.out.trim()], root, this.gitTimeoutMs, env);
+          // AEON-5337: an index read from HEAD alone has no file times, so git re-reads every tracked file.
+          // Start from the locked copy, whose times --reset keeps for each entry that matches HEAD.
+          // Keep the index's own date too: git uses it to spot a file changed in the same second.
+          const reuse = existsSync(index);
+          if (reuse) {
+            copyFileSync(lock, env.GIT_INDEX_FILE);
+            const { atime, mtime } = statSync(index);
+            utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+          }
+          const seeded = await this.git(['read-tree', ...(reuse ? ['--reset'] : []), parent.out.trim()], root, this.gitTimeoutMs, env);
           if (!seeded.ok) {
             this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
+            return;
+          }
+          // The copy also carries assume-unchanged (lowercase tag) and skip-worktree (S), which make git add
+          // pass over a changed file. Drop both here; the shared index keeps its own.
+          const listed = await this.git(['ls-files', '-v', '-z'], root, this.gitTimeoutMs, env);
+          let unflagged = listed;
+          const flagged = listed.ok ? listed.out.split('\0').filter(entry => /^[a-zS] /.test(entry)).map(entry => entry.slice(2)) : [];
+          for (let i = 0; unflagged.ok && i < flagged.length; i += 500) {
+            for (const flag of ['--no-assume-unchanged', '--no-skip-worktree']) {
+              if (unflagged.ok) unflagged = await this.git(['update-index', flag, '--', ...flagged.slice(i, i + 500)], root, this.gitTimeoutMs, env);
+            }
+          }
+          if (!unflagged.ok) {
+            this.recordCommitFailure('staging', this.gitFailureReason('update-index', unflagged.err));
             return;
           }
         }
