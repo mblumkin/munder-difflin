@@ -321,3 +321,76 @@ for (const flags of [['--assume-unchanged'], ['--skip-worktree'], ['--assume-unc
     });
   }
 }
+
+async function committedHive(t) {
+  const home = tmpHome();
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  await hive.ensureAgent({ id: 'chief', name: 'Chief', provider: 'claude', cwd: home, isGod: true });
+  await hive.flushGit();
+  const root = path.join(home, 'hive');
+  const git = (args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: root, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const events = (kind) => fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).filter((e) => e.kind === kind);
+  const failures = () => [...events('hive-commit-failed'), ...events('hive-commit-refused')];
+  return { hive, root, git, events, failures };
+}
+
+test('AEON-5338: a commit restores a shared index that was deleted', async (t) => {
+  const { hive, root, git, failures } = await committedHive(t);
+  const file = path.join(root, 'one.txt');
+  fs.writeFileSync(file, 'old');
+  await hive.doCommit('one', [file], true);
+  fs.rmSync(path.join(root, '.git', 'index'));
+  fs.writeFileSync(file, 'new');
+  await hive.doCommit('one again', [file], true);
+  assert.equal(git(['show', 'HEAD:one.txt']), 'new');
+  assert.ok(fs.existsSync(path.join(root, '.git', 'index')), 'the shared index is back');
+  assert.equal(git(['diff', '--cached', '--name-only']), '', 'and equals HEAD');
+  assert.ok(!fs.existsSync(path.join(root, '.git', 'index.lock')));
+  assert.deepEqual(failures(), []);
+});
+
+test('AEON-5339: a save with nothing changed is a no-op, and a refusing hook is still reported', async (t) => {
+  const { hive, root, git, events, failures } = await committedHive(t);
+  const [mine, theirs] = ['mine.txt', 'theirs.txt'].map((f) => path.join(root, f));
+  for (const f of [mine, theirs]) fs.writeFileSync(f, 'old');
+  await hive.doCommit('both', [mine, theirs], true);
+  fs.writeFileSync(theirs, 'edited by another seat');
+  const head = git(['rev-parse', 'HEAD']);
+  await hive.doCommit('nothing changed', [mine], true);
+  assert.equal(git(['rev-parse', 'HEAD']), head);
+  assert.deepEqual(failures(), []);
+
+  const hook = path.join(root, '.git', 'hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\necho REFUSED >&2\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(mine, 'new');
+  await hive.doCommit('refused by the hook', [mine], true);
+  assert.equal(events('hive-commit-refused').length, 1);
+});
+
+for (const scoped of [true, false]) {
+  test(`AEON-5340: a nested repository without a commit does not block the rest (${scoped ? 'scoped' : 'unscoped'})`, async (t) => {
+    const { hive, root, git, events, failures } = await committedHive(t);
+    const seat = path.join(root, 'agents', 'chief');
+    const nested = ['empty é', path.join('wip', 'empty two')].map((d) => path.join(seat, d));
+    for (const dir of nested) {
+      fs.mkdirSync(dir, { recursive: true });
+      assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
+      fs.writeFileSync(path.join(dir, 'file'), 'x');
+    }
+    for (const text of ['one', 'two']) {
+      fs.writeFileSync(path.join(seat, 'note.md'), text);
+      await hive.doCommit('seat', scoped ? [seat] : undefined, scoped);
+      assert.equal(git(['show', 'HEAD:agents/chief/note.md']), text);
+    }
+    assert.deepEqual(failures(), []);
+    assert.deepEqual(events('hive-commit-skipped').map((e) => e.path).sort(),
+      ['agents/chief/empty é', 'agents/chief/wip/empty two'], 'each skipped folder is logged once');
+    assert.equal(git(['ls-files', '--', 'agents/chief/empty é', 'agents/chief/wip/empty two']), '');
+  });
+}

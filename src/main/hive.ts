@@ -5539,6 +5539,8 @@ export class HiveManager {
   }
 
   private lastRefusalNoticeAt = -Infinity;
+  /** Logged once per app run: the same folder is met on every commit of its seat. */
+  private readonly reportedNestedRepos = new Set<string>();
   private refusalsSinceNotice = 0;
 
   /** AEON-5036: a refused commit is not retried and the next good commit resets the count above, so one
@@ -5631,10 +5633,12 @@ export class HiveManager {
         // Preserve the owner's exact staged entries, including deletions and
         // paths that this commit also touches. Name both sides of renames.
         // An inherited GIT_INDEX_FILE may name an unrelated staging area.
-        // Before the first commit the lock is an empty placeholder.
-        const shared = { ...process.env, GIT_INDEX_FILE: existsSync(index) ? lock : index };
-        const staged = await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'],
-          root, this.gitTimeoutMs, shared);
+        // With no shared index (before the first commit, or deleted since) the lock is an empty
+        // placeholder and nobody has anything staged: the private index becomes the shared one.
+        const shared = { ...process.env, GIT_INDEX_FILE: lock };
+        const staged = existsSync(index)
+          ? await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'], root, this.gitTimeoutMs, shared)
+          : { ok: true, out: '', err: '' };
         if (!staged.ok) {
           this.recordCommitFailure('staging', this.gitFailureReason('diff', staged.err));
           return;
@@ -5684,6 +5688,21 @@ export class HiveManager {
     const scopedPaths = paths !== undefined ? [...new Set(exact ? paths : [...paths, join(root, 'log.jsonl')])] : null;
     let stage = 'staging';
     let reason = '';
+    // AEON-5340: git add stops at a nested repository without a commit and then stages nothing at all.
+    // Leave each one it names out and add the rest.
+    const skipped: string[] = [];
+    const addAll = async (args: string[]): Promise<GitOut> => {
+      for (;;) {
+        const result = await run([...args, ...skipped.map(dir => ':(top,literal,exclude)' + dir)]);
+        const dir = result.ok ? undefined : /^error: '(.+?)\/?' does not have a commit checked out$/m.exec(result.err)?.[1];
+        if (!dir || skipped.includes(dir)) return result;
+        skipped.push(dir);
+        if (!this.reportedNestedRepos.has(dir)) {
+          this.reportedNestedRepos.add(dir);
+          this.appendLog({ kind: 'hive-commit-skipped', path: dir, reason: 'a nested git repository without a commit' });
+        }
+      }
+    };
     for (let attempt = 0; attempt < 5; attempt++) {
       let stagingCommand = 'add';
       let add: { ok: boolean; out: string; err: string };
@@ -5703,7 +5722,7 @@ export class HiveManager {
         // stage the former, uniformly, with no way to pick the wrong branch.
         const existing = scopedPaths.filter((p) => existsSync(p));
         const vanished = scopedPaths.filter((p) => !existsSync(p));
-        let addResult = existing.length ? await run(['add', '--', ...existing]) : { ok: true, out: '', err: '' };
+        let addResult = existing.length ? await addAll(['add', '--', ...existing]) : { ok: true, out: '', err: '' };
         if (!addResult.ok) {
           // Git may have staged only part of the list. Retry the complete trackable
           // subset and trust its exit status. check-ignore skips indexed files.
@@ -5713,14 +5732,14 @@ export class HiveManager {
           }
           if (trackable.length < existing.length) {
             if (!trackable.length && !vanished.length) return;
-            addResult = trackable.length ? await run(['add', '--', ...trackable]) : { ok: true, out: '', err: '' };
+            addResult = trackable.length ? await addAll(['add', '--', ...trackable]) : { ok: true, out: '', err: '' };
           }
         }
         const rmResult = vanished.length ? await run(['rm', '--cached', '--ignore-unmatch', '--', ...vanished]) : { ok: true, out: '', err: '' };
         stagingCommand = rmResult.ok ? 'add' : 'rm';
         add = rmResult.ok ? addResult : rmResult;
       } else {
-        add = await run(['add', '-A']);
+        add = await addAll(['add', '-A', '--', '.']);
       }
       if (!add.ok) {
         stage = 'staging';
@@ -5728,6 +5747,9 @@ export class HiveManager {
         await sleep(50 * (attempt + 1));
         continue;
       }
+      // AEON-5339: with other seats' edits in the tree, git answers an empty commit with "no changes added
+      // to commit", which reads like a refusal. Ask first; there is nothing for the hooks to judge.
+      if ((await run(['diff', '--cached', '--quiet'])).ok) return;
       const commit = await run(['commit', '-q', '-m', message]);
       if (commit.ok) return true;
       stage = 'commit';
