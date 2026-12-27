@@ -253,3 +253,42 @@ test('scoped staging failures retain the final sanitized reason in the event and
     await write();
   }
 });
+
+test('AEON-5337: the private commit index keeps file times and drops what others staged', async (t) => {
+  const home = tmpHome();
+  const hive = new HiveManager(() => home);
+  t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+  hive.ensureHive();
+  await hive.flushGit();
+  const root = path.join(home, 'hive');
+  const git = (args, env = process.env) => {
+    const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split('\n').filter(Boolean);
+  };
+  fs.writeFileSync(path.join(root, 'unchanged.txt'), 'unchanged\n');
+  git(['add', 'unchanged.txt']);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'fixture']);
+  fs.writeFileSync(path.join(root, 'theirs.txt'), 'staged by another seat\n');
+  git(['add', 'theirs.txt']);
+
+  // diff-files never refreshes: it lists every entry whose recorded file time does not match, and
+  // git commit re-reads each of those. A small fixture is fast either way, so count, do not time.
+  let seen;
+  const original = hive.git.bind(hive);
+  hive.git = async (args, cwd, timeoutMs, env) => {
+    const result = await original(args, cwd, timeoutMs, env);
+    if (args[0] === 'read-tree') {
+      seen = { stale: git(['diff-files', '--name-only'], env), staged: git(['diff', '--cached', '--name-only'], env) };
+    }
+    return result;
+  };
+  hive.writeTasks([{ id: 't1', title: 'one', status: 'todo', dependsOn: [], priority: 0, createdAt: new Date().toISOString() }]);
+  await hive.flushGit();
+
+  assert.ok(seen, 'the commit must build its private index with read-tree');
+  assert.ok(!seen.stale.includes('unchanged.txt'), `an unchanged file must keep its time, saw stale: ${seen.stale}`);
+  assert.deepEqual(seen.staged, [], 'the private index must start equal to HEAD');
+  assert.ok(commitLog(root)[0].startsWith('hive: tasks ('), 'the commit must land');
+  assert.deepEqual(git(['diff', '--cached', '--name-only']), ['theirs.txt'], 'the other seat keeps its staged file');
+});

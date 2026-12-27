@@ -30,7 +30,7 @@ import type { GitOut } from './hiveCommitQueue';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync,
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
-  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, constants
+  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, utimesSync, constants
 } from 'node:fs';
 import { readdir, unlink } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -5599,7 +5599,16 @@ export class HiveManager {
           return;
         }
         if (parent.ok) {
-          const seeded = await this.git(['read-tree', parent.out.trim()], root, this.gitTimeoutMs, env);
+          // AEON-5337: an index read from HEAD alone has no file times, so git re-reads every tracked file.
+          // Start from the locked copy, whose times --reset keeps for each entry that matches HEAD.
+          // Keep the index's own date too: git uses it to spot a file changed in the same second.
+          const reuse = existsSync(index);
+          if (reuse) {
+            copyFileSync(lock, env.GIT_INDEX_FILE);
+            const { atime, mtime } = statSync(index);
+            utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+          }
+          const seeded = await this.git(['read-tree', ...(reuse ? ['--reset'] : []), parent.out.trim()], root, this.gitTimeoutMs, env);
           if (!seeded.ok) {
             this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
             return;
