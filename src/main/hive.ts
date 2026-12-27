@@ -5613,6 +5613,20 @@ export class HiveManager {
             this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
             return;
           }
+          // The copy also carries assume-unchanged (lowercase tag) and skip-worktree (S), which make git add
+          // pass over a changed file. Drop both here; the shared index keeps its own.
+          const listed = await this.git(['ls-files', '-v', '-z'], root, this.gitTimeoutMs, env);
+          let unflagged = listed;
+          const flagged = listed.ok ? listed.out.split('\0').filter(entry => /^[a-zS] /.test(entry)).map(entry => entry.slice(2)) : [];
+          for (let i = 0; unflagged.ok && i < flagged.length; i += 500) {
+            for (const flag of ['--no-assume-unchanged', '--no-skip-worktree']) {
+              if (unflagged.ok) unflagged = await this.git(['update-index', flag, '--', ...flagged.slice(i, i + 500)], root, this.gitTimeoutMs, env);
+            }
+          }
+          if (!unflagged.ok) {
+            this.recordCommitFailure('staging', this.gitFailureReason('update-index', unflagged.err));
+            return;
+          }
         }
         // Preserve the owner's exact staged entries, including deletions and
         // paths that this commit also touches. Name both sides of renames.

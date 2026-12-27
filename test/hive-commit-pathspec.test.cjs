@@ -292,3 +292,32 @@ test('AEON-5337: the private commit index keeps file times and drops what others
   assert.ok(commitLog(root)[0].startsWith('hive: tasks ('), 'the commit must land');
   assert.deepEqual(git(['diff', '--cached', '--name-only']), ['theirs.txt'], 'the other seat keeps its staged file');
 });
+
+for (const flags of [['--assume-unchanged'], ['--skip-worktree'], ['--assume-unchanged', '--skip-worktree']]) {
+  for (const scoped of [true, false]) {
+    test(`AEON-5337: a file marked ${flags.join(' and ')} is still committed (${scoped ? 'scoped' : 'unscoped'})`, async (t) => {
+      const home = tmpHome();
+      const hive = new HiveManager(() => home);
+      t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
+      hive.ensureHive();
+      await hive.flushGit();
+      const root = path.join(home, 'hive');
+      const file = path.join(root, 'marked file.txt');
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+        assert.equal(r.status, 0, r.stderr);
+        return r.stdout;
+      };
+      fs.writeFileSync(file, 'old');
+      git(['add', 'marked file.txt']);
+      git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'fixture']);
+      for (const flag of flags) git(['update-index', flag, 'marked file.txt']);
+      fs.writeFileSync(file, 'new');
+      fs.writeFileSync(path.join(root, 'theirs.txt'), 'staged by another seat');
+      git(['add', 'theirs.txt']);
+      await hive.doCommit('marked', scoped ? [file] : undefined, scoped);
+      assert.equal(git(['show', 'HEAD:marked file.txt']), 'new');
+      if (scoped) assert.equal(git(['diff', '--cached', '--name-only']).trim(), 'theirs.txt');
+    });
+  }
+}
