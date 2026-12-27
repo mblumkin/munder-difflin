@@ -5691,11 +5691,26 @@ export class HiveManager {
     // AEON-5340: git add stops at a nested repository without a commit and then stages nothing at all.
     // Leave each one it names out and add the rest.
     const skipped: string[] = [];
+    const exclusions = () => skipped.map(dir => ':(top,literal,exclude)' + dir);
+    // A folder name may itself hold a line break or git's own words, so try every reading of the
+    // message and take only one that is such a repository on disk.
+    const nestedRepoIn = async (err: string): Promise<string | undefined> => {
+      const tail = "' does not have a commit checked out";
+      for (const start of err.matchAll(/^error: '/gm)) {
+        const from = start.index + start[0].length;
+        for (let end = err.indexOf(tail, from); end !== -1; end = err.indexOf(tail, end + 1)) {
+          const dir = err.slice(from, end).replace(/\/$/, '');
+          if (dir && !skipped.includes(dir) && existsSync(join(root, dir, '.git'))
+            && !(await this.git(['rev-parse', '--verify', '-q', 'HEAD'], join(root, dir))).ok) return dir;
+        }
+      }
+      return undefined;
+    };
     const addAll = async (args: string[]): Promise<GitOut> => {
       for (;;) {
-        const result = await run([...args, ...skipped.map(dir => ':(top,literal,exclude)' + dir)]);
-        const dir = result.ok ? undefined : /^error: '(.+?)\/?' does not have a commit checked out$/m.exec(result.err)?.[1];
-        if (!dir || skipped.includes(dir)) return result;
+        const result = await run([...args, ...exclusions()]);
+        const dir = result.ok ? undefined : await nestedRepoIn(result.err);
+        if (!dir) return result;
         skipped.push(dir);
         if (!this.reportedNestedRepos.has(dir)) {
           this.reportedNestedRepos.add(dir);
@@ -5749,7 +5764,16 @@ export class HiveManager {
       }
       // AEON-5339: with other seats' edits in the tree, git answers an empty commit with "no changes added
       // to commit", which reads like a refusal. Ask first; there is nothing for the hooks to judge.
-      if ((await run(['diff', '--cached', '--quiet'])).ok) return;
+      if ((await run(['diff', '--cached', '--quiet'])).ok) {
+        // A file may have arrived just after the add: go round again for it.
+        if (scopedPaths && !scopedPaths.length) return;
+        const left = await run(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=dirty', '--', ...(scopedPaths ?? ['.']), ...exclusions()]);
+        if (left.ok && !left.out) return;
+        stage = 'staging';
+        reason = left.ok ? 'git add: files kept changing while they were staged' : this.gitFailureReason('status', left.err);
+        await sleep(50 * (attempt + 1));
+        continue;
+      }
       const commit = await run(['commit', '-q', '-m', message]);
       if (commit.ok) return true;
       stage = 'commit';

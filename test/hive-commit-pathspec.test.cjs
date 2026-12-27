@@ -364,6 +364,10 @@ test('AEON-5339: a save with nothing changed is a no-op, and a refusing hook is 
   await hive.doCommit('nothing changed', [mine], true);
   assert.equal(git(['rev-parse', 'HEAD']), head);
   assert.deepEqual(failures(), []);
+  const inbox = path.join(root, 'agents', 'chief', 'inbox');
+  const refusalMail = () => fs.readdirSync(inbox).filter((f) => f.endsWith('.json'))
+    .filter((f) => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')).subject === 'A hive Git commit was refused').length;
+  assert.equal(refusalMail(), 0);
 
   const hook = path.join(root, '.git', 'hooks', 'pre-commit');
   fs.mkdirSync(path.dirname(hook), { recursive: true });
@@ -371,6 +375,41 @@ test('AEON-5339: a save with nothing changed is a no-op, and a refusing hook is 
   fs.writeFileSync(mine, 'new');
   await hive.doCommit('refused by the hook', [mine], true);
   assert.equal(events('hive-commit-refused').length, 1);
+  assert.equal(refusalMail(), 1);
+});
+
+for (const scoped of [true, false]) {
+  test(`AEON-5339: a file that arrives just after git add is still committed (${scoped ? 'scoped' : 'unscoped'})`, async (t) => {
+    const { hive, root, git, failures } = await committedHive(t);
+    const dir = path.join(root, 'late');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'early.txt'), 'early');
+    await hive.doCommit('early', undefined);
+    const original = hive.git.bind(hive);
+    let adds = 0;
+    hive.git = async (args, ...rest) => {
+      const result = await original(args, ...rest);
+      if (args[0] === 'add' && ++adds === 1) fs.writeFileSync(path.join(dir, 'late.txt'), 'late');
+      return result;
+    };
+    await hive.doCommit('late', scoped ? [dir] : undefined, scoped);
+    assert.equal(git(['show', 'HEAD:late/late.txt']), 'late');
+    assert.equal(adds, 2);
+    assert.deepEqual(failures(), []);
+  });
+}
+
+test('AEON-5340: a nested repository is found whatever its name, and an ordinary folder is never left out for it', async (t) => {
+  const { hive, root, git, events, failures } = await committedHive(t);
+  const seat = path.join(root, 'agents', 'chief');
+  const names = ['line\nbreak', "mine' does not have a commit checked out\nrest"];
+  for (const name of names) assert.equal(spawnSync('git', ['init', '-q', path.join(seat, name)]).status, 0);
+  fs.mkdirSync(path.join(seat, 'mine'));
+  fs.writeFileSync(path.join(seat, 'mine', 'note.md'), 'kept');
+  await hive.doCommit('seat', [seat], true);
+  assert.equal(git(['show', 'HEAD:agents/chief/mine/note.md']), 'kept');
+  assert.deepEqual(failures(), []);
+  assert.deepEqual(events('hive-commit-skipped').map((e) => e.path).sort(), names.map((n) => 'agents/chief/' + n).sort());
 });
 
 for (const scoped of [true, false]) {
