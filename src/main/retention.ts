@@ -43,6 +43,7 @@ import {
   costLedgerKeyOf, CostCarryFold, planReap, planTrim, retentionLine, retentionSummary,
   RETENTION_POLICIES, type LedgerLine, type RetentionOutcome, type RetentionPolicy
 } from '../shared/retention';
+import { costLedgerArchives } from './costLifetime';
 
 /** Hourly, the same cadence as the task hygiene sweep. Nothing here is urgent:
  *  a store that is over its bound has been over it for weeks. */
@@ -257,7 +258,7 @@ async function eachLine(
   start: number,
   endExclusive: number,
   skipFirstPartial: boolean,
-  onLine: (text: string, bytes: number, offset: number) => void
+  onLine: (text: string, bytes: number, offset: number, ended: boolean) => void
 ): Promise<void> {
   if (endExclusive <= start) return;
   await new Promise<void>((done, fail) => {
@@ -274,7 +275,7 @@ async function eachLine(
         if (nl === -1) break;
         const bytes = nl - i + 1;
         if (skipping) skipping = false;
-        else onLine(buf.subarray(i, nl).toString('utf8'), bytes, pos);
+        else onLine(buf.subarray(i, nl).toString('utf8'), bytes, pos, true);
         pos += bytes;
         i = nl + 1;
       }
@@ -286,7 +287,7 @@ async function eachLine(
     stream.on('end', () => {
       // A file with no trailing newline ends on a real line, and it is the
       // NEWEST one, so it must be counted or the trim would drop it.
-      if (tail.length && !skipping) onLine(tail.toString('utf8'), tail.length, pos);
+      if (tail.length && !skipping) onLine(tail.toString('utf8'), tail.length, pos, false);
       done();
     });
   });
@@ -331,6 +332,27 @@ function readRangeSync(path: string, from: number, to: number): Buffer {
  *      synchronous run, and every writer to these files is in this same
  *      process, so no append can land between them.
  */
+/** Archives never change once rotated and can pass 100 MB, so they are read again only when one is added or
+ *  changed. */
+let archiveFold: { id: string; peaks: Map<string, number> } | null = null;
+
+/** Each session's open peak at the end of the ledger's archives, folded as costLifetime.ts folds them. Null when
+ *  an archive cannot be listed, stat'ed or read: that is not the same as having none, so the trim must stop. */
+async function archiveOpenPeaks(ledger: string): Promise<Map<string, number> | null> {
+  const paths = costLedgerArchives(ledger);
+  if (!paths) return null;
+  try {
+    const files = paths.map((p) => { const st = statSync(p); return { p, size: st.size, mtimeMs: st.mtimeMs }; });
+    const id = files.map((f) => `${f.p}\0${f.size}\0${f.mtimeMs}`).join('\n');
+    if (archiveFold?.id === id) return archiveFold.peaks;
+    const fold = new CostCarryFold();
+    // The reader holds a last line without its newline back for the rest of it, which an archive never gets.
+    for (const f of files) await eachLine(f.p, 0, f.size, false, (text, _b, _o, ended) => { if (ended) fold.add(text); });
+    archiveFold = { id, peaks: fold.openPeaks() };
+    return archiveFold.peaks;
+  } catch { return null; }
+}
+
 export async function trimLedger(
   root: string | null,
   path: string,
@@ -369,9 +391,11 @@ export async function trimLedger(
       const k = costLedgerKeyOf(text);
       if (k) keptKeys.add(k);
     });
+    const archived = await archiveOpenPeaks(path);
+    if (!archived) return { ...NOTHING, refused: 'the cost ledger archives could not be read' };
     const fold = new CostCarryFold();
     await eachLine(path, 0, keepFrom, false, (text) => fold.add(text));
-    const carried = fold.finish(opts.now ?? Date.now(), keptKeys);
+    const carried = fold.finish(opts.now ?? Date.now(), keptKeys, archived);
     const all = [...carried.carry, ...carried.survivors];
     head = all.length ? `${all.join('\n')}\n` : '';
   }

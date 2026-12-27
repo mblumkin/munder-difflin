@@ -9,7 +9,7 @@
  * is any `PtyOwner`. Config and the secret store come from main through the
  * deps.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, resolve, sep, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { resolveCommand as resolveCliCommand } from '../main/shellEnv';
@@ -18,7 +18,7 @@ import { effectiveMcp, enabledCustomMcp, sanitizeAgentMcp } from '../shared/agen
 import { skillsOffFor, skillsOffSupported } from '../shared/agentSkills';
 import { skillRootsFor, skillsOffNamesOnDisk } from '../main/skillsOff';
 import { expandTilde } from '../main/fs';
-import { getBranch, isRepo, addWorktree, discardNewWorktree } from '../main/git';
+import { getBranch, isRepo, addWorktree, discardNewWorktree, mainRepoRoot } from '../main/git';
 import { linkWorktreeDeps } from '../main/worktreeDeps';
 import { seedSessionTranscript } from '../main/transcript';
 import { analytics } from '../main/analytics';
@@ -150,6 +150,12 @@ export interface SpawnDeps<O extends PtyOwner> {
   /** 0.5.6: the skill folders an agent was started with turned off, told at its start (the app keeps them
    *  for the capabilities sheet). */
   startedWithSkillsOff?: (agentId: string, folders: string[]) => void;
+}
+
+/** Two folders are one when their real paths are (git answers with real paths; the hive root may not be one). */
+function sameFolder(a: string | null, b: string): boolean {
+  if (!a) return false;
+  try { return realpathSync.native(a) === realpathSync.native(b); } catch { return false; }
 }
 
 /** The spawn path bound to its host. Returns the 0.5.5 `spawnAgentCore`. */
@@ -355,7 +361,10 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
         } else {
           const br = await getBranch(origCwd);
           const baseBranch = 'current' in br && br.current ? br.current : 'main';
-          const wt = await addWorktree(origCwd, wtPath, baseBranch);
+          // A work tree of the hive itself leaves the other seats' folders out (AEON-5039).
+          const hiveRoot = hive.root();
+          const leaveOut = hiveRoot && sameFolder(await mainRepoRoot(origCwd), hiveRoot) ? { dir: 'agents', keep: [`agents/${seg}`], keepFilesIn: ['agents/god'] } : undefined;
+          const wt = await addWorktree(origCwd, wtPath, baseBranch, undefined, leaveOut);
           if (wt.ok) {
             opts.cwd = wtPath;
             worktreePaths.set(opts.id, wtPath);

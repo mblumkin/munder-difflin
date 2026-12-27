@@ -296,7 +296,7 @@ export class ClosingTimeController {
           : 'The prep assistant saves its own memory separately — do NOT wait for it and do not message it.',
         'This is a shutdown: do not start new work and do not accept new tasks.'
       ].join('\n')
-    }, 'human');
+    }, 'system');
 
     // Graceful interrupt for the deeply busy (#7C.2): the inbox brief above
     // only lands when an agent next STOPS — a worker hours into a task would
@@ -336,7 +336,7 @@ export class ClosingTimeController {
         act: 'inform',
         subject: 'CLOSING TIME CANCELLED',
         body: 'The human cancelled the shutdown — disregard the closing-time protocol and resume normal operation. Any memory saves already done are a bonus, not a problem.'
-      }, 'human');
+      }, 'system');
     } catch { /* best-effort */ }
   }
 
@@ -411,7 +411,7 @@ export class ClosingTimeController {
               ? `To close without a failing seat's ACK, send CLOSING-TIME-COMPLETE #${this.runSeq} again naming ${[...failures.keys()].join(' and ')} in its body.`
               : ''
           ].filter(Boolean).join('\n')
-        }, 'human');
+        }, 'system');
         this.emitState('progress');
         return;
       }

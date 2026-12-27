@@ -1098,6 +1098,11 @@ export class PtyManager {
     }
   }
 
+  /** The terminal's own process id, while it runs (AEON-4893: GET /host/ps?self=1). */
+  pidOf(id: string): number | undefined {
+    return this.sessions.get(id)?.proc.pid;
+  }
+
   /** A live tool command (a queue wait is one) is work with no PTY output: 'waiting'. Unknown ancestry
    *  must never be mistaken for proof that the worker is idle. */
   queueWaitState(id: string): 'waiting' | 'other' | 'unknown' {

@@ -1,3 +1,4 @@
+import { STANDING_TEMP_NOTE } from './workerHold';
 import { withTaskLock } from './taskLock';
 import { APPLY_REFLECTION } from './applyReflection';
 import { readTaskArchive } from './taskArchiveFile';
@@ -25,13 +26,15 @@ import { officePaths } from '../core/paths';
 import { agentIdentity, HIVE_IDENTITY_FILE, writeCursorIdentity } from '../core/agentIdentity';
 import { hookSockTooLong, shortHookSockPath } from '../core/hookSockPlace';
 import { PendingNotices, type DegradedNotice } from './degradedPending';
+import type { GitOut } from './hiveCommitQueue';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync,
   readdirSync, statSync, lstatSync, realpathSync, rmSync, appendFileSync,
-  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync
+  symlinkSync, unlinkSync, copyFileSync, cpSync, chmodSync, constants
 } from 'node:fs';
+import { readdir, unlink } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, relative, resolve, sep } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { codexGuardHooksToml, readClaudeGuards } from './codexGuardHooks';
 import { grokThemeEnv } from '../shared/grokTheme';
 import { redactSecrets } from '../shared/redactSecrets';
@@ -87,7 +90,7 @@ import {
   mergeIgnoreLines, packedBytes, setUntrackedCache, untrackIgnored, type GitRun, type RepoFs
 } from '../shared/hiveRepo';
 import { archiveFileName, PINNED_NOTES_CAP_BYTES, RAW_ARCHIVE_BASE, RULES_CAP_BYTES, RULES_HEADING, noticeDue, pinnedNeedsSort, rulesOverLimit } from '../shared/memoryShape';
-import { sectionsNeedSort } from './reflect';
+import { proposalPending, sectionsNeedSort } from './reflect';
 import { HANDOFF_FILE, HANDOFF_MAX_SECTIONS, handoffSeed } from '../shared/handoff';
 import { HIVE_COMPACT_SCRIPT } from '../shared/hiveCompact';
 import { MD_LIMITS_SCRIPT, MD_MODELS_SCRIPT, MD_SEAT_MODEL_SCRIPT } from '../shared/mdLimitsScript';
@@ -229,6 +232,7 @@ export interface HiveTask {
 }
 
 export interface AgentMeta {
+  standing?: boolean;
   id: string;
   name: string;
   /** Which CLI this agent runs on. Defaults to 'claude' when unset (legacy). */
@@ -1572,16 +1576,13 @@ export class HiveManager {
 
   // — bootstrap —
 
-  /** Replace the generated hive docs with the bundled versions. Called once per
-   *  app start by bootstrapHiveServices. It used to happen only when absent,
-   *  which meant a hive created once never saw a protocol change again; the
-   *  files are generated and agents treat them as the authority, so a stale
-   *  copy is worse than a rewrite. */
+  /** At startup, refresh only missing or outdated bundled documents. */
   refreshGeneratedDocs(): void {
     const root = this.root();
     if (!root) return;
     for (const { filename, contents } of GENERATED_HIVE_DOCS) {
-      writeFileSync(join(root, filename), contents, 'utf8');
+      const path = join(root, filename);
+      if (!existsSync(path) || readFileSync(path, 'utf8') !== contents) writeFileSync(path, contents, 'utf8');
     }
   }
 
@@ -1767,7 +1768,7 @@ export class HiveManager {
     if (meta.cwd) meta = { ...meta, cwd: expandTilde(meta.cwd) };
     const role = preferredAgentRole(meta.role, prev?.role, !!meta.isGod);
     // Set explicitly (undefined included) so a seat that changed provider drops a stale value.
-    meta = { ...meta, role, startDir: this.codexStartDir(meta, dir) };
+    meta = { ...meta, role, standing: role === 'temp' && (meta.standing ?? prev?.standing), startDir: this.codexStartDir(meta, dir) };
 
     // Create only: an existing identity.md is the agent's own (authored roles and
     // rules live there), and a respawn on every app start used to wipe it (AEON-3708).
@@ -1827,12 +1828,10 @@ export class HiveManager {
     if (!cwd.valid) {
       this.appendLog({ kind: 'cwd_invalid', agentId: meta.id, cwd: meta.cwd, issue: cwd.issue });
     }
-    // AEON-2495: scoped like every other commit. A bare `add -A` here staged the whole hive (594
-    // untracked files at the time), and a timed-out add left the shared index half staged.
-    // Everything this method writes is under the agent's own dir (identity, memory, cursor,
-    // the bundled-skills tree) plus registry.json; `git add -- <dir>` stages the dir's adds,
-    // edits and deletions alike, so nothing has to be enumerated file by file.
-    this.commit(`hive: register ${meta.id}`, [dir, join(root, 'registry.json')]);
+    // AEON-4555: save the seat before walking its potentially large work folder.
+    // Keep the normal registration sweep for other tracked files and deletions.
+    this.commit(`hive: identity and memory ${meta.id}`, [identity, memory], { seat: meta, exact: true });
+    this.commit(`hive: register ${meta.id}`, [dir, join(root, 'registry.json')], { seat: meta });
 
     const env: Record<string, string> = {
       AGENT_ID: meta.id,
@@ -2889,8 +2888,12 @@ export class HiveManager {
     const automationsLine = 'AUTOMATIONS: "scheduled mission", "schedule", "automation", "cron job", "recurring task" and similar words all mean the app\'s Triggers section. Schedules and webhooks live there, never in a system cron or a CLI scheduler, and each one starts the moment it is saved and switched on, with no restart.';
     // Item 13: state the build, so anything that differs between a packaged app
     // and a local dev run (umask being the one that bit us) is visible.
+    const whatsNew = inDir('.claude', 'skills', 'whats-new', 'SKILL.md');
+    const changesHint = rt && existsSync(whatsNew)
+      ? ` What this version changed for you: ${whatsNew}; read it when asked what is new or when something seems unfamiliar.`
+      : '';
     const runtimeLine = rt
-      ? `RUNNING BUILD: Munder Difflin v${rt.version}, ${rt.packaged ? 'packaged app' : 'local dev build'}${rt.appPath ? `, from ${rt.appPath}` : ''}. Say this version when asked which one is running; do not assume behaviour from an older one. A local dev build inherits the launching shell's environment (umask included) and a packaged app does not, so file modes and env can differ. log.jsonl records an app-start event on every launch; that is how you spot a restart or a build switch. What this version changed for you: ${inDir('.claude', 'skills', 'whats-new', 'SKILL.md')}; read it when asked what is new or when something seems unfamiliar.`
+      ? `RUNNING BUILD: Munder Difflin v${rt.version}, ${rt.packaged ? 'packaged app' : 'local dev build'}${rt.appPath ? `, from ${rt.appPath}` : ''}. Say this version when asked which one is running; do not assume behaviour from an older one. A local dev build inherits the launching shell's environment (umask included) and a packaged app does not, so file modes and env can differ. log.jsonl records an app-start event on every launch; that is how you spot a restart or a build switch.${changesHint}`
       : '';
 
     // The orchestrator's brief: numbered, one rule per line.
@@ -2929,6 +2932,7 @@ export class HiveManager {
       ? ''
       : meta.isAssistant
         ? `You are ${godNameForPrompt}'s PREP ASSISTANT. You receive short, possibly vague instructions, each starting with "ENRICH TASK:". For each: (1) work out which project it concerns and cd into that repo (you start in ${godNameForPrompt}'s home directory); (2) gather concrete context READ ONLY (exact paths, current state, relevant code, conventions, active branch, gotchas); never modify, create or delete files; (3) rewrite the instruction into ONE clear, self contained prompt ${godNameForPrompt} can run autonomously, keeping the original intent and inventing no scope. Deliver it as ONE outbox message with "to":"god", "act":"request", a short subject, and the prompt as the body. Do not do the task yourself.`
+        : meta.role === 'temp' && meta.standing ? STANDING_TEMP_NOTE
         : meta.role === 'temp'
           ? 'YOU ARE A TEMP: one job, then done. Your dispatch carries the job, the memory index and your reply rules. When finished send ONE outbox message with "act":"done" and a short result to whoever sent the dispatch (god unless it names another); that releases you. Do not push to any remote; the sender merges your branch.'
           : 'For anything ambiguous, cross cutting, or needing sign off, message "god".';
@@ -2938,7 +2942,7 @@ export class HiveManager {
     // no files) and never a temp: a temp cannot start a temp.
     const ownTempLine = meta.isGod || meta.isAssistant || meta.role === 'temp'
       ? ''
-      : `TEMPS: for a side job you may start a temp: write ONE JSON file into ${inDir('spawn-requests')}/<id>.json with "objective" and "cwd" (the repo); optional "cloneOf" (an agent id; your own id makes a copy of you). It gets its own git worktree, reports done to you and leaves its work on a branch the report names; you merge it. The human caps how many you run at once; extra requests wait.`;
+      : `TEMPS: for a side job you may start a temp: write ONE JSON file into ${inDir('spawn-requests')}/<id>.json with "objective" and "cwd" (the repo); optional "standing": true for a temp that stays available between jobs, and "cloneOf" (an agent id; your own id makes a copy of you). It gets its own git worktree, reports done to you and leaves its work on a branch the report names; you merge it. The human caps how many you run at once; extra requests wait.`;
     const coreDirectiveLine = 'CORE DIRECTIVE — fix or card everything you find along the way: a defect you notice during any task (code, docs, tooling, process, stale board state, a check narrower than its claim) gets exactly one of two outcomes. FIX it now (small, in scope, your verification covers it) or CARD it: one message to god naming the defect, where you saw it, and the evidence. Walking past it is prohibited. When unsure whether it deserves a card, it does.';
     const slackLine = meta.isGod
       ? 'SLACK: requests can arrive from Slack. Integrations, Slack sets who answers. Default: each request comes to you first; hand it to the right agent or start a temp. The human can instead choose an agent, or a temp (plain, or a clone of an agent): then a temp takes each request at once (the harness starts it, switch or not) and you receive one inform per request; do not redo that work, step in only when it fails. If no temp slot frees in 2 minutes the request comes to you. A Slack reply, and the "result" of a Slack origin kanban card (posted to the thread verbatim when the card is done), must answer what was asked with the specifics, in Slack mrkdwn: a short *bold* headline, bullets for several items, `backticks` for code and paths, no walls of text, never a bare "done".'
@@ -2950,6 +2954,8 @@ export class HiveManager {
     // notice is the one time sorting).
     // 0.5.6: rule 5 of the protocol. The archive file is an index now, not a
     // summary, and the line says so because agents learned the old shape.
+    const reviewProposal = (name: string) => proposalPending(inDir(name), stale =>
+      this.appendLog({ kind: 'reflection-proposal-stale', agentId: meta.id, proposal: inDir(name), stale }), true);
     const memoryShapeLine = `5. Durable facts go to memory.md, rules under "${RULES_HEADING}". When notes pass the cap the oldest move word for word to ${RAW_ARCHIVE_BASE}*.md; ${archiveFileName()} indexes what moved.`;
     let memoryText = '';
     try { memoryText = readFileSync(inDir('memory.md'), 'utf8'); } catch { memoryText = ''; }
@@ -2975,11 +2981,11 @@ export class HiveManager {
       `2. The wake prints your new messages. Read EVERY file in ${inDir('inbox')}; after handling one, move its file into ${inDir('inbox', '.done')}. The app never files unread mail for you.`,
       `3. To message an agent, write ONE JSON file into ${inDir('outbox')} (schema in PROTOCOL.md), NEVER into another agent's folder. Put the work id (card, pull request or name) in "work". "act":"note" is information only, never a person's request. Never send a message that only acknowledges or thanks.`,
       `4. ${HANDOFF_FILE}: a section per piece of work: \`## <work id> | <title>\`, a \`_touched: <ISO time>_\` line, then State, Next, Files, Open. Update the section for your current work before you stop and when the app asks you to hand off. The app proposes keeping the newest ${HANDOFF_MAX_SECTIONS}.`,
-      ...(existsSync(inDir('handoff.reflect.json')) ? [
+      ...(reviewProposal('handoff.reflect.json') ? [
         `Review handoff.reflect.json before editing handoff.md. Apply with "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}" handoff.`
       ] : []),
       memoryShapeLine,
-      ...(existsSync(inDir('memory.reflect.json')) ? [
+      ...(reviewProposal('memory.reflect.json') ? [
         `Review memory.reflect.json before writing memory.md. To apply it, run "${hiveNode}" "${inRoot('bin', 'apply-reflection.cjs')}" "${dir}". The command checks the source hash first.`
       ] : []),
       ...(rulesTooLong ? [rulesTooLongLine] : []),
@@ -3231,6 +3237,15 @@ export class HiveManager {
     // Main-process observer (fork: the closing-time controller watching for the
     // team's ACKs and the god's COMPLETE). Best-effort, never breaks routing.
     try { this.routedObserver?.(msg, targets); } catch { /* observer error */ }
+    // ClosingTime watches this control message directly, without an inbox.
+    const closingSignal = msg.from === godId && /^\s*CLOSING[-_\s]*TIME[-_\s]*COMPLETE\b/i.test(msg.subject);
+    if (msg.to === 'human' && !delivered.length && !closingSignal && reg.agents[msg.from]) {
+      this.routeMessage(this.normalize({
+        to: msg.from, act: 'inform', in_reply_to: msg.id, conversation: msg.conversation,
+        requires_reply: false, subject: 'No delivery to "human"',
+        body: `Message ${msg.id} was not delivered. The person reads your reply on screen. Reply there once.`
+      }, 'system'));
+    }
   }
 
   /** Observer invoked for EVERY routed message with its resolved targets.
@@ -4631,7 +4646,7 @@ export class HiveManager {
         ts?: number;
         agents?: Array<{
           id: string; name?: string; role?: string; isGod?: boolean;
-          breaker?: string; tokens?: number; usd?: number;
+          breaker?: string; tokens?: number; usd?: number | null;
           lastTool?: string | null; lastActiveSecAgo?: number | null; lastActiveSource?: string | null; inboxBacklog?: number;
           onHold?: boolean; sleeping?: boolean;
         }>;
@@ -4661,6 +4676,7 @@ export class HiveManager {
         if (a.sleeping) bits.push('Sleeping (broadcasts wait in the inbox; direct mail wakes this seat)');
         if (a.tokens) bits.push(`${Math.round(a.tokens / 1000)}k tok`);
         if (a.usd) bits.push(`$${a.usd.toFixed(2)}`);
+        else if (a.usd === null) bits.push('cost unknown');
         if (a.inboxBacklog) bits.push(`inbox ${a.inboxBacklog}`);
         if (a.breaker && a.breaker !== 'ok' && a.breaker !== 'none') bits.push(`breaker ${a.breaker}`);
         if (a.isGod) bits.push('you');
@@ -5042,7 +5058,7 @@ export class HiveManager {
   // an inline `gc --auto` that the 8 s timeout then kills partway (tmp_pack
   // garbage, slow commits). The explicit maintenance `git gc` ignores gc.auto
   // and passes its own long timeout.
-  private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs, env?: NodeJS.ProcessEnv): Promise<{ ok: boolean; out: string; err: string }> {
+  private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs, env?: NodeJS.ProcessEnv): Promise<GitOut> {
     if (this.gitShuttingDown) {
       return Promise.reject(new Error(HiveManager.GIT_SHUTDOWN_ERROR));
     }
@@ -5061,7 +5077,7 @@ export class HiveManager {
       let settled = false;
       let timedOut = false;
       let escalation: NodeJS.Timeout | null = null;
-      const settle = (r: { ok: boolean; out: string; err: string }): void => {
+      const settle = (r: GitOut): void => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -5093,7 +5109,15 @@ export class HiveManager {
         if (timedOut) {
           // AEON-2495: a timeout used to leave no trace, so a half-staged index had no cause on record.
           try { this.appendLog({ kind: 'git-timeout', message: `git timed out after ${timeoutMs} ms: git ${gitCommandLine(args)}` }); } catch { /* best-effort */ }
-          settle({ ok: false, out, err: err || 'git timed out' });
+          const seat = this.pendingSeatWarning;
+          if (seat) {
+            this.pendingSeatWarning = undefined; // one notice across staging retries
+            try {
+              this.emitDegraded(seat.id, seat.name, 'git-timeout',
+                'Saving this seat to Git timed out. Changes may still be on disk only. Check the hive Git status.');
+            } catch { /* a closed window must not stall the Git queue */ }
+          }
+          settle({ ok: false, out, err: err || 'git timed out', timedOut: true });
           return;
         }
         settle({ ok: code === 0, out, err });
@@ -5122,14 +5146,14 @@ export class HiveManager {
    * separate untrack pass: they inherit the ignored active path and match the
    * same wildcard after rotation.
    */
-  private async untrackCostLedger(root: string): Promise<void> {
+  private async untrackCostLedger(root: string, env: NodeJS.ProcessEnv): Promise<void> {
     if (this.untrackedCostLedger) return;
     this.untrackedCostLedger = true;
     // Probe before mutating: `rm --cached` on a repo that never tracked it
     // would still rewrite the index on every launch, inside the retry path.
-    const tracked = await this.git(['ls-files', '--', 'cost-ledger.jsonl'], root);
+    const tracked = await this.git(['ls-files', '--', 'cost-ledger.jsonl'], root, this.gitTimeoutMs, env);
     if (!tracked.ok || !tracked.out.trim()) return;
-    await this.git(['rm', '--cached', '-q', '--ignore-unmatch', '--', 'cost-ledger.jsonl'], root);
+    await this.git(['rm', '--cached', '-q', '--ignore-unmatch', '--', 'cost-ledger.jsonl'], root, this.gitTimeoutMs, env);
     console.warn('[hive] untracked the cost ledger from the hive repo');
   }
 
@@ -5149,7 +5173,7 @@ export class HiveManager {
    * `.codex` path from the index. The files stay on disk, so `codex --resume`
    * is unaffected; only their history stops.
    */
-  private async untrackCodexHomes(root: string): Promise<void> {
+  private async untrackCodexHomes(root: string, env: NodeJS.ProcessEnv): Promise<void> {
     if (this.untrackedCodexHomes) return;
     this.untrackedCodexHomes = true;
     const agentsDir = join(root, 'agents');
@@ -5159,9 +5183,9 @@ export class HiveManager {
     } catch { /* best-effort */ }
     // Probe before mutating: `rm --cached` on a clean repo would still rewrite
     // the index on every launch, and this runs inside the commit retry path.
-    const tracked = await this.git(['ls-files', '--', 'agents/*/.codex'], root);
+    const tracked = await this.git(['ls-files', '--', 'agents/*/.codex'], root, this.gitTimeoutMs, env);
     if (!tracked.ok || !tracked.out.trim()) return;
-    await this.git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', 'agents/*/.codex'], root);
+    await this.git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', 'agents/*/.codex'], root, this.gitTimeoutMs, env);
     console.warn('[hive] untracked previously-committed Codex homes from the hive repo');
   }
 
@@ -5217,14 +5241,45 @@ export class HiveManager {
   // instrument god's original sample-1520 evidence used, so a real recurrence produces the same
   // kind of evidence without anyone needing to catch it live by hand again.
   private static readonly COMMIT_LATENCY_WARN_MS = 1000;
-  // Rate-limited so a sustained slow patch (many commits in a row over the threshold) samples
-  // once, not once per commit — the point is catching the FIRST occurrence for diagnosis, not
-  // spawning a profiler in a loop.
-  private static readonly COMMIT_SAMPLE_COOLDOWN_MS = 60_000;
-  private _lastCommitSampleAt = 0;
+  // AEON-4997: at one a minute this took 229 to 294 samples a day, each profiling the app for 3 s just when a
+  // commit was already slow. One an hour still catches a regression.
+  private static readonly COMMIT_SAMPLE_COOLDOWN_MS = 3_600_000;
+  private static readonly COMMIT_SAMPLES_KEPT = 50;
+  private static readonly COMMIT_REPORT_MS = 24 * 3_600_000;
+  private _lastCommitSampleAt = -Infinity;
+  // shortcut: counted in memory, so a restart starts a new day. Persist it if the app ever restarts daily.
+  private commitDay = { since: Date.now(), commits: 0, slow: 0, slowestMs: 0 };
+
+  /** AEON-4997: once a day, tell the orchestrator how many commits were slow. */
+  private reportSlowCommits(now: number): void {
+    const day = this.commitDay;
+    if (now - day.since < HiveManager.COMMIT_REPORT_MS) return;
+    this.commitDay = { since: now, commits: 0, slow: 0, slowestMs: 0 };
+    if (!day.slow) return;
+    const hours = Math.round((now - day.since) / 3_600_000);
+    this.appendLog({ kind: 'hive-commit-slow', commits: day.commits, slow: day.slow, slowestMs: day.slowestMs, hours });
+    this.routeMessage(this.normalize({
+      to: 'god', act: 'inform', subject: `Slow hive commits: ${day.slow} of ${day.commits} in ${hours} h`,
+      body: `${day.slow} of the app's ${day.commits} hive commits in the last ${hours} h took ${HiveManager.COMMIT_LATENCY_WARN_MS / 1000} s or more, waiting included. The slowest took ${(day.slowestMs / 1000).toFixed(1)} s. The newest process samples are in hive/diagnostics.`,
+    }, 'system'));
+  }
+
+  private async pruneCommitSamples(dir: string): Promise<void> {
+    // The names carry an ISO time, so name order is age order.
+    const samples = (await readdir(dir)).filter((f) => /^commit-latency-.*\.sample\.txt$/.test(f)).sort();
+    for (const file of samples.slice(0, -HiveManager.COMMIT_SAMPLES_KEPT)) await unlink(join(dir, file)).catch(() => {});
+  }
+
   private _checkCommitLatency(t0: number): void {
     const elapsed = Date.now() - t0;
-    if (elapsed < HiveManager.COMMIT_LATENCY_WARN_MS) return;
+    const slow = elapsed >= HiveManager.COMMIT_LATENCY_WARN_MS;
+    this.commitDay.commits++;
+    if (slow) {
+      this.commitDay.slow++;
+      this.commitDay.slowestMs = Math.max(this.commitDay.slowestMs, elapsed);
+    }
+    this.reportSlowCommits(Date.now());
+    if (!slow) return;
     console.warn(`[hive] AEON-1487: commit queue latency ${elapsed}ms exceeds ${HiveManager.COMMIT_LATENCY_WARN_MS}ms threshold — main thread should not have blocked (AEON-1493), but the app may still feel slow if callers are piling up behind this`);
     const now = Date.now();
     if (now - this._lastCommitSampleAt < HiveManager.COMMIT_SAMPLE_COOLDOWN_MS) return;
@@ -5238,7 +5293,9 @@ export class HiveManager {
     // sandboxed in a context this process doesn't control) must never affect the commit it is
     // diagnosing — it already resolved by the time this runs.
     try {
-      execFile('sample', [String(process.pid), '3', '-mayDie', '-file', file], () => { /* best-effort */ });
+      execFile('sample', [String(process.pid), '3', '-mayDie', '-file', file], () => {
+        void this.pruneCommitSamples(dir).catch(() => { /* best-effort */ });
+      });
     } catch { /* sample unavailable — the warning above is still the record */ }
   }
 
@@ -5411,7 +5468,7 @@ export class HiveManager {
    *  exactly which files it touched, passing them here scopes `git add` to
    *  just those paths instead of `-A`, closing the granularity blur two
    *  `commit()` calls fired in the same synchronous burst used to cause (see
-   *  `gitQueue`'s doc comment for the mechanism). `doCommit` always adds
+   *  `gitQueue`'s doc comment for the mechanism). `doCommit` normally adds
    *  `log.jsonl` to a passed `paths` automatically — every migrated call
    *  site logs via `appendLog` right before calling this, so requiring each
    *  one to repeat the same path would just invite the one omission that
@@ -5447,12 +5504,14 @@ export class HiveManager {
    *  "for every commit" scope) rather than only successful ones. */
   // paths is required: every caller names what it wrote (AEON-1522/2495). Only the init commit, which
   // calls doCommit directly, may stage the whole tree.
-  commit(message: string, paths: string[]): void {
+  commit(message: string, paths: string[], options?: { seat: { id: string; name: string }; exact?: boolean }): void {
     const t0 = Date.now();
     this.enqueueGit(async () => {
       try {
-        await this.doCommit(message, paths);
+        this.pendingSeatWarning = options?.seat;
+        await this.doCommit(message, paths, options?.exact);
       } finally {
+        this.pendingSeatWarning = undefined;
         this._checkCommitLatency(t0);
       }
     });
@@ -5460,9 +5519,12 @@ export class HiveManager {
 
   private consecutiveCommitFailures = 0;
 
-  private gitFailureReason(command: string, error: string): string {
+  // Only the current serialized commit can own this notice.
+  private pendingSeatWarning?: { id: string; name: string };
+
+  private gitFailureReason(command: string, error: string, limit = 240): string {
     const safe = redactSecrets(error.replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@'))
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 240);
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, limit);
     return `git ${command}: ${safe || 'no diagnostic returned'}`;
   }
 
@@ -5476,69 +5538,130 @@ export class HiveManager {
     }, 'system'));
   }
 
-  /** Publish staged removals even for ignored files still on disk. A path-limited
-   *  porcelain commit would read those files back from the worktree. Build this
-   *  rare migration's tree from the captured parent and the named index entries; publish
-   *  only if HEAD still names that parent. Hooks see the proposed index. */
-  private async commitUntracking(root: string, message: string, dir: string, pathspec: string) {
-    const gitDir = gitDirsOf(root)?.own || join(root, '.git');
-    const operation = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].find((file) => existsSync(join(gitDir, file)));
-    if (operation) return { ok: false, out: '', err: 'cannot make a partial commit during ' + operation };
-    const msg = join(dir, 'message');
-    const env = {
-      ...process.env, GIT_INDEX_FILE: join(dir, 'index'),
-      GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'Hive',
-      GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'hive@local'
-    };
-    const isolated = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
-    const parent = await this.git(['rev-parse', 'HEAD'], root);
-    if (!parent.ok) return parent;
-    const base = parent.out.trim();
-    const snapshot = await this.git(['write-tree'], root);
-    if (!snapshot.ok) return snapshot;
-    const seeded = await isolated(['read-tree', base]);
-    if (!seeded.ok) return seeded;
-    const applied = await isolated(['restore', '--source=' + snapshot.out.trim(),
-      '--staged', '--pathspec-from-file=' + pathspec, '--pathspec-file-nul']);
-    if (!applied.ok) return applied;
-    writeFileSync(msg, message + '\n');
-    for (const [hook, ...args] of [['pre-commit'], ['prepare-commit-msg', msg, 'message'], ['commit-msg', msg]]) {
-      const checked = await isolated(['hook', 'run', '--ignore-missing', hook, '--', ...args]);
-      if (!checked.ok) return checked;
-    }
-    const tree = await isolated(['write-tree']);
-    if (!tree.ok) return tree;
-    const previous = await this.git(['rev-parse', base + '^{tree}'], root);
-    if (!previous.ok) return previous;
-    if (tree.out.trim() === previous.out.trim()) return { ok: false, out: 'nothing to commit', err: '' };
-    const commit = await isolated(['commit-tree', tree.out.trim(), '-p', base, '-F', msg]);
-    if (!commit.ok) return commit;
-    const published = await this.git(['update-ref', '-m', 'commit: ' + message.split('\n')[0],
-      'HEAD', commit.out.trim(), base], root);
-    if (published.ok) await isolated(['hook', 'run', '--ignore-missing', 'post-commit']);
-    return published;
+  private lastRefusalNoticeAt = -Infinity;
+  private refusalsSinceNotice = 0;
+
+  /** AEON-5036: a refused commit is not retried and the next good commit resets the count above, so one
+   *  hook refusal between good commits reached nobody. The orchestrator hears at most once an hour,
+   *  because the app commits every few seconds; the rest are only logged. A guard that answers
+   *  "nothing to commit" is a no-op and never gets here. */
+  private recordCommitRefusal(reason: string, files: string[]): void {
+    const paths = files.slice(0, 20);
+    this.appendLog({ kind: 'hive-commit-refused', reason, paths, pathCount: files.length });
+    const now = Date.now();
+    if (now - this.lastRefusalNoticeAt < 3_600_000) { this.refusalsSinceNotice++; return; }
+    const earlier = this.refusalsSinceNotice ? ` Refused since the last notice and only logged: ${this.refusalsSinceNotice}.` : '';
+    this.lastRefusalNoticeAt = now;
+    this.refusalsSinceNotice = 0;
+    this.routeMessage(this.normalize({
+      to: 'god', act: 'inform', subject: 'A hive Git commit was refused',
+      body: `The app's hive commit was refused and will not be retried. It was to save: ${paths.join(', ') || 'the whole hive'}${files.length > paths.length ? ` and ${files.length - paths.length} more` : ''}. ${reason}.${earlier} For the next hour, refusals like this are only logged, as hive-commit-refused in log.jsonl.`,
+    }, 'system'));
   }
 
-  // Probe on startup as well: a previous process may have staged the migration
-  // and exited before committing. Stop probing once the removals have landed.
-  private checkUntrackDeletions = true;
-
-  private async doCommit(message: string, paths?: string[]): Promise<void> {
+  // AEON-4802: --only hands pre-commit a second index. A guard that removes
+  // a path there leaves the earlier add in the shared index, even on refusal.
+  // Stage from HEAD in a private index instead. Hold the normal index lock so
+  // another writer cannot commit the old index against our new HEAD.
+  private async doCommit(message: string, paths?: string[], exact = false): Promise<void> {
     const root = this.root();
     if (!root || !existsSync(join(root, '.git'))) return;
-    await this.untrackCostLedger(root);
-    await this.untrackCodexHomes(root);
+    const gitDir = gitDirsOf(root)?.own || join(root, '.git');
+    const index = join(gitDir, 'index');
+    const lock = index + '.lock';
+    for (let attempt = 0; ; attempt++) {
+      this.clearStaleLock(root);
+      try {
+        if (existsSync(index)) copyFileSync(index, lock, constants.COPYFILE_EXCL);
+        else writeFileSync(lock, '', { flag: 'wx' });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt === 4) {
+          this.recordCommitFailure('staging', this.gitFailureReason('index.lock', String(error)));
+          return;
+        }
+        await sleep(50 * (attempt + 1));
+      }
+    }
+    let published = false;
+    try {
+      const operation = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].find(file => existsSync(join(gitDir, file)));
+      if (operation) {
+        this.recordCommitFailure('commit', 'cannot make a partial commit during ' + operation);
+        return;
+      }
+      const dir = mkdtempSync(join(gitDir, 'md-hive-index-'));
+      try {
+        const env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index') };
+        const parent = await this.git(['rev-parse', '--verify', 'HEAD'], root);
+        if (!parent.ok && existsSync(index)) {
+          this.recordCommitFailure('staging', this.gitFailureReason('rev-parse', parent.err));
+          return;
+        }
+        if (parent.ok) {
+          const seeded = await this.git(['read-tree', parent.out.trim()], root, this.gitTimeoutMs, env);
+          if (!seeded.ok) {
+            this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
+            return;
+          }
+        }
+        // Preserve the owner's exact staged entries, including deletions and
+        // paths that this commit also touches. Name both sides of renames.
+        // An inherited GIT_INDEX_FILE may name an unrelated staging area.
+        // Before the first commit the lock is an empty placeholder.
+        const shared = { ...process.env, GIT_INDEX_FILE: existsSync(index) ? lock : index };
+        const staged = await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'],
+          root, this.gitTimeoutMs, shared);
+        if (!staged.ok) {
+          this.recordCommitFailure('staging', this.gitFailureReason('diff', staged.err));
+          return;
+        }
+        const keep = join(dir, 'paths');
+        if (staged.out) {
+          const exclude = staged.out.split('\0').filter(Boolean).map(file => ':(top,literal,exclude)' + file);
+          writeFileSync(keep, ['.', ...exclude].join('\0') + '\0');
+        }
+        if (!await this.commitPrivate(root, message, paths, env, exact)) return;
+        // Reconcile only the locked copy with the actual post-hook HEAD.
+        // No worktree writes. A refused commit never reaches publication.
+        if (staged.out) {
+          const merged = await this.git(['reset', '-q', '--pathspec-file-nul', '--pathspec-from-file=' + keep, 'HEAD'],
+            root, this.gitTimeoutMs, { ...process.env, GIT_INDEX_FILE: lock });
+          if (!merged.ok) {
+            this.recordCommitFailure('index update', this.gitFailureReason('reset', merged.err));
+            console.warn('[hive] commit landed but index update failed:', merged.err);
+            return;
+          }
+        } else {
+          renameSync(env.GIT_INDEX_FILE, lock);
+        }
+        renameSync(lock, index);
+        published = true;
+        this.consecutiveCommitFailures = 0;
+        this.maybeScheduleMaintenanceGc(root);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } finally {
+      if (!published) rmSync(lock, { force: true });
+    }
+  }
+
+  private async commitPrivate(root: string, message: string, paths: string[] | undefined,
+                              env: NodeJS.ProcessEnv, exact = false): Promise<true | void> {
+    const run = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
+    await this.untrackCostLedger(root, env);
+    await this.untrackCodexHomes(root, env);
     // AEON-1522 round 2: `log.jsonl` must be an ABSOLUTE path (join(root, ...)), matching
     // every other entry `paths` ever carries — the existsSync split just below resolves
     // relative to `process.cwd()`, not `root`. A bare relative `'log.jsonl'` almost always
     // fails that check (found live: it misclassified as "vanished", routing it through
     // `git rm --cached` instead of `git add` and actually UNSTAGING a previously-committed
     // log.jsonl on every migrated commit — a real, silent regression, not hypothetical).
-    const scopedPaths = paths !== undefined ? [...new Set([...paths, join(root, 'log.jsonl')])] : null;
+    const scopedPaths = paths !== undefined ? [...new Set(exact ? paths : [...paths, join(root, 'log.jsonl')])] : null;
     let stage = 'staging';
     let reason = '';
     for (let attempt = 0; attempt < 5; attempt++) {
-      this.clearStaleLock(root);
       let stagingCommand = 'add';
       let add: { ok: boolean; out: string; err: string };
       if (scopedPaths) {
@@ -5557,24 +5680,24 @@ export class HiveManager {
         // stage the former, uniformly, with no way to pick the wrong branch.
         const existing = scopedPaths.filter((p) => existsSync(p));
         const vanished = scopedPaths.filter((p) => !existsSync(p));
-        let addResult = existing.length ? await this.git(['add', '--', ...existing], root) : { ok: true, out: '', err: '' };
+        let addResult = existing.length ? await run(['add', '--', ...existing]) : { ok: true, out: '', err: '' };
         if (!addResult.ok) {
           // Git may have staged only part of the list. Retry the complete trackable
           // subset and trust its exit status. check-ignore skips indexed files.
           const trackable: string[] = [];
           for (const file of existing) {
-            if (!(await this.git(['check-ignore', '-q', '--', file], root)).ok) trackable.push(file);
+            if (!(await run(['check-ignore', '-q', '--', file])).ok) trackable.push(file);
           }
           if (trackable.length < existing.length) {
             if (!trackable.length && !vanished.length) return;
-            addResult = trackable.length ? await this.git(['add', '--', ...trackable], root) : { ok: true, out: '', err: '' };
+            addResult = trackable.length ? await run(['add', '--', ...trackable]) : { ok: true, out: '', err: '' };
           }
         }
-        const rmResult = vanished.length ? await this.git(['rm', '--cached', '--ignore-unmatch', '--', ...vanished], root) : { ok: true, out: '', err: '' };
+        const rmResult = vanished.length ? await run(['rm', '--cached', '--ignore-unmatch', '--', ...vanished]) : { ok: true, out: '', err: '' };
         stagingCommand = rmResult.ok ? 'add' : 'rm';
         add = rmResult.ok ? addResult : rmResult;
       } else {
-        add = await this.git(['add', '-A'], root);
+        add = await run(['add', '-A']);
       }
       if (!add.ok) {
         stage = 'staging';
@@ -5582,44 +5705,8 @@ export class HiveManager {
         await sleep(50 * (attempt + 1));
         continue;
       }
-      let untrack: string[] = [];
-      if (scopedPaths && this.checkUntrackDeletions) {
-        const removed = await this.git(['diff', '--cached', '--diff-filter=D', '--no-renames',
-          '--name-only', '-z', '--', 'cost-ledger.jsonl', ':(glob)agents/*/.codex/**'], root);
-        if (!removed.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', removed.err || removed.out)); return; }
-        untrack = removed.out.split('\0').filter(Boolean);
-        this.checkUntrackDeletions = untrack.length > 0;
-      }
-      let commit;
-      if (!scopedPaths) {
-        commit = await this.git(['commit', '-q', '-m', message], root);
-      } else {
-        // Ask the index for actual changes: ignored paths and never-tracked
-        // vanished files would otherwise make Git reject the whole pathspec.
-        const diff = await this.git(['--literal-pathspecs', 'diff', '--cached', '--name-only',
-          '--no-renames', '-z', '--', ...scopedPaths], root);
-        if (!diff.ok) { this.recordCommitFailure('staging', this.gitFailureReason('diff', diff.err || diff.out)); return; }
-        const files = [...new Set([...diff.out.split('\0').filter(Boolean), ...untrack])];
-        if (!files.length) {
-          commit = { ok: false, out: 'nothing added to commit', err: '' };
-        } else {
-          const dir = mkdtempSync(join(tmpdir(), 'md-hive-index-'));
-          try {
-            const pathspec = join(dir, 'paths');
-            writeFileSync(pathspec, files.map((path) => ':(literal)' + path).join('\0') + '\0');
-            commit = untrack.length ? await this.commitUntracking(root, message, dir, pathspec)
-              : await this.git(['commit', '-q', '-m', message, '--only', '--pathspec-file-nul',
-                  '--pathspec-from-file=' + pathspec], root);
-          } finally {
-            rmSync(dir, { recursive: true, force: true });
-          }
-        }
-      }
-      if (commit.ok) {
-        this.consecutiveCommitFailures = 0;
-        this.maybeScheduleMaintenanceGc(root);
-        return;
-      }
+      const commit = await run(['commit', '-q', '-m', message]);
+      if (commit.ok) return true;
       stage = 'commit';
       reason = this.gitFailureReason('commit', commit.err || commit.out);
       if (/nothing to commit/i.test(commit.out + commit.err)) return;
@@ -5635,14 +5722,20 @@ export class HiveManager {
       if (scopedPaths && /nothing added to commit/i.test(commit.out)) {
         // Git also says this when only unrelated untracked files exist.
         // A clean write-set is a no-op. A changed write-set still gets retried.
-        const status = await this.git(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths], root);
+        const status = await run(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths]);
         if (status.ok && !status.out) return;
       }
-      if (/index\.lock|cannot lock ref/i.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
+      // Only Git's own lock error is transient. A hook that merely mentions a lock has refused.
+      if (/^(?:fatal|error): .*(?:index\.lock|cannot lock ref)/im.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
         await sleep(50 * (attempt + 1));
         continue;
       }
       this.recordCommitFailure(stage, reason);
+      // A timeout already has its own git-timeout line and is not a refusal, whatever the hook printed first.
+      if (!commit.timedOut) {
+        this.recordCommitRefusal(this.gitFailureReason('commit', commit.err || commit.out, 600),
+          (scopedPaths ?? []).map((p) => relative(root, p)));
+      }
       console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, reason);
       return;
     }
@@ -5841,6 +5934,13 @@ export class HiveManager {
 const GENERATED_DOC_NOTICE =
   '<!-- Generated and managed by Munder Difflin. Local edits are replaced when the app starts. -->';
 
+/** Who may interrupt a turn and how, for both documents. The rule itself is takeUrgent in workerWake.ts. */
+const URGENT_MAIL =
+  'A message from `god` or the human whose subject starts with the word `URGENT` is queued within about 15 s and shown to the agent after its next tool call, in the middle of a turn. '
+  + 'Write it as `URGENT:`. The check ignores case, leading spaces and one opening `[`, so `[urgent]` counts and `URGENTLY` does not; '
+  + 'a subject that does not start with the word waits for the agent\'s next wake. Use it for a floor hold, a freeze and the lifting of either. '
+  + 'From any other sender the word changes nothing. A paused agent gets nothing, and one long tool call still has to end first.';
+
 /** The Claude Code command reference written to <hive>/COMMANDS.md, rendered from
  *  the SAME source as the UI "commands" tab so they never drift. Leads with the
  *  orchestrator note: slash = own session only, cli = shell/fleet; monitor
@@ -5858,6 +5958,8 @@ function renderCommandsMd(): string {
     'To MONITOR the other agents in this hive, read `fleet.json` in the hive root (live per-agent tokens, cost, status, last tool, breaker level, inbox backlog, context fill `contextPct`) plus `registry.json` — `claude agents` does NOT list your hive siblings. Use `claude -p "..." --output-format json` for a one-off headless query.',
     '',
     'To COMPACT an agent, yourself included, write ONE JSON file `compact-requests/<agent id>.json` in the hive root with `"agent"` (its id) and `"reason"`. The app types that agent\'s own compact at its next idle prompt. At most once per agent in 10 minutes; an accepted file moves to `compact-requests/.done/`, a refused one to `compact-requests/.failed/` with an `"error"` saying why.',
+    '',
+    `To REACH a busy agent: ${URGENT_MAIL}`,
     ''
   ];
   for (const g of COMMAND_GROUPS) {
@@ -5917,6 +6019,8 @@ Write one JSON file into \`outbox/\` (any filename ending in \`.json\`):
 \`\`\`
 
 The harness fills in \`id\`, \`from\`, \`hops\`, and timestamps.
+
+**Reaching a busy agent.** ${URGENT_MAIL}
 
 ## Rules of the road
 - Only \`request\`, \`query\`, and \`propose\` expect a reply. \`inform\`, \`note\` and \`done\` are terminal:

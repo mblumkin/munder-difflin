@@ -61,7 +61,7 @@ const FRESH_FLOOR_MS = 60_000;
  * The table. Every store the survey found growing without a cap.
  *
  * The `why` strings are load bearing: they are the argument for the number, and
- * `test/retention.test.cjs` asserts every policy carries one.
+ * `test/retention-day-coverage.test.cjs` asserts every policy carries one.
  */
 export const RETENTION_POLICIES = {
   costLedger: {
@@ -279,12 +279,18 @@ export function planReap(
  * So the trim carries the dropped region forward in two kinds of line, and the
  * arithmetic comes out EXACT:
  *
- *   1. For every key that STRADDLES the cut, its last dropped line, verbatim.
- *      Within an open segment the counter only climbs, so the last value IS the
- *      peak, and the kept rows then fold on from exactly where they left off.
+ *   1. For every key that STRADDLES the cut, its first and last dropped lines,
+ *      verbatim. Within an open segment the counter only climbs, so the last
+ *      value IS the peak, and the kept rows then fold on from exactly where they
+ *      left off. The first line is for the archive before this file: the
+ *      archive's open segment runs on into it, and with that line gone the
+ *      segment's peak would count once in the archive and again in the carry.
  *   2. One carry line per agent holding, for every key, the sum of its closed
  *      segment peaks, plus the whole value of any key that ended in the dropped
- *      region and so needs no line of its own. It is written under a reserved
+ *      region and so needs no line of its own. A key that ended there can still
+ *      have begun in an archive, which keeps counting that segment's peak; so
+ *      the trim reads the archives' open peaks (openPeaks, cached by main) and
+ *      carries only what the key added beyond that peak. It is written under a reserved
  *      session id that can never collide with a real session. On the next sweep
  *      that carry line is itself in the dropped region and folds back into the
  *      new one, so carries collapse rather than accumulate.
@@ -296,9 +302,9 @@ export function planReap(
  * survivor line per worker forever, which is the exact shape of leak this
  * module exists to remove.
  *
- * test/retention.test.cjs proves the invariant the way it actually matters: it
- * folds the original and the trimmed file through costLifetime.ts's OWN
- * `lifetimeUsdFromLedger` and asserts the totals match, so the two folds can
+ * test/cost-lifetime.test.cjs proves the invariant the way it actually matters:
+ * it reads the ledger through costLifetime.ts's OWN `CostLedgerTotals` before
+ * and after `trimLedger` and asserts the totals match, so the two folds can
  * never drift apart without a red test.
  */
 export const CARRY_SESSION_ID = 'retention_carry';
@@ -310,14 +316,16 @@ const EPS = 1e-9;
 interface CarrySegment {
   committed: number;
   peak: number;
+  first: number;
+  firstLine: string;
   lastLine: string;
 }
 
 export interface CostCarryPlan {
   /** One line per agent, written first. */
   readonly carry: string[];
-  /** The last dropped line of every straddling key, in the order the keys first
-   *  appeared, written after the carry lines. */
+  /** The first and last dropped lines of every straddling key, in the order the
+   *  keys first appeared, written after the carry lines. */
   readonly survivors: string[];
 }
 
@@ -364,10 +372,16 @@ export class CostCarryFold {
 
     const key = `${agentId}\t${sessionId}`;
     let s = this.seg.get(key);
-    if (!s) { s = { committed: 0, peak: 0, lastLine: raw }; this.seg.set(key, s); }
+    if (!s) { s = { committed: 0, peak: 0, first: usd, firstLine: raw, lastLine: raw }; this.seg.set(key, s); }
     s.lastLine = raw;
     if (usd < s.peak - EPS) { s.committed += s.peak; s.peak = usd; }
     else if (usd > s.peak) { s.peak = usd; }
+  }
+
+  /** Each key's open segment peak after the lines folded so far: what the
+   *  reader carries from these files into the next one. */
+  openPeaks(): Map<string, number> {
+    return new Map([...this.seg].map(([key, s]) => [key, s.peak]));
   }
 
   /**
@@ -378,15 +392,27 @@ export class CostCarryFold {
    * value folds into the carry and it needs no line. Omitting the set is still
    * exact, it just leaves a line for every key instead of only the straddling
    * ones, which is the right fallback for a caller that cannot see the tail.
+   * `archived` is openPeaks() of a fold over the ledger's archives, in the
+   * reader's order; without it a key that ended here and began in an archive
+   * counts that archive's peak twice.
    */
-  finish(nowMs: number, keptKeys?: ReadonlySet<string>): CostCarryPlan {
+  finish(nowMs: number, keptKeys?: ReadonlySet<string>, archived?: ReadonlyMap<string, number>): CostCarryPlan {
     const totals = new Map(this.carried);
     const survivors: string[] = [];
     for (const [key, s] of this.seg) {
       const agentId = key.slice(0, key.indexOf('\t'));
       const straddles = keptKeys ? keptKeys.has(key) : true;
-      const carried = straddles ? s.committed : s.committed + s.peak;
+      // The two lines fold as a reset when the last is below the first, which
+      // counts the first by itself; the carry then holds only the rest.
+      const refolded = s.first > s.peak + EPS ? s.first : 0;
+      // The reader folds the archives and this file as one run: a first value
+      // here not below the archive's open peak continues that segment, whose
+      // peak the archive still counts. A lower one is a restart, counted apart.
+      const open = archived?.get(key) ?? 0;
+      const ranOn = open > 0 && s.first >= open - EPS ? open : 0;
+      const carried = straddles ? s.committed - refolded : s.committed + s.peak - ranOn;
       if (carried > 0) totals.set(agentId, (totals.get(agentId) ?? 0) + carried);
+      if (straddles && s.firstLine !== s.lastLine) survivors.push(s.firstLine);
       if (straddles) survivors.push(s.lastLine);
     }
     const carry: string[] = [];

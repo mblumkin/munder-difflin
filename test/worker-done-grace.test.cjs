@@ -177,3 +177,27 @@ test('inspection failure holds a done worker and reports once until recovery', a
   await h.tick();
   assert.equal(h.calls.kill.length, 1);
 });
+
+test('a standing temp stays live after done and idle, and releases after god authorizes a fresh done', async t => {
+  const h = harness(t);
+  h.rec.standing = true;
+  const hold = require('./load-ts.cjs')('src/main/workerHold.ts');
+  Object.assign(h.context, hold);
+  h.context.ptyManager.idleFor = () => 3_600_000;
+  h.done('early');
+  h.advance(h.GRACE + 1);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, []);
+  const directory = path.join(h.context.hive.root(), 'agents', 'god', 'releases');
+  fs.mkdirSync(directory, { recursive: true });
+  const release = path.join(directory, h.rec.workerId);
+  fs.writeFileSync(release, '');
+  fs.utimesSync(release, h.now() / 1000, h.now() / 1000);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, []);
+  h.advance(1000);
+  h.done('released');
+  h.advance(h.GRACE + 1);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, [h.rec.workerId]);
+});
