@@ -1,5 +1,5 @@
-- **Hive commits no longer time out on a large hive.**
-- **Opus 5.6 and Sonnet 5.6 are in the model list.**
-- **A temp's hive copy is no longer a full checkout.**
-- **A new seat's folder is no longer left staged.**
-- **A refused hive commit is reported, not dropped.**
+- **Hive commits no longer undo each other, and a failed one is always logged.**
+- **A message is no longer lost to a write error.**
+- **Temps finish their test runs, answer every seat and come back after a relaunch.**
+- **An early error while resuming no longer drops the conversation.**
+- **Electron and other packages are updated for security.**
