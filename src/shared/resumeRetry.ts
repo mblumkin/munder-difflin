@@ -12,8 +12,8 @@
  *
  * So: a run of ANY engine that ATTACHED a resume and exited with a code, within
  * the launch window or on the CLI's own refusal words, never resumed anything,
- * and is started again once with no resume at all. The session is lost; the
- * alternative is an agent that is lost. The refused id is never offered again,
+ * and is started again once with no resume at all. Only an explicit rejection
+ * of the session id prevents later attempts to use it,
  * and the fresh run is not a resume, so a CLI that cannot start for its own
  * reasons cannot loop: it meets the crash loop hold instead.
  */
@@ -93,6 +93,21 @@ export function resumeRefusal(tail: string | undefined | null): string | null {
     return at >= 0 ? line.slice(at) : line;
   }
   return null;
+}
+
+/** A failed launch can warrant a fresh run without invalidating the saved id.
+ *  Keep hook prompts, option errors and generic resume failures retryable. */
+export function rejectsSessionId(tail: string | null | undefined, attempted: string): boolean {
+  if (!tail || !attempted) return false;
+  // A later hook prompt affects fallback but cannot erase an earlier rejection.
+  for (const line of lastLines(tail, REFUSAL_LINES)) {
+    if (/\binvalid session id:\s*unknown error\s*$/i.test(line)) return true;
+    const named = line.match(/\b(?:invalid session (?:id|identifier)|session not found|no conversation found with session id|no saved session found with (?:id|title)|no session found matching|no session, task, or name matched)[:\s]+["']?([^"'\s]+)/i)
+      ?? line.match(/\bfailed to start shell: session\s+["']?([^"'\s]+)["']? not found\b/i)
+      ?? line.match(/\bsession\s+["']?([^"'\s]+)["']? was created under a different directory/i);
+    if (named && (named[1] === attempted || named[1] === attempted + '.')) return true;
+  }
+  return false;
 }
 
 /** Did the CLI print, in so many words, that it would not reopen the session? */

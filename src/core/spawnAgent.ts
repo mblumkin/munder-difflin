@@ -12,8 +12,7 @@
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, resolve, sep, dirname } from 'node:path';
 import { homedir } from 'node:os';
-import { resolveCommand as resolveCliCommand } from '../main/shellEnv';
-import { releaseClaudeSession } from '../main/claudeSessionRelease';
+import { releaseClaudeSession, rememberClaudeProcess } from '../main/claudeSessionRelease';
 import { effectiveMcp, enabledCustomMcp, sanitizeAgentMcp } from '../shared/agentMcp';
 import { skillsOffFor, skillsOffSupported } from '../shared/agentSkills';
 import { skillRootsFor, skillsOffNamesOnDisk } from '../main/skillsOff';
@@ -95,6 +94,7 @@ export type SpawnResult = { ok: boolean; error?: string; cwd?: string; worktreeP
  *  every field is the index.ts object of the same name. `O` is the window
  *  type: Electron's WebContents in the app. */
 export interface SpawnDeps<O extends PtyOwner> {
+  claudeOwnerDir?: string;
   ptyManager: PtyManager;
   launchEnvReady: () => Promise<void>;
   ptyOwners: Map<string, O | null>;
@@ -527,6 +527,9 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
     let resumeNotFound = false;
     // Set when `--resume` was actually attached (explicit id or restore-on-restart),
     // so the renderer can skip re-orienting a god/assistant that resumed its thread.
+    const ownerRoot = claudeProvider && opts.hive?.id && d.claudeOwnerDir ? hive.root() : undefined;
+    const claudeOwner = ownerRoot && d.claudeOwnerDir && opts.hive?.id
+      ? { dir: d.claudeOwnerDir, hive: ownerRoot, seat: opts.hive.id } : undefined;
     let didResume = false;
     // The session id a resume attached, whatever the engine, so the exit handler
     // can mark it refused when the CLI will not reopen it (shared/resumeRetry.ts).
@@ -585,12 +588,10 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
           args.push('--resume', sid);
           didResume = true;
           resumedSession = sid;
-          // Claude refuses --resume while its registry says another process or
-          // a background session holds the id ("attach or stop it"). The old
-          // agent process may still be exiting, or the session was sent to the
-          // background; free it first (claudeSessionRelease.ts).
+          // Only release a recorded orphan. Background and live holders stay alone.
           const claudeDir = opts.env?.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
-          const released = await releaseClaudeSession(sid, claudeDir, resolveCliCommand(opts.command || 'claude'));
+          const released = claudeOwner ? await releaseClaudeSession(sid, claudeDir, claudeOwner,
+            pid => ptyManager.list().some(terminal => terminal.pid === pid)) : [];
           if (released.length > 0) console.warn(`[resume] ${opts.hive.id}: freed session ${sid}: ${released.join(', ')}`);
         } else {
           // A session was on record and none of it is on disk. We start FRESH rather
@@ -812,6 +813,11 @@ export function createSpawnAgent<O extends PtyOwner>(d: SpawnDeps<O>): (opts: Ag
     const res = ptyManager.spawn(ptyCwd ? { ...opts, cwd: ptyCwd } : opts, owner);
     if (res.ok && opts.hive?.id) {
       ptyToAgent.set(opts.id, opts.hive.id);
+      const pid = claudeOwner && ptyManager.pidOf(opts.id);
+      if (claudeOwner && pid) {
+        void rememberClaudeProcess(claudeOwner, pid, () => ptyManager.pidOf(opts.id) === pid &&
+          ptyToAgent.get(opts.id) === claudeOwner.seat);
+      }
       d.noteSpawn?.(opts.hive.id);
       workerWake.noteSpawn(opts.id);
     }

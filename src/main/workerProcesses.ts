@@ -220,3 +220,30 @@ export function describeUnpushed(found: UnpushedBranch[] | null): string {
   const lines = found.map((b) => `- ${b.branch} at ${b.tip} in ${b.worktree} (${b.upstream ? `ahead of ${b.upstream}` : 'on no remote'})`);
   return `These branches are NOT pushed, so push or integrate them before the worktree is cleaned up:\n${lines.join('\n')}`;
 }
+
+/** Keep admitted work through floor holds. A group pause clears its grant between steps. */
+export function workerFloorTickets(root: string | null, id: string, spawnedAt: number, display: string, owners?: Set<number>) {
+  const running: string[] = [], waiting: string[] = [];
+  if (!root) return { running, waiting };
+  const dir = join(root, 'locks', 'gate-queue');
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return { running, waiting }; }
+  for (const name of names) {
+    if (!QUEUE_ENTRY.test(name)) continue;
+    try {
+      const file = join(dir, name);
+      if (!lstatSync(file).isFile()) continue;
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+      const field = (key: string) => lines.find(l => l.startsWith(key + '='))?.slice(key.length + 1) ?? '';
+      if (field('seat') ? field('seat') !== id : ![id, display].includes(field('agent'))) continue;
+      if (!(Date.parse(field('at')) + 1000 >= spawnedAt)) continue;
+      const pid = Number(field('pid'));
+      if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+      try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EPERM') continue; }
+      owners?.add(pid);
+      const started = !field('why') || Number(field('granted')) > 0 || field('groupPause') === '1';
+      (started ? running : waiting).push(name);
+    } catch { /* ticket settled during the scan */ }
+  }
+  return { running, waiting };
+}

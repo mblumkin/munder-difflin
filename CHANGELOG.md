@@ -6,6 +6,35 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.40] - 2027-01-02
+
+### Fixed
+
+- A hive commit no longer undoes another commit that lands while it is being built, and every failed commit is logged, not only the third in a row (AEON-5629).
+- A hive commit gets more time on a busy machine, and one that landed just before its time ran out counts as saved (AEON-5514).
+- A save with nothing changed is no longer reported as a refused hive commit (AEON-5339).
+- A nested Git repository without a commit no longer blocks every save of its seat. It is left out, and the log names it once per app run (AEON-5340).
+- A hive whose Git index was deleted gets a valid one back with the next commit (AEON-5338).
+- A write error or a half-written outbox file no longer loses a message (AEON-5631).
+- A finished temp stays up for a request from any seat, not only from the orchestrator. If it is released with mail unread, the sender is told (AEON-5630).
+- A temp that reaches its token cap is not stopped while its own test run is in progress, for up to two hours (AEON-5134).
+- A restored temp keeps its watcher and reports to the seat that asked for it (AEON-5636).
+- A temp that was working when the app closed starts again at the next launch (AEON-5441).
+- Resuming a session first stops the old process it left behind, in every time zone (AEON-5439).
+- An early error while resuming no longer drops the conversation for good. Only a clear refusal of the session does (AEON-5440).
+
+### Added
+
+- The log shows how long each hive commit waited and how long each Git command took (AEON-5604).
+
+### Security
+
+- Updated packages with known vulnerabilities, Electron among them (AEON-5138).
+
+### Tests
+
+- The full-checkout tests now check a file that only a full checkout has (AEON-5253).
+
 ## [0.5.39] - 2026-12-27
 
 ### Fixed

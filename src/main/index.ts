@@ -1,5 +1,5 @@
 import { RequestArchive } from './requestArchive';
-import { workerMailSummary } from './workerMailSummary';
+import { isWorkerOrder, notifyUnreadSenders, workerMailSummary, workerOrderId } from './workerMailSummary';
 // First, for its side effect: the office's data folder is registered before any
 // other module here is evaluated (src/core/paths.ts).
 import './electronPaths';
@@ -18,7 +18,7 @@ import { join, resolve, sep, basename, dirname, isAbsolute } from 'node:path';
 import { disconnectedParkedWorkers, shouldReapIdleWorker, standingReleaseAllowsDone, STANDING_TEMP_NOTE } from './workerHold';
 import { autosaveWip, capReapDetail, capTick, sentHandoffInform, wrapCheck, type CapState } from './workerWrap';
 import { findWorkerHiring } from './workerRehydrate';
-import { describeUnpushed, forceRemainingDescendants, releaseWorkerQueueTickets, signalDescendants, unpushedWorkerBranches, workerQueueOwners, workerTicketName } from './workerProcesses';
+import { descendantsOf, processSnapshot, describeUnpushed, forceRemainingDescendants, releaseWorkerQueueTickets, signalDescendants, unpushedWorkerBranches, workerFloorTickets, workerQueueOwners, workerTicketName } from './workerProcesses';
 import { archiveWorkerScratchIfSafe } from './workerScratch';
 import { homedir } from 'node:os';
 import { fileBackedMessage } from './submitMessageFile';
@@ -187,7 +187,7 @@ import { checkSignedIn, hasSignInCheck } from './cliReadiness';
 import { CliLoginWatcher, WORK_EVENTS } from './cliLoginWatcher';
 import { loginLinkToOpen, type LoginEvent } from '../shared/cliLogin';
 import { isFloorState, type FloorState } from '../shared/hivePicker';
-import { freshAfterFailedResume, freshOrSignIn, resumeRefusal, withoutResume } from '../shared/resumeRetry';
+import { freshAfterFailedResume, freshOrSignIn, rejectsSessionId, resumeRefusal, withoutResume } from '../shared/resumeRetry';
 import { loadModelCatalog } from './modelCatalog';
 import {
   CODEX_REMOTE_SOCKET_RELATIVE,
@@ -1331,13 +1331,15 @@ interface WorkerRec {
   spawnedAt: number;      // epoch ms
   releasing?: boolean;    // kill issued; awaiting teardownPty (skip re-processing)
   inboxInspectionFailed?: boolean;
-  spentDoneAt?: number;   // newest done refused for unread god mail (AEON-3727); it no longer releases the worker
+  orderId?: string;      // the initial dispatch, not subsequent requests in its thread
+  spentDoneAt?: number;   // newest done refused for unread mail (AEON-3727); it no longer releases the worker
   /** Per-worker TOTAL-token cap from the spawn-request (overrides the config
    *  default). 0/undefined = no per-request cap. P4 plumbing — unlimited today. */
   tokenCap?: number;
   handoff?: 'patch';
   /** Token-cap notices and WRAP state (AEON-3837). */
   capState?: CapState;
+  capFloor?: { used: number; cap: number; until: number; waiting: Set<string> };
   /** The objective as dispatched, kept for the ledger row teardownPty writes. */
   job: string;
   model?: string;
@@ -1560,7 +1562,13 @@ function teardownPty(id: string, reason: TeardownReason): void {
   // below forgets the telemetry counter the token figure comes from. The kill
   // site stamped `result`; no stamp means the PTY ended on its own.
   const workerRec = liveWorkers.get(id);
-  if (workerRec) recordWorkerTeardown(workerRec);
+  if (workerRec) {
+    recordWorkerTeardown(workerRec);
+    // Idle, cap and manual stops can leave requests pending. On done this also
+    // covers mail that arrived after the last check or could not be settled.
+    const unread = workerUnreadRequests(workerRec, true);
+    if (unread?.length) notifyUnreadSenders(id, unread, mail => hive.send(mail));
+  }
   // 0) Revoke this id's broker capability (if any) and remove its .broker file.
   //    Idempotent + harmless for a PTY with no grant; a dead agent's token can
   //    never reach an integration.
@@ -2121,9 +2129,9 @@ ptyManager.setExitHandler((id, exitCode, info) => {
   }
   if (freshResume && run) {
     const refusal = resumeRefusal(info?.tail);
-    console.warn(`[resume] ${id}: the ${run.provider} resume was refused (code ${exitCode ?? 'unknown'}${refusal ? `, ${refusal}` : ''}); starting a fresh session in the same folder`);
+    console.warn(`[resume] ${id}: the ${run.provider} resume failed (code ${exitCode ?? 'unknown'}${refusal ? `, ${refusal}` : ''}); starting a fresh session in the same folder`);
     const agentId = run.opts.hive?.id;
-    if (agentId && run.resumedSession) {
+    if (agentId && run.resumedSession && rejectsSessionId(info?.tail, run.resumedSession)) {
       try { hive.refuseSession(agentId, run.resumedSession); } catch (e) { console.error('[resume] could not mark the refused session:', e); }
     }
     const wc = (run.owner && !run.owner.isDestroyed()) ? run.owner : liveWebContents();
@@ -2131,7 +2139,7 @@ ptyManager.setExitHandler((id, exitCode, info) => {
     try { wc?.send(`pty:relaunch:${id}`, { startedFresh: true }); } catch { /* window gone */ }
     if (agentId) { try { liveWebContents()?.send('hive:agentStartedFresh', { agentId }); } catch { /* window gone */ } }
     void spawnAgentCore({ ...run.opts, args: withoutResume(run.opts.args ?? [], providerPreset(run.provider)), resume: false, requireResume: false, resumeSessionId: undefined }, run.owner)
-      .catch((e) => console.error('[resume] the fresh start after a refused resume failed:', e));
+      .catch((e) => console.error('[resume] the fresh start after a failed resume failed:', e));
   }
   if (signInOffer && run) {
     const bin = run.opts.command.trim().split(/\s+/)[0] || run.opts.command;
@@ -4864,6 +4872,7 @@ function demandBeat(): void {
 
 function startAgent(opts: AgentSpawnOptions, owner: Electron.WebContents | null): Promise<SpawnResult> {
   boundSpawnAgent ??= createSpawnAgent<Electron.WebContents>({
+    claudeOwnerDir: join(app.getPath('userData'), 'claude-owners'),
     ptyManager, launchEnvReady, ptyOwners, loginWatcher, enableCodexRemoteForSpawn, ptyToAgent,
     pendingInstallRelaunch, pendingCliMissing, sendCliMissing, pendingCliSetup, agentRuns, watchSignIn,
     endCliSetup, sendCliSetup, hive, workerWake, memory, knowledge,
@@ -5053,6 +5062,7 @@ ipcMain.handle('pty:write', async (_evt, id: string, data: string, wake = true, 
   const agentId = ptyToAgent.get(id) ?? Object.values(hive.registry().agents).find((a) => a.id === id)?.id
     ?? (roster.read()?.agents as Array<{ id: string; ptyId?: string }> | undefined)?.find((a) => a.ptyId === id)?.id;
   if (agentId && data && wake) { await agentDemand.wake(agentId); agentDemand.touch(agentId); }
+  if (liveWorkers.get(id)?.capFloor && data !== '\x03') return { ok: false, error: 'worker token cap' };
   const result = ptyManager.write(id, data);
   if (result.ok && typeof automationBlockedUntil === 'number'
       && Number.isFinite(automationBlockedUntil) && automationBlockedUntil >= 0) {
@@ -5101,6 +5111,7 @@ ipcMain.handle('hive:endedAgents', () => {
 const terminalProbes = new TerminalProbes();
 ipcMain.on('terminal:probe:reply', (_evt, msg: { id?: unknown } | undefined) => terminalProbes.reply(msg?.id, msg));
 const ptySubmitter = new PtySubmitter({
+  capHeld: id => !!liveWorkers.get(id)?.capFloor,
   messageText: (req) => fileBackedMessage(hive.root(), req.agentId, req.provider, req.text),
   write: (id, data) => {
     // As pty:write: a submitted line means the person is past any sign in.
@@ -5817,7 +5828,7 @@ ipcMain.handle('hive:inbox', (_evt, id: unknown) => (typeof id === 'string' ? hi
 // main-process record. Claim is synchronous on the main event loop, so a beat
 // cannot interleave between checking freshness and reserving the prompt.
 ipcMain.handle('hive:claimWorkerInboxWake', (evt, agentId: unknown) => {
-  if (typeof agentId !== 'string' || !agentId || agentId === hive.registry()?.godId || !ptyForAgent(agentId)) {
+  if (typeof agentId !== 'string' || !agentId || liveWorkers.get(agentId)?.capFloor || agentId === hive.registry()?.godId || !ptyForAgent(agentId)) {
     return { status: 'busy' as const };
   }
   const frame = evt.senderFrame;
@@ -7348,43 +7359,43 @@ function archiveRequest(filePath: string, sub: '.done' | '.failed', as = basenam
  *  follow-up; released at once, the worker was archived and the follow-up bounced (AEON-2494, three times one night). */
 const WORKER_DONE_GRACE_MS = 3 * 60_000;
 
-/** Did god write to this worker after its done signal? Such a message re-engages it: the done is spent, and the
- *  worker's next act:done starts a new grace window. Scans the inbox and inbox/.done, the same way workerDoneAt reads
- *  the outbox. */
-function workerFollowUpAfter(workerId: string, doneAt: number): boolean {
+/** The original god follow-up rule also covers requests and queries from any
+ * sender, including those already filed while the worker is handling them. */
+function workerFollowUpAfter(rec: WorkerRec, doneAt: number): boolean {
   const root = hive.root();
   if (!root) return false;
-  const base = join(root, 'agents', workerId, 'inbox');
-  return [base, join(base, '.done')].some(dir => workerMailSummary(dir).godAt > doneAt);
+  const base = join(root, 'agents', rec.workerId, 'inbox');
+  return [base, join(base, '.done')].some(dir => workerMailSummary(dir, rec).followUpAt > doneAt);
 }
 
-/** God requests and queries still unread in the worker's inbox, other than its own work order (conversation
- *  `worker-<reqId>`, which it just completed). God often queues more work seconds before the worker's done; such a
- *  request predates the done, so workerFollowUpAfter misses it and the release filed it unread (AEON-3727, five lost
- *  on 2026-11-22). */
-function workerUnreadGodRequests(workerId: string, reqId: string): Array<{ id: string; subject: string }> | null {
+/** A request can predate done and still be unread (AEON-3727). Fail closed
+ * during inspection. On final teardown notify every sender we can still read. */
+function workerUnreadRequests(rec: WorkerRec, final = false): HiveMessage[] | null {
   const root = hive.root();
-  const dir = root ? join(root, 'agents', workerId, 'inbox') : '';
+  const dir = root ? join(root, 'agents', rec.workerId, 'inbox') : '';
   if (!dir) return null;
   let files: string[];
   try { files = readdirSync(dir); } catch { return null; }
-  const out: Array<{ id: string; subject: string }> = [];
+  const out: HiveMessage[] = [];
   for (const f of files) {
     if (!f.endsWith('.json')) continue;
     try {
-      const msg = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { id?: string; from?: string; act?: string; conversation?: string; subject?: string };
-      if (msg.from === 'god' && (msg.act === 'request' || msg.act === 'query') && msg.conversation !== `worker-${reqId}`) {
-        out.push({ id: msg.id ?? f.replace(/\.json$/, ''), subject: msg.subject ?? '' });
+      const msg = JSON.parse(readFileSync(join(dir, f), 'utf8')) as HiveMessage;
+      if ((msg.act === 'request' || msg.act === 'query') && !isWorkerOrder(msg, rec)) {
+        if (typeof msg.from !== 'string' || !msg.from) {
+          if (!final) return null;
+          continue;
+        }
+        out.push({ ...msg, id: msg.id ?? f.slice(0, -5), subject: msg.subject ?? '' });
       }
-    } catch { return null; }
+    } catch { if (!final) return null; }
   }
   return out;
 }
 
 
-/** Did this worker post a terminal `act:"done"` yet? Scans its own outbox AND
- *  outbox/.sent (the router archives delivered mail there ~every 1.5s), so the
- *  signal is caught whether or not it's been routed out yet. Returns the newest
+/** Has the router filed this worker's terminal message? A draft waiting
+ *  for retry cannot release its author. Returns the newest
  *  done's body and timestamp, or null. The timestamp is the cut off for settling
  *  its inbox (#472): mail that arrived after it is still pending.
  *
@@ -7400,13 +7411,11 @@ function workerSignaledDone(workerId: string, spawnedAt: number): { body: string
   const root = hive.root();
   if (!root) return null;
   const base = join(root, 'agents', workerId, 'outbox');
-  let found: { body: string; at: number } | null = null;
-  for (const dir of [base, join(base, '.sent')]) {
-    const candidate = workerMailSummary(dir).done;
-    if (candidate && liveWorkers.get(workerId)?.standing && !standingReleaseAllowsDone(root, workerId, spawnedAt, candidate.at)) continue;
-    if (candidate && candidate.at > spawnedAt && (!found || candidate.at > found.at)) found = candidate;
-  }
-  return found;
+  // A draft can still be waiting for a failed delivery. Only filed mail counts.
+  const candidate = workerMailSummary(join(base, '.sent')).done;
+  if (!candidate || candidate.at <= spawnedAt) return null;
+  if (liveWorkers.get(workerId)?.standing && !standingReleaseAllowsDone(root, workerId, spawnedAt, candidate.at)) return null;
+  return candidate;
 }
 
 /** What a spawn request says about its Slack message, each field checked:
@@ -7801,9 +7810,15 @@ async function processSpawnRequest(filePath: string, from: string): Promise<void
     // The done goes to whoever asked (0.5.6), and that one merges the branch.
     const suffix = `\n\n[CAPABILITIES] Read ${skillFile} once (or run /capabilities) before you start: it lists your date skills (/today, /last30Days, /lastQuarter and more) and the integrations you reach through the loopback broker (MD_BROKER_URL is set for you), with how to call each. Resolve any time window with the date skills, never by hand.\n\n${meta.standing ? STANDING_TEMP_NOTE : raw.handoff === 'patch' ? patchCompletionNote(from) : from === ORCHESTRATOR_ASKER ? WORKER_COMPLETION_NOTE : `[DONE] When finished, send ${from} ONE outbox message with "act":"done" and a short result summary; that releases you (terminal closed, your branch handed to ${from}). Do not push to any remote; ${from} is the only integrator.`}`;
     // The spawn request selects the handoff included in the brief.
-    hive.send({ to: workerId, conversation: `worker-${reqId}`, act: 'request', subject: meta.name, body: `${prefix}${context}${objective}${suffix}` }, from);
+    const order = hive.send({ id: workerOrderId(), to: workerId, conversation: `worker-${reqId}`, act: 'request', subject: meta.name, body: `${prefix}${context}${objective}${suffix}` }, from, { requireDelivery: true });
+    liveWorkers.get(workerId)!.orderId = order.id;
   } catch (e) {
     console.error('[worker] dispatch send failed:', e);
+    inboundTemps.delete(workerId);
+    ptyManager.kill(workerId);
+    teardownPty(workerId, 'worker');
+    fail(`dispatch send failed — ${String(e)}`);
+    return;
   }
 
   console.log(`[worker] spawned ${workerId} (cwd=${cwd}, base=${baseBranch}, from=${from}${clone ? `, clone of ${clone.id}` : ''}${slack ? ', slack' : ''})`);
@@ -7930,10 +7945,17 @@ async function adoptRestoredWorkers(): Promise<void> {
     const entry = agents[id];
     if (!entry || entry.archived) continue;   // re-checked next tick: the registry can lag the pty
     let hiring = findWorkerHiring(join(queue, '.done'), id);
-    if (!hiring && entry.standing && hive.root()) {
+    let from: string = ORCHESTRATOR_ASKER;
+    // The owning queue identifies the asker, including after the asker was archived.
+    // Search ordinary hires too. A reused id belongs to the newest matching hire.
+    const root = hive.root();
+    if (root) {
       for (const owner of Object.keys(agents)) {
-        hiring = findWorkerHiring(join(hive.root()!, 'agents', owner, 'spawn-requests', '.done'), id);
-        if (hiring) break;
+        const candidate = findWorkerHiring(join(root, 'agents', owner, 'spawn-requests', '.done'), id);
+        if (candidate && (!hiring || candidate.spawnedAt > hiring.spawnedAt)) {
+          hiring = candidate;
+          from = owner;
+        }
       }
     }
     if (!hiring) { adoptChecked.add(id); continue; }
@@ -7942,8 +7964,7 @@ async function adoptRestoredWorkers(): Promise<void> {
     if (liveWorkers.has(id)) continue;
     liveWorkers.set(id, { workerId: id, reqId: hiring.reqId, name: hiring.name, slack: hiring.slack, baseBranch,
       spawnedAt: hiring.spawnedAt, tokenCap: hiring.tokenCap, standing: entry.standing, handoff: hiring.handoff,
-      // The hire record keeps no objective or asker: the restored temp reports to god, as its dispatch said.
-      job: '', from: ORCHESTRATOR_ASKER });
+      job: '', from });
     console.log(`[worker] adopted restored ${id} (hired ${new Date(hiring.spawnedAt).toISOString()}, base=${baseBranch})`);
   }
 }
@@ -7971,10 +7992,26 @@ async function ephemeralWorkerTick(): Promise<void> {
     //     worker-qa/worker-bizreview). A double teardown is a harmless no-op.
     for (const [workerId, rec] of [...liveWorkers]) {
       if (rec.releasing) continue;
-      let done = workerSignaledDone(workerId, rec.spawnedAt);
-      // Fork (AEON-3727): a done refused for unread god mail stays spent after that mail is filed: only a newer done releases.
+      // Check before done/idle, then again after the asynchronous wrap check or save.
+      const tokenCap = rec.capFloor?.cap ?? ((rec.tokenCap && rec.tokenCap > 0) ? rec.tokenCap : defaultTokenCap);
+      const used = rec.capFloor?.used ?? (tokenCap > 0 ? workerTokensUsed(workerId) : null);
+      const waiting = rec.capFloor?.waiting ?? new Set<string>();
+      let running: string[] = [];
+      const holdForRun = () => {
+        if (used === null || tokenCap <= 0 || used < tokenCap) return false;
+        const tickets = workerFloorTickets(hive.root(), workerId, rec.spawnedAt,
+          workerTicketName(workerId, rec.name ?? workerId, hive.registry().agents));
+        for (const name of tickets.waiting) waiting.add(name);
+        running = tickets.running;
+        if (!running.length) return false;
+        rec.capFloor ??= { used, cap: tokenCap, until: Date.now() + 2 * 60 * 60_000, waiting };
+        return Date.now() < rec.capFloor.until;
+      };
+      if (holdForRun()) continue;
+      let done = rec.capFloor ? null : workerSignaledDone(workerId, rec.spawnedAt);
+      // Fork (AEON-3727): a done refused for unread mail stays spent after that mail is filed: only a newer done releases.
       if (done !== null && rec.spentDoneAt !== undefined && done.at <= rec.spentDoneAt) done = null;
-      const unread = done !== null ? workerUnreadGodRequests(workerId, rec.reqId) : [];
+      const unread = done !== null ? workerUnreadRequests(rec) : [];
       if (unread === null) {
         if (!rec.inboxInspectionFailed) {
           informGod('[worker release held] ' + workerId, 'Cannot inspect the worker inbox. Check access and message JSON; release will retry.');
@@ -7987,16 +8024,44 @@ async function ephemeralWorkerTick(): Promise<void> {
         rec.spentDoneAt = done.at;
         done = null;
         const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ');
-        const named = unread.map((m) => `${oneLine(m.id)} "${oneLine(m.subject)}"`).join(', ');
-        console.log(`[worker] ${workerId} signaled done with god mail unread (${named}); done refused`);
+        const named = unread.map((m) => `${oneLine(m.from)}: ${oneLine(m.id)} "${oneLine(m.subject)}"`).join(', ');
+        console.log(`[worker] ${workerId} signaled done with mail unread (${named}); done refused`);
         nudgeWorkerNotice(workerId,
-          `Your act:done was not accepted: god's ${named} is still unread in your inbox. Read it, act on it, move it to inbox/.done/, then send act:done again.`);
+          `Your act:done was not accepted: ${named} is still unread in your inbox. Read it, act on it, move it to inbox/.done/, then send act:done again.`);
       }
-      // Fork (AEON-2494): a done worker stays reachable for a grace window; a god follow-up re-engages it.
-      const reengaged = done !== null && workerFollowUpAfter(workerId, done.at);
+      // Fork (AEON-2494): a done worker stays reachable for a grace window; a follow-up re-engages it.
+      const reengaged = done !== null && workerFollowUpAfter(rec, done.at);
       if (done !== null && !reengaged && Date.now() - done.at < WORKER_DONE_GRACE_MS) continue;   // still reachable
       if (done !== null && !reengaged) {
-        // Success: the worker already replied in-thread and nobody wrote back in the grace window; release it.
+        // AEON-5630: one extra grace period for an admitted run to finish.
+        // Anchor it to done so ticket rotation and restarts cannot renew it.
+        const owners = new Set<number>();
+        const tickets = workerFloorTickets(hive.root(), workerId, rec.spawnedAt,
+          workerTicketName(workerId, rec.name ?? workerId, hive.registry().agents), owners);
+        if (tickets.running.length && Date.now() - done.at < 2 * WORKER_DONE_GRACE_MS) continue;
+
+        // A detached runner can be deliberate. Report it before the terminal
+        // goes away, without sending command arguments or killing its tree.
+        const rows = processSnapshot();
+        const pid = ptyManager.pidOf(workerId);
+        const programs: string[] = [];
+        if (rows) {
+          // A ticket owner may have detached its children from the PTY.
+          const roots = [...owners];
+          if (pid) roots.push(pid);
+          for (const root of roots) {
+            for (const child of descendantsOf(rows, root)) owners.add(child.pid);
+          }
+          for (const row of rows) {
+            if (owners.has(row.pid)) programs.push(`${basename(row.command.split(/\s/)[0])} (${row.pid})`);
+          }
+        }
+        const details = [
+          !rows ? 'Process list unavailable.' : programs.length ? `Programs: ${programs.join(', ')}.` : '',
+          tickets.running.length ? `Running tickets: ${tickets.running.join(', ')}.` : '',
+          tickets.waiting.length ? `Waiting tickets: ${tickets.waiting.join(', ')}.` : ''
+        ].filter(Boolean);
+        if (details.length) informTempAsker(rec.from, `[worker released] ${workerId}`, details.join(' '), rec.slack);
         rec.releasing = true;
         rec.result = 'done';
         console.log(`[worker] ${workerId} signaled done — releasing`);
@@ -8026,8 +8091,9 @@ async function ephemeralWorkerTick(): Promise<void> {
         // `worker-<reqId>` (processSpawnRequest) and is what it just completed:
         // only OTHER requests/queries count. Subjects are agent-written: keep
         // each on its own line.
-        const unanswered = settled.unanswered.filter((m) => m.conversation !== `worker-${rec.reqId}`);
+        const unanswered = settled.unanswered.filter((m) => !isWorkerOrder(m, rec));
         if (unanswered.length > 0) {
+          notifyUnreadSenders(workerId, unanswered, mail => hive.send(mail));
           const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ');
           const lines = unanswered.map((m) => `- ${m.act} ${oneLine(m.id)} from ${oneLine(m.from)}: "${oneLine(m.subject)}"`);
           informTempAsker(
@@ -8045,8 +8111,6 @@ async function ephemeralWorkerTick(): Promise<void> {
       }
       // Token-cap reap (default-off plumbing). An effective cap > 0 → reap when the
       // worker's cumulative token use exceeds it; its committed work is preserved.
-      const tokenCap = (rec.tokenCap && rec.tokenCap > 0) ? rec.tokenCap : defaultTokenCap;
-      const used = tokenCap > 0 ? workerTokensUsed(workerId) : null;
       if (used !== null && tokenCap > 0) {
         // Fork AEON-3837: notices at 70% and 90%; at the cap a WRAP grace instead of a kill. The worker is
         // reaped once its wrap check passes, or, when grace runs out, after its work is saved to refs/wip/.
@@ -8054,6 +8118,7 @@ async function ephemeralWorkerTick(): Promise<void> {
         const wt = worktreePaths.get(workerId);
         const root = hive.root();
         const pending = capTick(state, used, tokenCap, Date.now(), {
+          floorFinished: !!rec.capFloor,
           patchRecipient: rec.handoff === 'patch' ? rec.from : undefined,
           notify: (n) => {
             try {
@@ -8071,22 +8136,25 @@ async function ephemeralWorkerTick(): Promise<void> {
             return refs;
           },
           reap: (why, refs) => {
-            if (!reapWorkerPty(workerId, rec.spawnedAt)) { state.done = false; return; }
+            if (holdForRun() || !reapWorkerPty(workerId, rec.spawnedAt)) { state.done = false; return; }
             rec.releasing = true;
             rec.result = 'token-cap';
             console.warn(`[worker] reaping ${workerId} — token cap (${used.toLocaleString()} > ${tokenCap.toLocaleString()}, ${why})`);
             const saved = capReapDetail(why, refs, wt, rec.handoff);
+            const floor = (running.length ? ` Two-hour floor limit reached with ${running.join(', ')} running.` : '')
+              + (waiting.size ? ` Waiting tickets seen for ${workerId} (check before restarting): ${[...waiting].join(', ')}.` : '');
+            if (floor && rec.from !== ORCHESTRATOR_ASKER) informTempAsker(ORCHESTRATOR_ASKER, '[worker token cap] ' + workerId, floor);
             informTempAsker(
               rec.from,
               `[worker reaped — token cap] ${workerId}`,
-              `Worker ${workerId} used ${used.toLocaleString()} tokens (> its cap of ${tokenCap.toLocaleString()}) and was reaped.${saved} Any committed work on its branch is preserved for you. ${describeUnpushed(unpushedWorkerBranches(workerWorktreesRoot(), workerId))}`,
+              `Worker ${workerId} used ${used.toLocaleString()} tokens (cap ${tokenCap.toLocaleString()}) and was reaped.${saved}${floor} Any committed work on its branch is preserved for you. ${describeUnpushed(unpushedWorkerBranches(workerWorktreesRoot(), workerId))}`,
               rec.slack
             );
             try { onTempFinished(workerId, { ok: false, reason: `over its token cap of ${tokenCap.toLocaleString()}` }, { hive }); } catch { /* card only */ }
           }
         });
         if (pending) await pending;
-        if (used > tokenCap) continue;   // in WRAP: the idle reap below must not cut the grace short
+        if (rec.capFloor || used > tokenCap) continue;   // in WRAP: the idle reap below must not cut the grace short
       }
       const idleMs = ptyManager.idleFor(workerId);
       if (idleMs === undefined) continue; // PTY already gone; teardownPty cleans up
@@ -8580,7 +8648,7 @@ function runWorkerWakeBeat(): void {
     // Fork: god is watched too (its mail stalls the floor as much as a worker's).
     if (!isLive(a)) continue;
     const ptyId = ptyForAgent(agentId);
-    if (!ptyId) continue;
+    if (!ptyId || liveWorkers.get(ptyId)?.capFloor) continue;
     const snap = control.snapshot(agentId);
     // 0.5.6: the mail that wakes. Not what an earlier wake already carried
     // (the turn end files it), and not one of the app's notes about a temp

@@ -101,7 +101,7 @@ test('a housekeeping deletion commits while another seat keeps its staged blob',
   fs.unlinkSync(mergeHead);
   restarted.commit('housekeeping deletion', [path.join(root, 'board.md')]);
   await restarted.flushGit();
-  assert.deepEqual(committed(root), ['housekeeping deletion', 'board.md', 'cost-ledger.jsonl']);
+  assert.deepEqual(committed(root), ['housekeeping deletion', 'board.md', 'cost-ledger.jsonl', 'log.jsonl']);
   assert.equal(fs.readFileSync(ledger, 'utf8'), 'historical ledger\n');
   assert.equal(staged(root), 'stray-root.txt');
   assert.equal(git(root, 'rev-parse', ':stray-root.txt'), original);
@@ -111,7 +111,7 @@ test('a housekeeping deletion commits while another seat keeps its staged blob',
 test('a git command that times out is recorded in log.jsonl with the command', async (t) => {
   const { hive, root } = await hiveWithStrays(t);
   const slow = path.join(root, '..', 'slow-git.js');
-  fs.writeFileSync(slow, `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a.includes('commit')) setTimeout(() => {}, 30000);\nelse process.exit(require('child_process').spawnSync('git', a, { stdio: 'inherit' }).status ?? 1);\n`);
+  fs.writeFileSync(slow, `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a.includes('commit-tree')) setTimeout(() => {}, 30000);\nelse process.exit(require('child_process').spawnSync('git', a, { stdio: 'inherit' }).status ?? 1);\n`);
   fs.chmodSync(slow, 0o755);
   hive.gitBin = slow;
   // Only commit hangs; the real git add before it must fit the window on a loaded box too (AEON-3398).
@@ -122,7 +122,7 @@ test('a git command that times out is recorded in log.jsonl with the command', a
   const events = fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const timeout = events.find((e) => e.kind === 'git-timeout');
   assert.ok(timeout, `no git-timeout event in log.jsonl: ${events.map((e) => e.kind).join(', ')}`);
-  assert.match(timeout.message, /git timed out after 2000 ms: git .*commit -q -m hive: slow one/);
+  assert.match(timeout.message, /git timed out after 2000 ms: git commit-tree .* -F /);
 });
 
 test('AEON-4802: a router guard can drop the registered seat without leaving it staged', async (t) => {
@@ -173,8 +173,11 @@ exit 0
   assert.equal(snapshot(), before);
   const head = git(root, 'rev-parse', 'HEAD');
   fs.appendFileSync(path.join(root, 'board.md'), 'guarded edit\n');
-  hive.commit('guard refuses all paths', [path.join(root, 'board.md')]);
-  await hive.flushGit();
+  // Isolate this all-path refusal from the two deliberately refused seat
+  // retries above. Each retry writes a real failure event the guard admits.
+  const isolated = new HiveManager(() => path.dirname(root));
+  isolated.commit('guard refuses all paths', [path.join(root, 'board.md')]);
+  await isolated.flushGit();
   assert.equal(git(root, 'rev-parse', 'HEAD'), head);
   assert.equal(snapshot(), before);
   assert.equal(git(root, 'rev-parse', ':stray-root.txt'), original);

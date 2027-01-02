@@ -11,19 +11,9 @@ const makeTempDir = require('./temp-dir.cjs');
  * real git processes racing `.git/objects/` is exactly the hazard that flag
  * exists to prevent).
  *
- * These tests prove the queue itself, not just that `commit()` doesn't throw,
- * and they also pin down a real, deliberate trade-off the conversion makes:
- * `git add -A` stages whatever is CURRENTLY on disk at the moment its queued
- * turn actually runs, not at the moment `commit()` was called — so files
- * written by a second, rapid-fire `commit()` call queued before the first
- * one's `add -A` has run can get swept into the FIRST commit instead of
- * getting their own. No data is ever lost (every write lands in SOME commit,
- * the tree always ends up clean) and ordering is never violated, but commit
- * GRANULARITY can blur under rapid succession — the same trade-off flagged
- * for the router's own `add -A` in the AEON-1493 patch notes, and out of
- * scope here for the same reason (a real fix is per-call-site pathspec
- * `add`, a separate, larger diff). A caller that needs a guaranteed distinct
- * commit per operation can `await hive.flushGit()` between them.
+ * Queue each write with its own path. Git reads the file when the queued
+ * turn runs. A caller needing a distinct revision of the same file must
+ * await flushGit() before overwriting it.
  */
 
 const test = require('node:test');
@@ -66,7 +56,7 @@ test('a git init timeout is reported as a setup failure', async (t) => {
   await assert.rejects(initializeRepo(hive, path.join(home, 'hive')), /setup.*git timed out.*git init/i);
 });
 
-test('many rapid unawaited commit() calls: no data lost, tree ends clean, no index.lock failures', async (t) => {
+test('many rapid unawaited commit() calls: no data lost, only the final timing line remains, no index.lock failures', async (t) => {
   const home = makeTempDir(path.join(os.tmpdir(), 'md-hive-git-async-'));
   const hive = new HiveManager(() => home);
   t.after(async () => { await hive.flushGit(); fs.rmSync(home, { recursive: true, force: true }); });
@@ -76,19 +66,14 @@ test('many rapid unawaited commit() calls: no data lost, tree ends clean, no ind
 
   for (let i = 0; i < 10; i++) {
     fs.writeFileSync(path.join(root, `file-${i}.txt`), String(i), 'utf8');
-    hive.commit(`test commit ${i}`); // deliberately not awaited — fire-and-forget
+    // Include the log so each turn saves prior timing rows, leaving only its own.
+    hive.commit(`test commit ${i}`, [path.join(root, `file-${i}.txt`), path.join(root, 'log.jsonl')]); // deliberately not awaited — fire-and-forget
   }
 
   await hive.flushGit();
 
   const log = git(root, ['log', '--format=%s']);
   assert.equal(log.status, 0, 'git log must succeed — a wedged/half-finished repo would fail here');
-  // NOT asserting one distinct commit per call: `add -A` stages whatever is on
-  // disk when its queued turn runs, so rapid-fire writes queued before the
-  // first commit's `add -A` executes can land inside that first commit
-  // instead of their own (see the file-level doc comment) — a real,
-  // deliberate trade-off, not a bug. What must always hold: every file made
-  // it into SOME commit, and the tree ends up clean.
   for (let i = 0; i < 10; i++) {
     assert.ok(fs.existsSync(path.join(root, `file-${i}.txt`)), `file-${i}.txt must exist on disk`);
     const inHistory = git(root, ['log', '--all', '--format=', '--name-only']).stdout.includes(`file-${i}.txt`);
@@ -98,7 +83,13 @@ test('many rapid unawaited commit() calls: no data lost, tree ends clean, no ind
 
   const status = git(root, ['status', '--porcelain']);
   assert.equal(status.status, 0, status.stderr);
-  assert.equal(status.stdout.trim(), '', 'the working tree must be clean — nothing left uncommitted');
+  assert.equal(status.stdout, ' M log.jsonl\n');
+  const committed = git(root, ['show', 'HEAD:log.jsonl']).stdout;
+  const current = fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8');
+  assert.ok(current.startsWith(committed));
+  const tail = JSON.parse(current.slice(committed.length));
+  assert.equal(tail.kind, 'hive-commit-timing');
+  assert.equal(tail.outcome, 'committed');
 });
 
 test('a caller that awaits flushGit() between writes gets one distinct commit per write', async (t) => {
@@ -110,11 +101,11 @@ test('a caller that awaits flushGit() between writes gets one distinct commit pe
   await initializeRepo(hive, root);
 
   fs.writeFileSync(path.join(root, 'note.txt'), 'hi', 'utf8');
-  hive.commit('add note');
+  hive.commit('add note', [path.join(root, 'note.txt')]);
   await hive.flushGit(); // the tool a caller uses to guarantee separation
 
   fs.writeFileSync(path.join(root, 'note2.txt'), 'hi again', 'utf8');
-  hive.commit('add note2');
+  hive.commit('add note2', [path.join(root, 'note2.txt')]);
   await hive.flushGit();
 
   const log = git(root, ['log', '--format=%s']);
@@ -130,7 +121,7 @@ test('flushGit() actually waits — a read right after resolves against the fini
   const root = path.join(home, 'hive');
   await initializeRepo(hive, root);
   fs.writeFileSync(path.join(root, 'note.txt'), 'hi', 'utf8');
-  hive.commit('add note');
+  hive.commit('add note', [path.join(root, 'note.txt')]);
 
   await hive.flushGit();
 

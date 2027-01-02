@@ -4,6 +4,7 @@ const makeTempDir = require('./temp-dir.cjs');
 // gc.autoDetach=false, so a commit's inline `gc --auto` and the every-500-commits
 // maintenance gc were killed partway on a large hive (two 199 MiB tmp_pack files).
 const test = require('node:test');
+const { spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -60,8 +61,11 @@ test('a commit never starts inline gc, and the maintenance gc outlives the per-c
   await hive.flushGit();
 
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const commits = calls.filter((a) => Array.isArray(a) && a.includes('commit'));
+  const commits = calls.filter((a) => Array.isArray(a) && (a.includes('commit-tree') || a.includes('commit')));
   assert.ok(commits.length >= 2, 'the init and task commits ran');
+  const history = spawnSync('git', ['log', '--format=%s'], { cwd: path.join(home, 'hive'), encoding: 'utf8' });
+  assert.equal(history.status, 0, history.stderr);
+  assert.deepEqual(history.stdout.trim().split('\n'), ['hive: tasks (1)', 'hive: init']);
   for (const a of commits) {
     const cfg = a.filter((x, i) => a[i - 1] === '-c');
     assert.ok(cfg.includes('gc.auto=0'), `commit runs with gc.auto=0: ${a.join(' ')}`);

@@ -15,7 +15,7 @@ const makeTempDir = require('./temp-dir.cjs');
  *
  * Deterministic via `gitBin` override (same pattern as hive-git-timeout.test
  * .cjs): a fake git script that answers "nothing added to commit..." to the
- * FIRST `commit` invocation only, then behaves like a normal (real) git
+ * FIRST `commit-tree` invocation only, then behaves like a normal (real) git
  * commit from the second attempt on — proving the retry loop recovers
  * without ever printing "[hive] commit gave up".
  */
@@ -30,7 +30,7 @@ const loadTs = require('./load-ts.cjs');
 
 const { HiveManager } = loadTs('src/main/hive.ts');
 
-/** Wraps the real `git` binary but makes the FIRST `commit` invocation
+/** Wraps the real `git` binary but makes the FIRST `commit-tree` invocation
  *  report the "nothing added..." race instead of actually committing —
  *  every other invocation (including later `commit` calls, and every `add`/
  *  `init`/etc.) passes straight through to the real git. */
@@ -43,7 +43,7 @@ const fs = require('fs');
 const { spawnSync } = require('child_process');
 const marker = ${JSON.stringify(marker)};
 const args = process.argv.slice(2);
-if (args.includes('commit')) {
+if (args.includes('commit-tree')) {
   const n = Number(fs.readFileSync(marker, 'utf8'));
   fs.writeFileSync(marker, String(n + 1));
   if (n === 0) {
@@ -164,7 +164,7 @@ exit 1
   fs.writeFileSync(hook, "#!/bin/sh\necho 'guard: unstaged registry.json' >&2\nexec sleep 10\n", { mode: 0o755 });
   await edit();
   Object.assign(hive, { gitTimeoutMs, gitKillGraceMs });
-  assert.match(fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8'), /"git-timeout".*commit -q -m board changed/);
+  assert.match(fs.readFileSync(path.join(root, 'log.jsonl'), 'utf8'), /"git-timeout".*hook run --ignore-missing pre-commit/);
   ({ events, mail } = seen());
   assert.equal(events.length, 3);
   assert.equal(mail.length, 2);

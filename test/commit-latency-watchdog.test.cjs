@@ -2,6 +2,7 @@
 const makeTempDir = require('./temp-dir.cjs');
 
 const test = require('node:test');
+const realDelay = require('node:timers/promises').setTimeout;
 const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,13 +15,16 @@ const { HiveManager } = loadTs('src/main/hive.ts');
 function fixture(t, durations) {
   const home = makeTempDir(path.join(os.tmpdir(), 'md-commit-latency-'));
   const hive = new HiveManager(() => home);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 100_000;
   t.mock.method(Date, 'now', () => now);
   const calls = [];
   hive.doCommit = async message => {
     calls.push(message);
     assert.ok(durations.length, 'unexpected commit');
-    now += durations.shift();
+    const duration = durations.shift();
+    now += duration;
+    t.mock.timers.tick(duration);
   };
   const warnings = t.mock.method(console, 'warn', () => {});
   const sample = t.mock.method(require('node:child_process'), 'execFile', command => {
@@ -88,7 +92,7 @@ test('AEON-4997: samples are at most hourly and only the newest 50 are kept', as
   await hive.flushGit();
   assert.equal(sample.mock.callCount(), 1);
   finish(null);
-  for (let i = 0; i < 200 && samples().length > 50; i++) await new Promise(r => setTimeout(r, 10));
+  for (let i = 0; i < 200 && samples().length > 50; i++) await realDelay(10);
   assert.equal(samples().length, 50);
   assert.equal(samples()[0], name(11), 'the oldest go first');
   assert.equal(samples().at(-1), name(100), 'the new sample stays');
@@ -106,7 +110,7 @@ test('AEON-4997: the slow commit count is logged and sent to the orchestrator on
   const day = 24 * 3_600_000;
   const { hive } = fixture(t, [10, 1500, 4200, day, 10, day, day]);
   const events = [], mail = [];
-  hive.appendLog = e => events.push(e);
+  hive.appendLog = e => { if (e.kind !== 'hive-commit-timing') events.push(e); };
   hive.routeMessage = m => mail.push(m);
   hive.commitDay.since = Date.now();
   for (let i = 0; i < 3; i++) { hive.commit('x'); await hive.flushGit(); }
