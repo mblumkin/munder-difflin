@@ -15,7 +15,7 @@ for (const [name, owner, active, reused, expected] of [
   ['other session', 'seat', false, false, []],
   ['background job without a process record', null, false, false, []]
 ]) test(name, async t => {
-  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'session-clock-'));
+  const dir = require('./temp-dir.cjs')(path.join(require('node:os').tmpdir(), 'session-clock-'));
   const old = process.env.TZ;
   t.after(() => {
     fs.rmSync(dir, { recursive: true, force: true });

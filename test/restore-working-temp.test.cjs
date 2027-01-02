@@ -43,7 +43,7 @@ test('automatic team restore respawns a working temp, leaves held temps alone an
 test('two ticks supervise ordinary and standing owner hires and central hires', async t => {
  const src=fs.readFileSync(path.join(__dirname, '../src/main/index.ts'), 'utf8'), part=src.slice(src.indexOf('async function adoptRestoredWorkers()'),src.indexOf('async function ephemeralWorkerTick()'));
  const js=ts.transpileModule(part,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'restore-adopt-'));
+ const root=require('./temp-dir.cjs')(path.join(require('node:os').tmpdir(),'restore-adopt-'));
  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
  const agents={owner:{}}, liveWorkers=new Map(),adoptChecked=new Set();
  const all=['worker-personal','worker-standing','worker-central'];
