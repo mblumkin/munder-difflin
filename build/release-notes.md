@@ -1,5 +1,5 @@
-- **Hive commits no longer undo each other, and a failed one is always logged.**
-- **A message is no longer lost to a write error.**
-- **Temps finish their test runs, answer every seat and come back after a relaunch.**
-- **An early error while resuming no longer drops the conversation.**
+- **Hive commits no longer undo each other.**
+- **A write error no longer loses a message.**
+- **Temps finish their test runs and return after a relaunch.**
+- **An early resume error keeps the conversation.**
 - **Electron and other packages are updated for security.**
