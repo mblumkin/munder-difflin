@@ -199,7 +199,7 @@ test('live worker tick respects spawn, hold and queue wait, then reaps descendan
       kill: (id, children) => { calls.kill.push([id, children]); return { ok: true }; } },
     workerDoneAt: () => null, workerTokensUsed: () => 0,
     // 0.6.0 merged tick: done grace (worker-done-grace covers it), the asker's notice, temp queues.
-    workerSignaledDone: () => null, workerFollowUpAfter: () => false, workerUnreadGodRequests: () => [],
+    workerSignaledDone: () => null, workerFollowUpAfter: () => false, workerUnreadRequests: () => [],
     WORKER_DONE_GRACE_MS: 600_000, nudgeWorkerNotice() {}, onTempFinished() {}, noteCloneSource() {},
     informTempAsker: (_from, ...args) => calls.notices.push(args), ORCHESTRATOR_ASKER: 'god',
     resolveMaxTempsPerAgent: () => 4, tempQueues: () => [{ dir: requestDir, from: 'god' }], tempsStartedBy: () => 0,

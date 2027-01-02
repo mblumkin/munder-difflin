@@ -24,6 +24,7 @@ export interface CapState {
 export interface CapNotice { subject: string; body: string }
 
 export interface CapTickDeps {
+  floorFinished?: boolean; // No new turns after a capped floor run, even for WRAP.
   /** Present for a worker handing a patch to its requester. */
   patchRecipient?: string;
   /** Files an inform in the worker's inbox. */
@@ -81,16 +82,16 @@ export function capTick(state: CapState, used: number, cap: number, now: number,
   const crossed = CAP_NOTICE_PCTS.filter((p) => used >= cap * p / 100 && !state.sent.includes(p));
   if (crossed.length > 0) {
     state.sent.push(...crossed);
-    if (used <= cap) deps.notify(noticeText(crossed[crossed.length - 1], used, cap, deps.patchRecipient));
+    if (!deps.floorFinished && used <= cap) deps.notify(noticeText(crossed[crossed.length - 1], used, cap, deps.patchRecipient));
   }
-  if (used <= cap) return null;
+  if (!deps.floorFinished && used <= cap) return null;
   if (state.wrapSince === undefined) {
     state.wrapSince = now;
     state.wrapUsedAt = used;
-    deps.notify(wrapText(used, cap, now, deps.patchRecipient));
+    if (!deps.floorFinished) deps.notify(wrapText(used, cap, now, deps.patchRecipient));
   }
   if (state.busy) return null;
-  const exhausted = now - state.wrapSince >= WRAP_GRACE_MS || used - (state.wrapUsedAt ?? used) >= graceTokens(cap);
+  const exhausted = deps.floorFinished || now - state.wrapSince >= WRAP_GRACE_MS || used - (state.wrapUsedAt ?? used) >= graceTokens(cap);
   state.busy = true;
   return (async () => {
     try {

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A save with nothing changed is no longer reported as a refused hive commit (AEON-5339).
+- A nested Git repository without a commit no longer blocks every save of its seat. It is left out, and the log names it once per app run (AEON-5340).
+- A hive whose Git index was deleted gets a valid one back with the next commit (AEON-5338).
+
 ## [0.5.39] - 2026-12-27
 
 ### Fixed

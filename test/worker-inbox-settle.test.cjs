@@ -130,9 +130,11 @@ test('the ephemeral-worker tick settles the inbox on the done path, up to the do
   assert.ok(settle < kill, 'the settle happens before the PTY is killed (the worker dir still exists either way, but the order keeps the log readable)');
   const report = source.indexOf('settled.unanswered', settle);
   assert.ok(report > 0 && report < kill, 'the filed requests/queries are reported to god before the kill');
-  const ownOrder = source.indexOf('m.conversation !== `worker-${rec.reqId}`', settle);
+  const ownOrder = source.indexOf('!isWorkerOrder(m, rec)', settle);
   assert.ok(ownOrder > 0 && ownOrder < kill,
     'the worker\'s own work order (dispatched in conversation worker-<reqId>) is left out of the report — it is what the worker just completed');
-  assert.ok(source.indexOf('informGod(', report) < kill, 'the report goes through informGod');
+  const notice = source.indexOf('notifyUnreadSenders(', report);
+  const asker = source.indexOf('informTempAsker(', report);
+  assert.ok(notice > report && notice < kill && asker > report && asker < kill, 'the senders and the asker hear before the kill');
   assert.equal(source.indexOf('hive.settleInbox', kill), -1, 'neither the token-cap nor the idle reap settles — they never signaled completion');
 });

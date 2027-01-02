@@ -62,6 +62,7 @@ export interface TerminalProbe { lines: string[] | null; safe: boolean; pooled: 
 export interface PtyInfo { pid: number; cols: number; rows: number; hasOutput: boolean; startedAt: number }
 
 export interface PtySubmitDeps {
+  capHeld?: (ptyId: string) => boolean;
   /** A short file instruction for a provider that cannot paste long text.
    * Stable on retries; hook and screen proof must match what is actually typed. */
   messageText?: (req: PtySubmitRequest) => string;
@@ -131,7 +132,7 @@ export const CODEX_LAUNCH_WAIT_MS = 120_000;
 
 type CheckedWrite = (data: string) => ReturnType<PtySubmitDeps['write']>;
 class SubmitInterrupted extends Error {
-  constructor(readonly outcome: 'held' | 'gone') { super(outcome); }
+  constructor(readonly outcome: 'held' | 'gone' | 'cap') { super(outcome); }
 }
 
 export class PtySubmitter {
@@ -208,6 +209,7 @@ export class PtySubmitter {
     const prev = this.chains.get(req.ptyId) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(() => this.run(req, generation)).catch((err) => {
       if (!(err instanceof SubmitInterrupted)) throw err;
+      if (err.outcome === 'cap') return { outcome: 'held', proof: 'none', presses: 0, ms: 0 } satisfies SubmitResult;
       if (err.outcome === 'held') return this.withdrawnEnd(req);
       return { outcome: 'gone', proof: 'none', presses: 0, ms: 0 } satisfies SubmitResult;
     }).finally(() => {
@@ -268,6 +270,7 @@ export class PtySubmitter {
 
   private async run(req: PtySubmitRequest, generation: PtyInfo | null): Promise<SubmitResult> {
     // Crossed out while it waited on this terminal's chain.
+    if (this.deps.capHeld?.(req.ptyId)) throw new SubmitInterrupted('cap');
     if (this.isWithdrawn(req)) return this.withdrawnEnd(req);
     const originalText = req.text;
     if (this.deps.messageText) req = { ...req, text: this.deps.messageText(req) };
@@ -296,6 +299,7 @@ export class PtySubmitter {
       }
     };
     const write: CheckedWrite = (data) => {
+      if (this.deps.capHeld?.(req.ptyId)) throw new SubmitInterrupted('cap');
       if (this.isWithdrawn(req)) throw new SubmitInterrupted('held');
       checkGeneration();
       return this.deps.write(req.ptyId, data);

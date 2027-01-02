@@ -3,6 +3,7 @@ import { useStore, type Agent } from '@/store/store';
 import { buildSpawnCommand, inferAgentProvider, tokenizeCommand, type HarnessConfig } from '@/store/config';
 import { respawnAgent, rendererRespawnDeps } from './respawnAgent';
 import { splitRestorable } from '@/hooks/restoreGate';
+import { isTempAgentId } from '@shared/tempAgent';
 import { commandWithModel } from '@shared/liveModel';
 
 /** "Restore team" — respawn every worker from the previous session.
@@ -204,7 +205,8 @@ export function useRestoreTeam(config?: HarnessConfig | null): RestoreTeamState 
       // cards into.
       const restoredInOrder = await Promise.all([...restorableAgents].map(async (a): Promise<Agent | null> => {
         // Held: stays on the restorable list, named in the note below.
-        if (autoRestoring && !a.isGod) {
+        // Temps cannot wake on demand. Restore their terminal for worker adoption.
+        if (autoRestoring && !a.isGod && !isTempAgentId(a.id)) {
           landed++; emit();
           return { ...a, ptyId: a.ptyId ?? `pty-${a.id}`, sleeping: true, exit: undefined, status: 'sleeping', action: 'Sleeping', seedPrompt: undefined };
         }
@@ -245,6 +247,7 @@ export function useRestoreTeam(config?: HarnessConfig | null): RestoreTeamState 
                 ...a,
                 provider,
                 ptyId: res.ptyId,
+                sleeping: false,
                 archived: false,
                 status: 'idle',
                 // Surface the worktree fallback on the floor card; otherwise normal.

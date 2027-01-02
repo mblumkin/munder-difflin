@@ -17,8 +17,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-// AEON-3727's ephemeralWorkerTick calls workerUnreadGodRequests; a body the vm lacks throws as '[worker] tick error:'.
-const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadGodRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick', 'nudgeWorkerNotice'];
+// AEON-3727's ephemeralWorkerTick calls workerUnreadRequests; a body the vm lacks throws as '[worker] tick error:'.
+const REQUIRED = ['WORKER_DONE_GRACE_MS', 'workerFollowUpAfter', 'workerUnreadRequests', 'workerSignaledDone', 'reapWorkerPty', 'ephemeralWorkerTick', 'nudgeWorkerNotice'];
 const OPTIONAL = ['adoptChecked', 'adoptRestoredWorkers'];
 const rehydratePath = path.resolve(__dirname, '..', 'src/main/workerRehydrate.ts');
 
@@ -55,7 +55,8 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
   const calls = { kill: [], teardown: [], notices: [], submits: [], inbox: [], askers: {} };
   const rehydrate = fs.existsSync(rehydratePath) ? require('./load-ts.cjs')(rehydratePath) : {};
   const context = {
-    workerMailSummary: dir => require('./load-ts.cjs')('src/main/workerMailSummary.ts').workerMailSummary(dir),
+    ...require('./load-ts.cjs')('src/main/workerMailSummary.ts'),
+    processSnapshot: () => [], descendantsOf: require('./load-ts.cjs')('src/main/workerProcesses.ts').descendantsOf,
     liveWorkers, workerTickRunning: false, preservedWorktrees: new Map(), lastGcSweepAt: clock, GC_SWEEP_MS: 60_000,
     process, Date: FakeDate, Set, Map, Math, JSON, Object,
     // The tick logs '[worker] tick error:', e: throw e itself, or a body missing from the vm hides behind that label.
@@ -63,14 +64,14 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
     readConfig: () => ({ maxConcurrentWorkers: 4, workerIdleTimeoutMinutes: 20, orchestratorMaySpawn: false, defaultWorkerTokenCap: 0 }),
     hive: { root: () => root, registry: () => ({ agents: registry ?? Object.fromEntries(ptys.map((id) => [id, { id, archived: false }])) }),
       settleInbox: () => ({ moved: 0, kept: 0, unanswered: [] }) },
-    ptyManager: { list: () => ptys.map((id) => ({ id })), idleFor: () => idleMs, queueWaitState: () => 'other',
+    ptyManager: { pidOf: () => 77, list: () => ptys.map((id) => ({ id })), idleFor: () => idleMs, queueWaitState: () => 'other',
       kill: (pid) => { calls.kill.push(pid); return { ok: true }; } },
     workerTokensUsed: () => used,
     shouldReapIdleWorker: (_root, _id, _spawnedAt, idle, timeout) => idle > timeout,
     spawnRequestsDir: () => path.join(root, 'spawn-requests'),
     findWorkerHiring: rehydrate.findWorkerHiring, getBranch: async () => ({ current: 'main' }),
     existsSync: fs.existsSync, readdirSync: fs.readdirSync, readFileSync: fs.readFileSync, statSync: fs.statSync, join: path.join,
-    workerQueueOwners: () => [], workerTicketName: () => 't', releaseWorkerQueueTickets: () => 0,
+    workerFloorTickets: require('./load-ts.cjs')('src/main/workerProcesses.ts').workerFloorTickets, workerQueueOwners: () => [], workerTicketName: () => 't', releaseWorkerQueueTickets: () => 0,
     signalDescendants() {}, forceRemainingDescendants() {}, setTimeout: () => ({ unref() {} }),
     teardownPty: (pid) => { calls.teardown.push(pid); liveWorkers.delete(pid); }, informGod: (...a) => calls.notices.push(a),
     describeUnpushed: () => '', unpushedWorkerBranches: () => [], workerWorktreesRoot: () => root,
@@ -84,7 +85,7 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
     ptySubmitter: { submit: async (req) => { calls.submits.push(req); return { outcome: 'submitted' }; } },
     resolveMaxTempsPerAgent: () => 4,
     onTempFinished() {}, noteCloneSource() {},
-    // Adoption sets from to ORCHESTRATOR_ASKER (index.ts); record it per subject so the reap cases can assert god.
+    // Record the restored asker per subject for coordinator and agent hires.
     informTempAsker: (from, ...a) => { calls.askers[a[0]] = from; calls.notices.push(a); },
     ORCHESTRATOR_ASKER: 'god', tempQueues: () => [], tempsStartedBy: () => 0, processSpawnRequest: async () => {},
     sendWaitingInboundToOrchestrator() {}, spawnRequestOrigin: () => null, gcPreservedWorktrees: async () => {},
@@ -93,7 +94,7 @@ function harness(t, { idleMs = 0, used = 0, registry } = {}) {
   context.hive.appendLog = () => {};
   const { ephemeralWorkerTick, WORKER_DONE_GRACE_MS } = vm.runInNewContext(liveBodies(), context);
   return {
-    root, liveWorkers, calls, ptys, hire, GRACE: WORKER_DONE_GRACE_MS, tick: ephemeralWorkerTick,
+    context, root, liveWorkers, calls, ptys, hire, GRACE: WORKER_DONE_GRACE_MS, tick: ephemeralWorkerTick,
     setUsed: (tokens) => { used = tokens; },
     advance: (ms) => { clock += ms; }, now: () => clock,
     doneAt: (id, ms) => fs.writeFileSync(path.join(root, 'agents', id, 'outbox', '.sent', `d${ms}.json`),
@@ -191,5 +192,162 @@ test('patch handoff survives restart in both the warning and the final wrap noti
     assert.match(notice.body, /patch/i);
     assert.match(notice.body, /HANDOFF\.md/);
     assert.doesNotMatch(notice.body, /commit and push|your commits are pushed/i);
+  }
+});
+
+function capped(t, used = 1001) {
+  const h = harness(t, { used });
+  const id = h.hire('floor', { tokenCap: 1000 });
+  h.ptys.push(id);
+  h.context.worktreePaths.set(id, h.root);
+  h.context.wrapCheck = async () => true;
+  const dir = path.join(h.root, 'locks', 'gate-queue');
+  fs.mkdirSync(dir, { recursive: true });
+  function ticket(name, why = '', seat = id, pid = process.pid) {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, `pid=${pid}\nagent=t\nseat=${seat}\nat=${new Date(h.now()).toISOString()}\n${why ? '' : 'granted=123\n'}why=${why}\n`);
+    return file;
+  }
+  return { h, id, ticket };
+}
+
+test('cap lets the floor run finish, suppresses wrap prompts and reports both waits to god', async t => {
+  const { h, id, ticket } = capped(t);
+  // A real child owns and removes its ticket. Reaping the PTY would end it.
+  const child = require('node:child_process').spawn(process.execPath, ['-e', `
+    process.stdin.once('data', file => {
+      require('node:fs').unlinkSync(String(file));
+      process.exit(0);
+    });
+  `]);
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const kill = h.context.ptyManager.kill;
+  h.context.ptyManager.kill = pid => { if (child.exitCode === null) child.kill(); return kill(pid); };
+  const run = ticket('1-1.member', '', id, child.pid);
+  ticket('2-2.member', 'floor hold');
+  ticket('3-3.member', 'another check');
+  await h.tick();
+  assert.deepEqual(h.calls.kill, []);
+  assert.ok(h.liveWorkers.get(id).capFloor);
+  h.doneAt(id, h.now());
+  h.advance(47 * 60_000);
+  h.setUsed(null);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, []);
+  const finished = require('node:events').once(child, 'exit');
+  child.stdin.end(run);
+  assert.deepEqual(await finished, [0, null]);
+  assert.equal(fs.existsSync(run), false);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, [id]);
+  assert.deepEqual(h.calls.submits, []);
+  const [subject, body] = h.calls.notices.at(-1);
+  assert.equal(h.calls.askers[subject], 'god');
+  for (const name of ['2-2.member', '3-3.member']) assert.ok(body.includes(name));
+});
+
+test('waiting alone and a different seat do not hold a wrapped worker', async t => {
+  const { h, id, ticket } = capped(t);
+  ticket('1-1.member', '', 'worker-other');
+  ticket('2-2.member', 'waiting');
+  await h.tick();
+  assert.deepEqual(h.calls.kill, [id]);
+  assert.match(h.calls.notices.at(-1)[1], /2-2.member/);
+});
+
+test('exact cap starts a fixed two-hour limit, then saves unfinished work', async t => {
+  const { h, id, ticket } = capped(t, 1000);
+  h.context.wrapCheck = async () => false;
+  let saves = 0;
+  h.context.autosaveWip = async () => { saves++; return []; };
+  ticket('1-1.member');
+  await h.tick();
+  h.advance(119 * 60_000);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, []);
+  h.advance(60_000);
+  await h.tick();
+  assert.equal(saves, 1);
+  assert.deepEqual(h.calls.kill, [id]);
+  assert.match(h.calls.notices.at(-1)[1], /limit/);
+});
+
+for (const [pause, fields] of [
+  ['floor hold', 'granted=123\nwhy=floor hold: an apply chain is running\nstep=node tests/x.mjs'],
+  ['group pause', 'granted=\ngroupPause=1\nwhy=queue: group paused for another member'],
+]) {
+  test('a started run survives a ' + pause + ' between steps, including at first observation', async t => {
+    const { h, id, ticket } = capped(t);
+    const file = ticket('1-1.member');
+    const active = fs.readFileSync(file, 'utf8');
+    const parked = active.replace('granted=123\nwhy=', fields);
+    ticket('2-2.member', 'waiting for admission');
+    for (const row of [parked, active, parked]) {
+      fs.writeFileSync(file, row);
+      await h.tick();
+      assert.deepEqual(h.calls.kill, []);
+      h.advance(10 * 60_000);
+    }
+    fs.unlinkSync(file);
+    await h.tick();
+    assert.deepEqual(h.calls.kill, [id]);
+    const body = h.calls.notices.at(-1)[1];
+    assert.match(body, /2-2.member/);
+    assert.doesNotMatch(body, /1-1.member/);
+  });
+}
+
+test('restart exempts only the original pending order while a filed follow-up requires another done', async t => {
+  const h = harness(t);
+  const id = h.hire('resume');
+  h.ptys.push(id);
+  const dir = path.join(h.root, 'agents', id, 'inbox');
+  const first = h.now() - h.GRACE - 60_000;
+  const request = (folder, key, at) => fs.writeFileSync(path.join(dir, folder, key + '.json'), JSON.stringify({
+    from: 'god', to: id, act: 'request', id: key, conversation: id, created_at: new Date(at).toISOString(),
+  }));
+  request('.', h.context.workerOrderId(), first - 1000);
+  request('.done', 'next', first + 1000);
+  h.doneAt(id, first);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, []);
+  assert.deepEqual(h.calls.submits, [], 'the original order must not spend done');
+  h.doneAt(id, h.now());
+  h.advance(h.GRACE);
+  await h.tick();
+  assert.deepEqual(h.calls.kill, [id]);
+});
+
+test('a done still waiting in the outbox cannot release a restored worker', async t => {
+  const h = harness(t);
+  const id = h.hire('pending');
+  h.ptys.push(id);
+  const draft = path.join(h.root, 'agents', id, 'outbox', 'pending.json');
+  fs.writeFileSync(draft, JSON.stringify({act:'done',created_at:new Date(h.now()-h.GRACE-1000).toISOString()}));
+  await h.tick();
+  assert(h.liveWorkers.has(id));
+  fs.renameSync(draft, path.join(path.dirname(draft), '.sent', 'pending.json'));
+  await h.tick();
+  assert.deepEqual(h.calls.kill,[id]);
+});
+
+for (const standing of [false, true]) test('agent hire restores its watcher and asker, standing=' + standing, async t => {
+  const registry = { pam: { id:'pam' }, 'worker-owned': { id:'worker-owned', standing } };
+  const h = harness(t, { registry });
+  const id = h.hire('owned');
+  const dir = path.join(h.root,'agents','pam','spawn-requests','.done');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.renameSync(path.join(h.root,'spawn-requests','.done','owned.json'),path.join(dir,'owned.json'));
+  h.ptys.push(id);
+  await h.tick();
+  assert.equal(h.liveWorkers.get(id)?.from,'pam');
+  if (!standing) {
+    h.context.hive.settleInbox = () => ({moved:1,kept:0,unanswered:[
+      {id:'other',act:'query',from:'jim',subject:'open question'}
+    ]});
+    h.doneAt(id,h.now()-h.GRACE-1000);
+    await h.tick();
+    assert.deepEqual(h.calls.kill,[id]);
+    assert.deepEqual(Object.values(h.calls.askers),['pam']);
   }
 });

@@ -203,11 +203,13 @@ test('round 4: killing an EARLY phase inside a real doCommit() must not let it s
 
   // A REAL commit() call, not a direct enqueueGit — this is the exact shape
   // round 3's test could not exercise: doCommit() calling `add` then
-  // (normally) `commit` as two SEQUENTIAL git() calls inside one admitted
+  // (normally) `commit-tree` in SEQUENTIAL git() calls inside one admitted
   // queue link, not two separately-queued links.
   fs.mkdirSync(path.join(home, 'hive'), { recursive: true });
   spawnSync('git', ['init', '-q'], { cwd: path.join(home, 'hive') });
-  hive.commit('should never land — add is about to hang past the deadline');
+  const pending = path.join(home, 'hive', 'pending.txt');
+  fs.writeFileSync(pending, 'pending');
+  hive.commit('should never land — add is about to hang past the deadline', [pending]);
 
   // An assigned PID can still be one of the pre-add ls-files probes.
   // The first heartbeat means add has started and installed its signal handler.
@@ -225,7 +227,7 @@ test('round 4: killing an EARLY phase inside a real doCommit() must not let it s
   assert.equal(readTs(), tsAtKill, 'the add phase must not advance after being killed');
 
   // The actual round-4 property: doCommit must NEVER have reached its next
-  // git() call (`commit`) after `add` was killed — the whole point of
+  // git() call after `add` was killed — the whole point of
   // moving the gate into git() itself rather than leaving it in enqueueGit.
   // (doCommit also runs the untrack-cost-ledger/untrack-codex-homes probes
   // — `ls-files` calls — BEFORE `add`; those are expected and harmless,
@@ -234,7 +236,7 @@ test('round 4: killing an EARLY phase inside a real doCommit() must not let it s
   const phases = log.trim().split('\n').filter(Boolean).map((l) => l.split(' ')[1]);
   assert.equal(phases.filter((p) => p === 'add').length, 1, `add must have started exactly once — saw: ${JSON.stringify(phases)}`);
   assert.equal(phases.at(-1), 'add', `add must be the LAST phase that ever ran — nothing may start after it — saw: ${JSON.stringify(phases)}`);
-  assert.ok(!phases.includes('commit'), `doCommit must never reach its commit phase after add was killed — saw: ${JSON.stringify(phases)}`);
+  assert.ok(!phases.some(p => ['commit', 'commit-tree', 'update-ref'].includes(p)), `doCommit must never reach its commit phase after add was killed — saw: ${JSON.stringify(phases)}`);
 });
 
 test('round 5: a slow maintenance gc is killed by shutdown exactly like any other git operation', async (t) => {
@@ -322,7 +324,9 @@ test('round 6: the flushed (fast) path must also gate — a commit queued right 
   // Simulate the still-live caller: a router/webhook callback firing a
   // commit() the instant after flushGitBeforeQuit returned, exactly the gap
   // the no-agents Cmd-Q path leaves open.
-  hive.commit('late write after quit gate');
+  const late = path.join(home, 'hive', 'late.txt');
+  fs.writeFileSync(late, 'late');
+  hive.commit('late write after quit gate', [late]);
   await hive.flushGit(); // any admitted late commit has finished
 
   const startCountAfter = (fs.readFileSync(logPath, 'utf8').match(/^start /gm) || []).length;

@@ -1,3 +1,5 @@
+import { CommitTiming, onlyTimingRows } from './commit-timing';
+import { performance } from 'node:perf_hooks';
 import { STANDING_TEMP_NOTE } from './workerHold';
 import { withTaskLock } from './taskLock';
 import { APPLY_REFLECTION } from './applyReflection';
@@ -784,6 +786,9 @@ export class HiveManager {
   }
 
   private readonly failedOutboxes = new Set<string>();
+  private readonly pendingRetries = new Map<string, {
+    since: number; codes: Set<string>; alerted: boolean; notice: string;
+  }>();
   private routerTimer: NodeJS.Timeout | null = null;
 
   /** The embedded OTLP collector's loopback URL, set by the main process once the
@@ -1678,8 +1683,8 @@ export class HiveManager {
     // the queue before any commit() those methods call further down, and
     // `git init` is guaranteed to finish before the tree is ever added.
     if (!existsSync(join(root, '.git'))) {
-      this.enqueueGit(async () => {
-        await this.git(['init', '-q'], root);
+      this.enqueueCommit(async () => {
+        await this.git(['init', '-q'], root, Math.min(8000, this.gitTimeoutMs));
         await this.doCommit('hive: init');
       });
     }
@@ -3070,12 +3075,24 @@ export class HiveManager {
   private deliver(msg: HiveMessage, toId: string): boolean {
     const inbox = join(this.agentDir(toId), 'inbox');
     if (!existsSync(inbox)) {
-      if (!this.demandWake || !this.registry().agents[toId]) return false;
+      const registered = this.registry().agents[toId];
+      // A missing registered inbox is transient. Keep the claimed draft for retry.
+      if (registered && !this.demandWake && msg.id.endsWith('-routed'))
+        throw Object.assign(new Error('Inbox unavailable: ' + toId), { code: 'ENOENT' });
+      if (!this.demandWake || !registered) return false;
       mkdirSync(inbox, { recursive: true });
     }
     // normalize() guarantees this; the check keeps any future caller from
     // turning an id into a path.
     if (!isSafeMessageId(msg.id)) throw new Error(`hive: refusing an unsafe message id ${JSON.stringify(msg.id)}`);
+    // A retry may follow a partial broadcast, including after the first reader filed it.
+    if (msg.id.endsWith('-routed')) {
+      for (const dir of [inbox, join(inbox, '.done')]) {
+        try { lstatSync(join(dir, `${msg.id}.json`)); return true; } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      }
+    }
     this.atomicWriteJson(join(inbox, `${msg.id}.json`), msg);
     try {
       const target = this.registry().agents[toId];
@@ -3103,9 +3120,9 @@ export class HiveManager {
   }
 
   /** Inject a message directly (used by the orchestrator / UI / tests). */
-  send(partial: Partial<HiveMessage>, from = 'system'): HiveMessage {
+  send(partial: Partial<HiveMessage>, from = 'system', opts: { requireDelivery?: boolean } = {}): HiveMessage {
     const msg = this.normalize(partial, from);
-    this.routeMessage(msg);
+    const delivered = this.routeMessage(msg);
     // AEON-1522 round 3: `[]`, not omitted — `routeMessage` ALWAYS calls
     // `appendLog` somewhere in its own body (the hop-cap drop and the normal
     // path both do, unconditionally), so `log.jsonl` always has something
@@ -3113,10 +3130,14 @@ export class HiveManager {
     // a valid git path (see `deliver`'s own doc comment). An explicit `[]`
     // scopes this to exactly `log.jsonl`, never `-A`.
     this.commit(`hive: msg ${msg.from}→${msg.to} (${msg.act})`, []);
+    // A bounce reaches the coordinator, but cannot start a worker's job.
+    if (opts.requireDelivery && !delivered.includes(msg.to)) {
+      throw new Error(`Dispatch was not delivered to ${msg.to}`);
+    }
     return msg;
   }
 
-  private routeMessage(msg: HiveMessage): void {
+  private routeMessage(msg: HiveMessage): string[] {
     const reg = this.registry();
     const godId = reg.godId ?? 'god';
     // The hive has no separate human-approval queue — approvals are native to
@@ -3232,6 +3253,9 @@ export class HiveManager {
         this.bounceToGod(msg, godId, `[undeliverable — no agent "${t}" on this floor; check the id against the roster] ${msg.subject}`);
       }
     }
+    // A relay cannot acknowledge the draft owner's quarantine or restamp notice.
+    if (msg.from === 'system' && msg.id.endsWith('-routed') && !delivered.includes(resolveTo(msg.to)))
+      throw new Error('No outbox notice receipt for ' + msg.to);
     this.appendLog({ kind: 'message', from: msg.from, to: msg.to, act: msg.act, subject: msg.subject, id: msg.id, delivered });
     this.emitMessage(msg, targets);
     // Main-process observer (fork: the closing-time controller watching for the
@@ -3246,6 +3270,7 @@ export class HiveManager {
         body: `Message ${msg.id} was not delivered. The person reads your reply on screen. Reply there once.`
       }, 'system'));
     }
+    return delivered;
   }
 
   /** Observer invoked for EVERY routed message with its resolved targets.
@@ -3370,6 +3395,7 @@ export class HiveManager {
     // filesystem at all (routing or quarantining), and `[]` scopes the resulting commit to
     // exactly that file, on purpose, never `-A`.
     let didWork = false;
+    const retrying = new Set<string>();
     for (const id of readdirSync(agentsDir)) {
       const outbox = join(agentsDir, id, 'outbox');
       if (!existsSync(outbox)) continue;
@@ -3397,42 +3423,62 @@ export class HiveManager {
         }
         continue;
       }
-      for (const f of files.sort()) {
+      // Claim before publishing. An interrupted claim remains visible to the next
+      // tick, but never looks like a sent done to the worker watcher.
+      const archive = join(outbox, '.sent');
+      const pending = join(archive, '.routing');
+      let claims: string[] = [];
+      if (existsSync(pending)) {
+        try { claims = readdirSync(pending); } catch { continue; }
+      }
+      const outstanding = new Set(claims);
+      for (const f of [...new Set([...files, ...claims])].sort()) {
         if (!f.endsWith('.json')) continue;
-        const full = join(outbox, f);
+        const draft = join(outbox, f);
+        const claim = join(pending, f);
+        const full = outstanding.has(f) ? claim : draft;
+        let claimed = full === claim;
         try {
+          mkdirSync(pending, { recursive: true });
+          const stat = statSync(full);
           const raw = readFileSync(full, 'utf8');
-          let partial: Partial<HiveMessage>;
+          // Harness identity must survive a retry, even across a restart. Never
+          // accept a draft id as the inbox path. A rename preserves birth and inode.
+          const token = createHash('sha256').update(JSON.stringify([id, f, stat.ino, stat.birthtimeMs, stat.mtimeMs, raw])).digest('hex').slice(0, 24);
+          const routeId = new Date(stat.mtimeMs).toISOString().replace(/[:.]/g, '-') + '-' + token + '-routed';
+          let partial: Partial<HiveMessage> | null;
           try {
-            partial = JSON.parse(raw) as Partial<HiveMessage>;
+            partial = JSON.parse(raw);
           } catch {
             const repaired = repairLiteralLineBreaksInJsonStrings(raw);
-            if (!repaired.changed) {
-              this.appendLog({ kind: 'drop', reason: 'malformed-json', from: id, file: f });
-              didWork = true;
-              try { renameSync(full, join(outbox, '.sent', `bad-${f}`)); } catch { /* noop */ }
-              continue;
-            }
             try {
-              partial = JSON.parse(repaired.text) as Partial<HiveMessage>;
+              if (!repaired.changed) throw new SyntaxError();
+              partial = JSON.parse(repaired.text);
+              this.appendLog({ kind: 'outbox-repair', from: id, file: f, repair: 'literal-line-break' });
             } catch {
-              this.appendLog({ kind: 'drop', reason: 'malformed-json', from: id, file: f });
-              didWork = true;
-              try { renameSync(full, join(outbox, '.sent', `bad-${f}`)); } catch { /* noop */ }
-              continue;
+              partial = null;
             }
-            this.appendLog({
-              kind: 'outbox-repair',
-              from: id,
-              file: f,
-              repair: 'literal-line-break'
-            });
+          }
+          if (!partial || typeof partial !== 'object' || Array.isArray(partial) ||
+              (partial.to != null && typeof partial.to !== 'string')) {
+            if (Date.now() - stat.mtimeMs < 5000) continue;
+            const current = statSync(full);
+            if (current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || current.size !== stat.size) continue;
+            this.routeMessage(this.normalize({ id: routeId, to: id, act: 'inform',
+              subject: 'Outbox message could not be read',
+              body: `Your draft ${f} is malformed. Check the archived bad-${f} and resend it.` }, 'system'));
+            renameSync(full, join(archive, `bad-${f}`));
+            this.appendLog({ kind: 'drop', reason: 'malformed-json', from: id, file: f });
+            didWork = true;
+            continue;
           }
           const msg = this.normalize(partial, id, { harnessId: true });
+          if (partial.conversation == null) msg.conversation = 'conv-' + token;
+          msg.id = routeId;
           msg.from = id; // sender is authoritative — the owning directory
           // AEON-3670: a hand-typed created_at ahead of the clock. The file's mtime is when it was really written.
           // AEON-3758: an unparseable one too (NaN compares false, so it went out verbatim).
-          const writtenAt = statSync(full).mtimeMs;
+          const writtenAt = stat.mtimeMs;
           const typedAt = partial.created_at;
           // A missing one is how app-written envelopes (stall pages, self mail) look: take the write time with no record
           // or notice, or every page would send its sender a notice (god's self page landed twice, mail to human looped).
@@ -3451,6 +3497,12 @@ export class HiveManager {
           // began with a person's words: chat, Slack, an ASK ME answer
           // (setFounderTurn).
           if (msg.act === 'note' && (isTempAgentId(id) || this.isFounderTurn(id))) msg.act = 'inform';
+          if (!claimed) {
+            const current = statSync(draft);
+            if (current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || current.size !== stat.size) continue;
+            renameSync(draft, claim);
+            claimed = true;
+          }
           this.routeMessage(msg);
           if (restamp) {
             // The sender knows its message by the id it wrote; upstream gives the routed copy a harness id (#566).
@@ -3458,6 +3510,7 @@ export class HiveManager {
             this.routeMessage(this.normalize({
               to: id,
               act: 'inform',
+              id: 'notice-' + routeId,
               in_reply_to: draftId,
               conversation: msg.conversation,
               requires_reply: false,
@@ -3469,8 +3522,8 @@ export class HiveManager {
                 + 'cause: send mail with bin/send.sh, which stamps the real time, instead of writing outbox JSON by hand.'
             }, 'system'));
           }
-          const sent = join(outbox, '.sent', f);
-          renameSync(full, sent); // archive, don't reprocess
+          const sent = join(archive, f.startsWith('bad-') ? 'sent-' + f : f);
+          renameSync(claim, sent); // archive, don't reprocess
           // The archive holds the message as routed, not the agent's draft: the
           // harness id (#566) is what the recipient's copy carries, so the
           // floor scan's dedup by id still sees one message, and from and
@@ -3478,15 +3531,45 @@ export class HiveManager {
           try { this.atomicWriteJson(sent, msg); } catch { /* the raw draft stays archived */ }
           didWork = true;
           routed++;
-        } catch {
-          // A file we could not read or a delivery that threw. Quarantine so we
-          // don't spin on it, and log the drop like the malformed json paths
-          // above so the loss is observable (public #566). No error payload.
-          this.appendLog({ kind: 'drop', reason: 'delivery-failed', from: id, file: f });
-          didWork = true;
-          try { renameSync(full, join(outbox, '.sent', `bad-${f}`)); } catch { /* noop */ }
+        } catch (error) {
+          // A system error is not evidence of malformed input. If restoring the
+          // draft fails, the claim is still queued. Never replace a newer draft.
+          if (claimed) {
+            try { if (!lstatSync(draft, { throwIfNoEntry: false })) renameSync(claim, draft); } catch { /* retry claim */ }
+          }
+          retrying.add(draft);
+          const now = Date.now();
+          const code = (error as NodeJS.ErrnoException)?.code || 'unknown';
+          const retry = this.pendingRetries.get(draft) ?? {
+            since: now, codes: new Set<string>(), alerted: false, notice: stamp() + '-' + shortRand() + '-routed'
+          };
+          this.pendingRetries.set(draft, retry);
+          if (!retry.codes.has(code)) {
+            retry.codes.add(code);
+            this.appendLog({ kind: 'outbox-retry', from: id, file: f, code });
+            didWork = true;
+          }
+          if (!retry.alerted && now - retry.since >= 5 * 60_000) {
+            const notice = this.normalize({ id: retry.notice, to: id, act: 'inform',
+              subject: 'Outbox delivery is still pending',
+              body: `The router has been retrying ${id}’s draft ${f} for five minutes (${code}). It remains queued. Check inbox access and disk space before resending.`
+            }, 'system');
+            const god = this.registry().godId ?? 'god';
+            for (const target of new Set([id, god])) {
+              try {
+                if (!this.deliver({ ...notice, to: target }, target)) continue;
+                retry.alerted = true;
+                this.appendLog({ kind: 'outbox-retry-notice', from: id, file: f, to: target, code });
+                didWork = true;
+                break;
+              } catch { /* A storage outage can affect both inboxes. Retry next tick. */ }
+            }
+          }
         }
       }
+    }
+    for (const draft of this.pendingRetries.keys()) {
+      if (!retrying.has(draft)) this.pendingRetries.delete(draft);
     }
     if (didWork) this.commit(`hive: routed ${routed} message(s)`, []);
     return routed;
@@ -4872,11 +4955,33 @@ export class HiveManager {
   }
 
   // — log —
+  // The timing row is written after Git finishes. Never let that row alone
+  // turn a later no-op (or a guard that unstages everything) into a commit.
+  // Recheck unknown or stale stamps against the private HEAD index.
+  private timedLog?: string;
+  private realLog?: string;
+
+  private logStamp(root: string): string | undefined {
+    try {
+      const s = statSync(join(root, 'log.jsonl'), { bigint: true });
+      return [root, s.dev, s.ino, s.ctimeNs, s.size].join(':');
+    } catch { return undefined; }
+  }
+
   appendLog(event: Record<string, unknown>): void {
     const root = this.root();
     if (!root) return;
     const line = JSON.stringify({ ts: Date.now(), ...event }) + '\n';
-    try { appendFileSync(join(root, 'log.jsonl'), line, 'utf8'); } catch { /* noop */ }
+    const stamp = event.kind === 'hive-commit-timing' && this.timedLog;
+    const extend = stamp && stamp === this.logStamp(root);
+    try { appendFileSync(join(root, 'log.jsonl'), line, 'utf8'); } catch { return; }
+    if (event.kind !== 'hive-commit-timing') {
+      this.realLog = this.logStamp(root);
+    } else if (extend) {
+      const after = this.logStamp(root);
+      const size = Number(stamp.slice(stamp.lastIndexOf(':') + 1)) + Buffer.byteLength(line);
+      this.timedLog = after?.endsWith(':' + size) ? after : undefined;
+    }
   }
 
   /**
@@ -5007,9 +5112,11 @@ export class HiveManager {
   // the maintenance gc's job, under its own long timeout.
   // Overridable like `bin()` in memory.ts — tests substitute all three to
   // drive a real (fake) child through the timeout/escalation path without
-  // waiting 8 real seconds.
+  // waiting for the production deadline.
   private gitBin = 'git';
-  private gitTimeoutMs = 8000;
+  // AEON-5514: allow a 15 s index scan plus the rest of the command.
+  // This is per child. Init, maintenance and quit have separate limits.
+  private gitTimeoutMs = 30_000;
   /** The periodic maintenance gc packs the whole hive; 8 s killed it partway (AEON-3813). */
   private maintenanceGcTimeoutMs = 10 * 60_000;
   private gitKillGraceMs = KILL_GRACE_MS;
@@ -5055,14 +5162,19 @@ export class HiveManager {
   private static readonly GIT_SHUTDOWN_ERROR = 'git: shutting down, refusing to spawn a new process';
 
   // AEON-3813: gc.auto=0 and maintenance.auto=false stop a commit from starting
-  // an inline `gc --auto` that the 8 s timeout then kills partway (tmp_pack
+  // an inline `gc --auto` that the command timeout can kill partway (tmp_pack
   // garbage, slow commits). The explicit maintenance `git gc` ignores gc.auto
   // and passes its own long timeout.
   private git(args: string[], cwd: string, timeoutMs = this.gitTimeoutMs, env?: NodeJS.ProcessEnv): Promise<GitOut> {
     if (this.gitShuttingDown) {
       return Promise.reject(new Error(HiveManager.GIT_SHUTDOWN_ERROR));
     }
-    return new Promise((resolve) => {
+    const timing = this.commitTiming;
+    const post = args[0] === 'hook' && args[3] === 'post-commit';
+    const trace = timing && (post || args[0] === 'commit') && env?.GIT_INDEX_FILE ? timing.trace(env) : undefined;
+    if (trace) env = { ...env, GIT_TRACE2_EVENT: trace, GIT_TRACE2_EVENT_NESTING: '0', GIT_TRACE2_EVENT_BRIEF: '1' };
+    const started = performance.now();
+    return new Promise<GitOut>((resolve) => {
       let proc: ChildProcess;
       try {
         proc = spawn(this.gitBin, ['-c', 'commit.gpgsign=false', '-c', 'gc.autoDetach=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'user.name=Hive', '-c', 'user.email=hive@local', ...args], { cwd, detached: true, env });
@@ -5123,7 +5235,7 @@ export class HiveManager {
         settle({ ok: code === 0, out, err });
       });
       proc.on('error', (e) => settle({ ok: false, out: '', err: e.message }));
-    });
+    }).finally(() => timing?.command(post ? 'commit' : args[0], started, trace));
   }
 
   /** Has the one-time cost-ledger untrack pass run in this process yet? */
@@ -5281,6 +5393,10 @@ export class HiveManager {
     this.reportSlowCommits(Date.now());
     if (!slow) return;
     console.warn(`[hive] AEON-1487: commit queue latency ${elapsed}ms exceeds ${HiveManager.COMMIT_LATENCY_WARN_MS}ms threshold — main thread should not have blocked (AEON-1493), but the app may still feel slow if callers are piling up behind this`);
+  }
+
+  private samplePendingCommit(): void {
+    if (this.gitShuttingDown) return;
     const now = Date.now();
     if (now - this._lastCommitSampleAt < HiveManager.COMMIT_SAMPLE_COOLDOWN_MS) return;
     this._lastCommitSampleAt = now;
@@ -5291,7 +5407,7 @@ export class HiveManager {
     const file = join(dir, `commit-latency-${stamp()}.sample.txt`);
     // Best-effort and fire-and-forget: a failed or unavailable `sample` binary (non-macOS, or
     // sandboxed in a context this process doesn't control) must never affect the commit it is
-    // diagnosing — it already resolved by the time this runs.
+    // diagnosing. Never wait for the profiler in the writer queue.
     try {
       execFile('sample', [String(process.pid), '3', '-mayDie', '-file', file], () => {
         void this.pruneCommitSamples(dir).catch(() => { /* best-effort */ });
@@ -5504,17 +5620,110 @@ export class HiveManager {
    *  "for every commit" scope) rather than only successful ones. */
   // paths is required: every caller names what it wrote (AEON-1522/2495). Only the init commit, which
   // calls doCommit directly, may stage the whole tree.
+  private readonly deferredPaths = new Map<string, {
+    root: string; message: string; paths: string[]; refusals: number; seat?: { id: string; name: string };
+  }>();
+  private activePaths: string[] = [];
+  private saveFailed = false;
+  private retryTree?: string;
+  private checkRetry = false;
+  private hookRemoved = false;
+  private allIgnored = false;
+  private lockBudget = 20_000;
+
   commit(message: string, paths: string[], options?: { seat: { id: string; name: string }; exact?: boolean }): void {
+    this.enqueueCommit(async () => {
+      const root = this.root();
+      if (!root) return;
+      const exact = !!options?.exact;
+      const key = JSON.stringify([root, exact ? [...paths].sort() : null]);
+      this.lockBudget = 20_000;
+      // The router admits one seat alone. Never add a different seat or the
+      // routine log to that group. Snapshot once so failure cannot spin here.
+      const save = async (id: string, group: { message: string; paths: string[]; seat?: { id: string; name: string } }, isolated: boolean) => {
+        this.pendingSeatWarning = group.seat;
+        this.activePaths = group.paths.map(file => relative(root, file));
+        this.saveFailed = false;
+        this.retryTree = undefined;
+        this.hookRemoved = this.allIgnored = false;
+        this.checkRetry = group.paths.length > 0 && (isolated || this.deferredPaths.has(id));
+        try {
+          await this.doCommit(group.message, group.paths, isolated);
+          // A hook can strip all or part of an add and still return success.
+          // Compare the pre-hook snapshot with the final tip, never the shared index.
+          if (!this.saveFailed && !this.allIgnored && this.checkRetry && !this.retryTree && this.activePaths.length) {
+            this.recordCommitFailure('verification', 'requested paths could not be staged for verification');
+          } else if (!this.saveFailed && this.retryTree && this.activePaths.length) {
+            const match = await this.git(['diff', '--name-only', '-z', '--no-ext-diff', this.retryTree, 'HEAD', '--',
+              ...this.activePaths.map(file => ':(top,literal)' + file)], root);
+            if (!match.ok) {
+              this.hookRemoved = false;
+              this.recordCommitFailure('verification', 'could not verify requested paths against HEAD');
+            } else if (match.out) this.recordCommitFailure('verification', 'requested paths differ from HEAD');
+            else this.hookRemoved = false;
+          }
+        } catch (error) {
+          this.hookRemoved = false;
+          if (!this.saveFailed) this.recordCommitFailure('commit', this.gitFailureReason('save', String(error)));
+          console.warn('[hive] save failed:', error);
+        } finally {
+          // A confirmed policy removal is final for routine writes. A seat
+          // may be temporarily refused, so allow two further refusals. Git
+          // errors never consume this allowance or discard the pending work.
+          const refusals = (this.deferredPaths.get(id)?.refusals ?? 0) + Number(this.hookRemoved);
+          if (this.saveFailed && (!this.hookRemoved || (isolated && refusals < 3))) {
+            this.deferredPaths.set(id, { ...group, root, refusals });
+          } else this.deferredPaths.delete(id);
+          this.activePaths = [];
+          this.pendingSeatWarning = undefined;
+          this.checkRetry = false;
+        }
+      };
+      const routine = JSON.stringify([root, null]);
+      let retryFailed = false;
+      for (const [id, group] of [...this.deferredPaths]) {
+        if (group.root !== root || id === routine || id === key) continue;
+        await save(id, group, true);
+        retryFailed ||= this.saveFailed;
+        if (!this.lockBudget) break;
+      }
+      const batch = [...new Set([...(this.deferredPaths.get(key)?.paths ?? []), ...(paths ?? [])])];
+      await save(key, { message, paths: batch, seat: options?.seat }, exact);
+      if (retryFailed && this.commitTiming) this.commitTiming.outcome = 'failed';
+    });
+  }
+
+  // Only the running queue slot owns this field. Pending calls have their
+  // own timers, including time spent behind a different writer or maintenance.
+  private commitTiming?: CommitTiming;
+
+  private enqueueCommit(run: () => Promise<void>): void {
     const t0 = Date.now();
+    const timing = new CommitTiming();
+    const timer = setTimeout(() => this.samplePendingCommit(), HiveManager.COMMIT_LATENCY_WARN_MS);
+    timer.unref?.();
     this.enqueueGit(async () => {
+      timing.dequeue();
+      this.commitTiming = timing;
       try {
-        this.pendingSeatWarning = options?.seat;
-        await this.doCommit(message, paths, options?.exact);
+        await run();
+      } catch (error) {
+        timing.outcome = 'failed';
+        throw error;
       } finally {
+        clearTimeout(timer);
+        this.commitTiming = undefined;
         this.pendingSeatWarning = undefined;
+        try { this.appendLog(timing.event()); } catch { /* diagnostics must not stall the queue */ }
         this._checkCommitLatency(t0);
       }
     });
+  }
+
+  private async commitBackoff(ms: number, lock = false): Promise<void> {
+    const start = performance.now();
+    await sleep(ms);
+    this.commitTiming?.waited(start, lock);
   }
 
   private consecutiveCommitFailures = 0;
@@ -5529,8 +5738,11 @@ export class HiveManager {
   }
 
   private recordCommitFailure(stage: string, reason: string): void {
-    if (++this.consecutiveCommitFailures !== 3) return;
-    this.appendLog({ kind: 'hive-commit-failed', stage, reason, consecutiveFailures: 3 });
+    if (this.commitTiming) this.commitTiming.outcome = 'failed';
+    this.saveFailed = true;
+    const consecutiveFailures = ++this.consecutiveCommitFailures;
+    this.appendLog({ kind: 'hive-commit-failed', stage, reason, consecutiveFailures, paths: this.activePaths });
+    if (consecutiveFailures !== 3) return;
     // Routing directly avoids queuing another commit while Git is failing.
     this.routeMessage(this.normalize({
       to: 'god', act: 'inform', subject: 'Hive Git commits are failing',
@@ -5539,9 +5751,11 @@ export class HiveManager {
   }
 
   private lastRefusalNoticeAt = -Infinity;
+  /** Logged once per app run: the same folder is met on every commit of its seat. */
+  private readonly reportedNestedRepos = new Set<string>();
   private refusalsSinceNotice = 0;
 
-  /** AEON-5036: a refused commit is not retried and the next good commit resets the count above, so one
+  /** AEON-5036: a refused commit is not retried immediately and the next good commit resets the count above, so one
    *  hook refusal between good commits reached nobody. The orchestrator hears at most once an hour,
    *  because the app commits every few seconds; the rest are only logged. A guard that answers
    *  "nothing to commit" is a no-op and never gets here. */
@@ -5555,7 +5769,7 @@ export class HiveManager {
     this.refusalsSinceNotice = 0;
     this.routeMessage(this.normalize({
       to: 'god', act: 'inform', subject: 'A hive Git commit was refused',
-      body: `The app's hive commit was refused and will not be retried. It was to save: ${paths.join(', ') || 'the whole hive'}${files.length > paths.length ? ` and ${files.length - paths.length} more` : ''}. ${reason}.${earlier} For the next hour, refusals like this are only logged, as hive-commit-refused in log.jsonl.`,
+      body: `The app's hive commit was refused. Its paths will be retried with the next save of the same scope. It was to save: ${paths.join(', ') || 'the whole hive'}${files.length > paths.length ? ` and ${files.length - paths.length} more` : ''}. ${reason}.${earlier} For the next hour, refusals like this are only logged, as hive-commit-refused in log.jsonl.`,
     }, 'system'));
   }
 
@@ -5569,18 +5783,21 @@ export class HiveManager {
     const gitDir = gitDirsOf(root)?.own || join(root, '.git');
     const index = join(gitDir, 'index');
     const lock = index + '.lock';
+    if (!paths) this.lockBudget = 20_000;
     for (let attempt = 0; ; attempt++) {
-      this.clearStaleLock(root);
+      if (!attempt) this.clearStaleLock(root);
       try {
         if (existsSync(index)) copyFileSync(index, lock, constants.COPYFILE_EXCL);
         else writeFileSync(lock, '', { flag: 'wx' });
         break;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt === 4) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !this.lockBudget) {
           this.recordCommitFailure('staging', this.gitFailureReason('index.lock', String(error)));
           return;
         }
-        await sleep(50 * (attempt + 1));
+        const delay = Math.min(this.lockBudget, 500, 50 * (attempt + 1));
+        this.lockBudget -= delay;
+        await this.commitBackoff(delay, true);
       }
     }
     let published = false;
@@ -5590,88 +5807,107 @@ export class HiveManager {
         this.recordCommitFailure('commit', 'cannot make a partial commit during ' + operation);
         return;
       }
-      const dir = mkdtempSync(join(gitDir, 'md-hive-index-'));
-      try {
-        const env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index') };
-        const parent = await this.git(['rev-parse', '--verify', 'HEAD'], root);
-        if (!parent.ok && existsSync(index)) {
-          this.recordCommitFailure('staging', this.gitFailureReason('rev-parse', parent.err));
-          return;
-        }
-        if (parent.ok) {
-          // AEON-5337: an index read from HEAD alone has no file times, so git re-reads every tracked file.
-          // Start from the locked copy, whose times --reset keeps for each entry that matches HEAD.
-          // Keep the index's own date too: git uses it to spot a file changed in the same second.
-          const reuse = existsSync(index);
-          if (reuse) {
-            copyFileSync(lock, env.GIT_INDEX_FILE);
-            const { atime, mtime } = statSync(index);
-            utimesSync(env.GIT_INDEX_FILE, atime, mtime);
-          }
-          const seeded = await this.git(['read-tree', ...(reuse ? ['--reset'] : []), parent.out.trim()], root, this.gitTimeoutMs, env);
-          if (!seeded.ok) {
-            this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
+      // A competing update-ref ignores index.lock. Snapshot the caller's staging
+      // against the original parent once, then rebuild from each new tip.
+      let staged: GitOut | undefined;
+      for (let round = 0; round < 5; round++) {
+        const dir = mkdtempSync(join(gitDir, 'md-hive-index-'));
+        try {
+          const env = { ...process.env, GIT_AUTHOR_NAME: 'Hive', GIT_AUTHOR_EMAIL: 'hive@local', GIT_INDEX_FILE: join(dir, 'index') };
+          const parent = await this.git(['rev-parse', '--verify', 'HEAD'], root);
+          if (!parent.ok && existsSync(index)) {
+            this.recordCommitFailure('staging', this.gitFailureReason('rev-parse', parent.err));
             return;
           }
-          // The copy also carries assume-unchanged (lowercase tag) and skip-worktree (S), which make git add
-          // pass over a changed file. Drop both here; the shared index keeps its own.
-          const listed = await this.git(['ls-files', '-v', '-z'], root, this.gitTimeoutMs, env);
-          let unflagged = listed;
-          const flagged = listed.ok ? listed.out.split('\0').filter(entry => /^[a-zS] /.test(entry)).map(entry => entry.slice(2)) : [];
-          for (let i = 0; unflagged.ok && i < flagged.length; i += 500) {
-            for (const flag of ['--no-assume-unchanged', '--no-skip-worktree']) {
-              if (unflagged.ok) unflagged = await this.git(['update-index', flag, '--', ...flagged.slice(i, i + 500)], root, this.gitTimeoutMs, env);
+          if (parent.ok) {
+            // AEON-5337: an index read from HEAD alone has no file times, so git re-reads every tracked file.
+            // Start from the locked copy, whose times --reset keeps for each entry that matches HEAD.
+            // Keep the index's own date too: git uses it to spot a file changed in the same second.
+            const reuse = existsSync(index);
+            if (reuse) {
+              copyFileSync(lock, env.GIT_INDEX_FILE);
+              const { atime, mtime } = statSync(index);
+              utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+            }
+            const seeded = await this.git(['read-tree', ...(reuse ? ['--reset'] : []), parent.out.trim()], root, this.gitTimeoutMs, env);
+            if (!seeded.ok) {
+              this.recordCommitFailure('staging', this.gitFailureReason('read-tree', seeded.err));
+              return;
+            }
+            // The copy also carries assume-unchanged (lowercase tag) and skip-worktree (S), which make git add
+            // pass over a changed file. Drop both here; the shared index keeps its own.
+            const listed = await this.git(['ls-files', '-v', '-z'], root, this.gitTimeoutMs, env);
+            let unflagged = listed;
+            const flagged = listed.ok ? listed.out.split('\0').filter(entry => /^[a-zS] /.test(entry)).map(entry => entry.slice(2)) : [];
+            for (let i = 0; unflagged.ok && i < flagged.length; i += 500) {
+              for (const flag of ['--no-assume-unchanged', '--no-skip-worktree']) {
+                if (unflagged.ok) unflagged = await this.git(['update-index', flag, '--', ...flagged.slice(i, i + 500)], root, this.gitTimeoutMs, env);
+              }
+            }
+            if (!unflagged.ok) {
+              this.recordCommitFailure('staging', this.gitFailureReason('update-index', unflagged.err));
+              return;
             }
           }
-          if (!unflagged.ok) {
-            this.recordCommitFailure('staging', this.gitFailureReason('update-index', unflagged.err));
+          // Preserve the owner's exact staged entries, including deletions and
+          // paths that this commit also touches. Name both sides of renames.
+          // An inherited GIT_INDEX_FILE may name an unrelated staging area.
+          // With no shared index (before the first commit, or deleted since) the lock is an empty
+          // placeholder and nobody has anything staged: the private index becomes the shared one.
+          const shared = { ...process.env, GIT_INDEX_FILE: lock };
+          staged ??= existsSync(index)
+            ? await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z', ...(parent.ok ? [parent.out.trim()] : [])],
+              root, this.gitTimeoutMs, shared)
+            : { ok: true, out: '', err: '' };
+          if (!staged.ok) {
+            this.recordCommitFailure('staging', this.gitFailureReason('diff', staged.err));
             return;
           }
-        }
-        // Preserve the owner's exact staged entries, including deletions and
-        // paths that this commit also touches. Name both sides of renames.
-        // An inherited GIT_INDEX_FILE may name an unrelated staging area.
-        // Before the first commit the lock is an empty placeholder.
-        const shared = { ...process.env, GIT_INDEX_FILE: existsSync(index) ? lock : index };
-        const staged = await this.git(['diff', '--cached', '--no-renames', '--ita-visible-in-index', '--name-only', '-z'],
-          root, this.gitTimeoutMs, shared);
-        if (!staged.ok) {
-          this.recordCommitFailure('staging', this.gitFailureReason('diff', staged.err));
-          return;
-        }
-        const keep = join(dir, 'paths');
-        if (staged.out) {
-          const exclude = staged.out.split('\0').filter(Boolean).map(file => ':(top,literal,exclude)' + file);
-          writeFileSync(keep, ['.', ...exclude].join('\0') + '\0');
-        }
-        if (!await this.commitPrivate(root, message, paths, env, exact)) return;
-        // Reconcile only the locked copy with the actual post-hook HEAD.
-        // No worktree writes. A refused commit never reaches publication.
-        if (staged.out) {
-          const merged = await this.git(['reset', '-q', '--pathspec-file-nul', '--pathspec-from-file=' + keep, 'HEAD'],
-            root, this.gitTimeoutMs, { ...process.env, GIT_INDEX_FILE: lock });
+          const keep = join(dir, 'paths');
+          if (staged.out) {
+            const exclude = staged.out.split('\0').filter(Boolean).map(file => ':(top,literal,exclude)' + file);
+            writeFileSync(keep, ['.', ...exclude].join('\0') + '\0');
+          }
+          const result = await this.commitPrivate(root, message, paths, env, parent.ok ? parent.out.trim() : '', exact);
+          if (result === 'moved') {
+            this.untrackedCodexHomes = this.untrackedCostLedger = false;
+            continue;
+          }
+          if (!result) return;
+          // Reconcile only the locked copy with the actual post-hook HEAD.
+          // No worktree writes. A refused commit never reaches publication.
+          // Even with no existing stage, another writer can advance HEAD
+          // while post-commit runs. Refresh the private index before publishing.
+          const merged = staged.out
+            ? await this.git(['reset', '-q', '--pathspec-file-nul', '--pathspec-from-file=' + keep, 'HEAD'],
+              root, this.gitTimeoutMs, { ...process.env, GIT_INDEX_FILE: lock })
+            : await this.git(['read-tree', '--reset', 'HEAD'], root, this.gitTimeoutMs, env);
           if (!merged.ok) {
-            this.recordCommitFailure('index update', this.gitFailureReason('reset', merged.err));
+            this.hookRemoved = false;
+            this.recordCommitFailure('index update', this.gitFailureReason(staged.out ? 'reset' : 'read-tree', merged.err));
             console.warn('[hive] commit landed but index update failed:', merged.err);
             return;
           }
-        } else {
-          renameSync(env.GIT_INDEX_FILE, lock);
+          if (!staged.out) renameSync(env.GIT_INDEX_FILE, lock);
+          renameSync(lock, index);
+          published = true;
+          if (this.commitTiming) this.commitTiming.outcome = 'committed';
+          this.consecutiveCommitFailures = 0;
+          this.maybeScheduleMaintenanceGc(root);
+          return;
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
         }
-        renameSync(lock, index);
-        published = true;
-        this.consecutiveCommitFailures = 0;
-        this.maybeScheduleMaintenanceGc(root);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
       }
+      this.recordCommitFailure('commit', 'HEAD moved on five consecutive attempts');
     } finally {
       if (!published) rmSync(lock, { force: true });
     }
   }
 
   private async commitPrivate(root: string, message: string, paths: string[] | undefined,
-                              env: NodeJS.ProcessEnv, exact = false): Promise<true | void> {
+                              env: NodeJS.ProcessEnv, parent: string, exact = false): Promise<true | 'moved' | void> {
+    this.hookRemoved = false;
     const run = (args: string[]) => this.git(args, root, this.gitTimeoutMs, env);
     await this.untrackCostLedger(root, env);
     await this.untrackCodexHomes(root, env);
@@ -5681,10 +5917,52 @@ export class HiveManager {
     // fails that check (found live: it misclassified as "vanished", routing it through
     // `git rm --cached` instead of `git add` and actually UNSTAGING a previously-committed
     // log.jsonl on every migrated commit — a real, silent regression, not hypothetical).
-    const scopedPaths = paths !== undefined ? [...new Set(exact ? paths : [...paths, join(root, 'log.jsonl')])] : null;
+    const log = join(root, 'log.jsonl');
+    const stamp = paths && !exact ? this.logStamp(root) : undefined;
+    if (stamp && stamp !== this.timedLog && stamp !== this.realLog) {
+      // AEON-5604. Restart or external change (including a touch). A real
+      // edit followed by timing must land. The ordinary append path above
+      // already knows its stamp and needs no additional Git process.
+      const diff = await run(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--', 'log.jsonl']);
+      if (diff.ok && onlyTimingRows(diff.out)) this.timedLog = stamp;
+    }
+    const timingOnly = stamp && stamp === this.timedLog && stamp === this.logStamp(root);
+    const scopedPaths = paths !== undefined ? [...new Set(exact || timingOnly ? paths : [...paths, log])] : null;
+    if (scopedPaths?.length === 0) return;
     let stage = 'staging';
     let reason = '';
+    // AEON-5340: git add stops at a nested repository without a commit and then stages nothing at all.
+    // Leave each one it names out and add the rest.
+    const skipped: string[] = [];
+    const exclusions = () => skipped.map(dir => ':(top,literal,exclude)' + dir);
+    // A folder name may itself hold a line break or git's own words, so try every reading of the
+    // message and take only one that is such a repository on disk.
+    const nestedRepoIn = async (err: string): Promise<string | undefined> => {
+      const tail = "' does not have a commit checked out";
+      for (const start of err.matchAll(/^error: '/gm)) {
+        const from = start.index + start[0].length;
+        for (let end = err.indexOf(tail, from); end !== -1; end = err.indexOf(tail, end + 1)) {
+          const dir = err.slice(from, end).replace(/\/$/, '');
+          if (dir && !skipped.includes(dir) && existsSync(join(root, dir, '.git'))
+            && !(await this.git(['rev-parse', '--verify', '-q', 'HEAD'], join(root, dir))).ok) return dir;
+        }
+      }
+      return undefined;
+    };
+    const addAll = async (args: string[]): Promise<GitOut> => {
+      for (;;) {
+        const result = await run([...args, ...exclusions()]);
+        const dir = result.ok ? undefined : await nestedRepoIn(result.err);
+        if (!dir) return result;
+        skipped.push(dir);
+        if (!this.reportedNestedRepos.has(dir)) {
+          this.reportedNestedRepos.add(dir);
+          this.appendLog({ kind: 'hive-commit-skipped', path: dir, reason: 'a nested git repository without a commit' });
+        }
+      }
+    };
     for (let attempt = 0; attempt < 5; attempt++) {
+      const stagedLog = !scopedPaths || scopedPaths.includes(log) ? this.logStamp(root) : undefined;
       let stagingCommand = 'add';
       let add: { ok: boolean; out: string; err: string };
       if (scopedPaths) {
@@ -5703,7 +5981,7 @@ export class HiveManager {
         // stage the former, uniformly, with no way to pick the wrong branch.
         const existing = scopedPaths.filter((p) => existsSync(p));
         const vanished = scopedPaths.filter((p) => !existsSync(p));
-        let addResult = existing.length ? await run(['add', '--', ...existing]) : { ok: true, out: '', err: '' };
+        let addResult = existing.length ? await addAll(['add', '--', ...existing]) : { ok: true, out: '', err: '' };
         if (!addResult.ok) {
           // Git may have staged only part of the list. Retry the complete trackable
           // subset and trust its exit status. check-ignore skips indexed files.
@@ -5712,53 +5990,123 @@ export class HiveManager {
             if (!(await run(['check-ignore', '-q', '--', file])).ok) trackable.push(file);
           }
           if (trackable.length < existing.length) {
-            if (!trackable.length && !vanished.length) return;
-            addResult = trackable.length ? await run(['add', '--', ...trackable]) : { ok: true, out: '', err: '' };
+            if (!trackable.length && !vanished.length) {
+              // Every check-ignore succeeded. There is no requested Git work.
+              this.allIgnored = true;
+              this.retryTree = undefined;
+              return;
+            }
+            addResult = trackable.length ? await addAll(['add', '--', ...trackable]) : { ok: true, out: '', err: '' };
           }
         }
         const rmResult = vanished.length ? await run(['rm', '--cached', '--ignore-unmatch', '--', ...vanished]) : { ok: true, out: '', err: '' };
         stagingCommand = rmResult.ok ? 'add' : 'rm';
         add = rmResult.ok ? addResult : rmResult;
       } else {
-        add = await run(['add', '-A']);
+        add = await addAll(['add', '-A', '--', '.']);
       }
       if (!add.ok) {
         stage = 'staging';
         reason = this.gitFailureReason(stagingCommand, add.err || add.out);
-        await sleep(50 * (attempt + 1));
+        await this.commitBackoff(50 * (attempt + 1));
         continue;
       }
-      const commit = await run(['commit', '-q', '-m', message]);
-      if (commit.ok) return true;
+      // The commit and its expected parent are immutable before publication.
+      // A rejected update never retries against this private index.
+      const msg = join(dirname(env.GIT_INDEX_FILE!), 'message');
+      writeFileSync(msg, message + '\n');
+      const check = await run(['diff', '--cached', '--name-only', '-z', ...(parent ? [parent] : [])]);
+      const emptyResult = async (): Promise<'moved' | void> => {
+        const tip = await run(['rev-parse', '--verify', 'HEAD']);
+        if (tip.ok && tip.out.trim() !== parent) return 'moved';
+      };
+      if (check.ok && this.checkRetry) {
+        const snapshot = await run(['write-tree']);
+        if (!snapshot.ok) {
+          this.recordCommitFailure('staging', this.gitFailureReason('write-tree', snapshot.err));
+          return;
+        }
+        this.retryTree = snapshot.out.trim();
+      }
+      if (check.ok && !check.out) {
+        const moved = await emptyResult();
+        if (moved) return moved;
+        // AEON-5339: a file may have arrived just after the add: go round again for it.
+        const left = await run(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=dirty', '--', ...(scopedPaths ?? ['.']), ...exclusions()]);
+        if (left.ok && !left.out) return;
+        stage = 'staging';
+        reason = left.ok ? 'git add: files kept changing while they were staged' : this.gitFailureReason('status', left.err);
+        await this.commitBackoff(50 * (attempt + 1));
+        continue;
+      }
       stage = 'commit';
+      const hook = (name: string, ...params: string[]) => this.git(
+        ['hook', 'run', '--ignore-missing', name, ...(params.length ? ['--', ...params] : [])],
+        root, this.gitTimeoutMs, { ...env, HIVE_COMMIT_EXPECT_HEAD: name === 'pre-commit' ? parent : '', GIT_EDITOR: ':' });
+      let commit: GitOut = check;
+      let changedByHook = false;
+      if (commit.ok) {
+        commit = await hook('pre-commit');
+        // Compare only the requested paths across a successful hook. An
+        // unsuccessful probe or a later publication error proves no refusal.
+        if (commit.ok && this.retryTree && this.checkRetry) {
+          const delta = await run(['diff', '--cached', '--name-only', '-z', this.retryTree, '--',
+            ...this.activePaths.map(file => ':(top,literal)' + file)]);
+          changedByHook = delta.ok && !!delta.out;
+        }
+        // A router guard can intentionally remove all pending paths.
+        if (!commit.ok && !commit.timedOut && parent) {
+          const remaining = await run(['diff', '--cached', '--name-only', '-z', parent]);
+          if (remaining.ok && !remaining.out) {
+            const tip = await run(['rev-parse', '--verify', 'HEAD']);
+            if (!tip.ok) {
+              this.recordCommitFailure('verification', this.gitFailureReason('rev-parse', tip.err));
+              return;
+            }
+            if (tip.out.trim() !== parent) return 'moved';
+            this.hookRemoved = true;
+            this.recordCommitFailure('commit', 'pre-commit declined all requested changes');
+            return;
+          }
+        }
+      }
+      if (commit.ok) commit = await hook('prepare-commit-msg', msg, 'message');
+      if (commit.ok) commit = await hook('commit-msg', msg);
+      if (commit.ok) commit = await run(['write-tree']);
+      if (commit.ok && parent) {
+        const prior = await run(['rev-parse', parent + '^{tree}']);
+        if (!prior.ok) commit = prior;
+        else if (prior.out.trim() === commit.out.trim()) {
+          this.hookRemoved = changedByHook;
+          return emptyResult();
+        }
+      }
+      if (commit.ok) commit = await run(['commit-tree', commit.out.trim(), ...(parent ? ['-p', parent] : []), '-F', msg]);
+      const oid = commit.ok ? commit.out.trim() : '';
+      if (commit.ok) {
+        commit = await run(['update-ref', '-m', 'commit: ' + message.split('\n')[0], 'HEAD', oid, parent || '0'.repeat(oid.length)]);
+      }
+      if (!commit.ok) {
+        const head = await run(['rev-parse', '--verify', 'HEAD']);
+        if (oid && head.ok && head.out.trim() === oid) commit = head;
+        else if (!commit.timedOut && head.ok && head.out.trim() !== parent) return 'moved';
+      }
+      if (commit.ok) {
+        if (stagedLog) this.timedLog = stagedLog;
+        await hook('post-commit');
+        this.hookRemoved = changedByHook;
+        return true;
+      }
       reason = this.gitFailureReason('commit', commit.err || commit.out);
+      if (commit.timedOut) {
+        this.recordCommitFailure(stage, 'git commit: git timed out');
+        return;
+      }
       if (/nothing to commit/i.test(commit.out + commit.err)) return;
-      // "nothing added to commit but untracked files present" (distinct from
-      // "nothing to commit" above, and pre-existing in 0.5.3's synchronous
-      // code too — found live during AEON-1523's re-verification, not
-      // theorized): `add -A` reported success but a file written between it
-      // and `commit` running wasn't staged. Retrying re-runs `add -A` fresh,
-      // which sees the file and stages it — unlike the genuine "nothing to
-      // commit" case, there IS something real to commit here, so silently
-      // returning would leave it uncommitted until some unrelated later
-      // commit() happens to sweep it up instead of fixing it now.
-      if (scopedPaths && /nothing added to commit/i.test(commit.out)) {
-        // Git also says this when only unrelated untracked files exist.
-        // A clean write-set is a no-op. A changed write-set still gets retried.
-        const status = await run(['status', '--porcelain', '--untracked-files=all', '--', ...scopedPaths]);
-        if (status.ok && !status.out) return;
-      }
-      // Only Git's own lock error is transient. A hook that merely mentions a lock has refused.
-      if (/^(?:fatal|error): .*(?:index\.lock|cannot lock ref)/im.test(commit.err) || /nothing added to commit/i.test(commit.out)) {
-        await sleep(50 * (attempt + 1));
-        continue;
-      }
+      if (/nothing added to commit/i.test(commit.out) || (oid && /cannot lock ref/i.test(commit.err))) return 'moved';
       this.recordCommitFailure(stage, reason);
-      // A timeout already has its own git-timeout line and is not a refusal, whatever the hook printed first.
-      if (!commit.timedOut) {
-        this.recordCommitRefusal(this.gitFailureReason('commit', commit.err || commit.out, 600),
-          (scopedPaths ?? []).map((p) => relative(root, p)));
-      }
+      this.recordCommitRefusal(this.gitFailureReason('commit', commit.err || commit.out, 600),
+        (scopedPaths ?? []).map((p) => relative(root, p)));
       console.warn(`[hive] commit gave up after ${attempt + 1} attempts:`, reason);
       return;
     }
@@ -5938,7 +6286,8 @@ export class HiveManager {
   }
 
   private clearStaleLock(root: string): void {
-    const STALE_THRESHOLD_MS = 10_000;
+    // A peer may still be inside its ordinary command or termination grace.
+    const STALE_THRESHOLD_MS = Math.max(10_000, this.gitTimeoutMs + this.gitKillGraceMs);
     try {
       // 'packed-refs.lock' added round 8 (Dwight, 2026-09-14): a killed `gc`
       // can leave it behind mid-`pack-refs`, and unlike gc.pid/temp packs,

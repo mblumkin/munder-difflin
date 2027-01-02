@@ -32,6 +32,8 @@ async function floor(t) {
 function writeOutbox(outbox, filename, raw) {
   const file = path.join(outbox, filename);
   fs.writeFileSync(file, raw, 'utf8');
+  // Quarantine tests model a finished draft beyond the five-second write window.
+  fs.utimesSync(file, 1, 1);
   return file;
 }
 
