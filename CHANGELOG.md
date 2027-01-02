@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format is based on
 - A hive whose Git index was deleted gets a valid one back with the next commit (AEON-5338).
 - A write error or a half-written outbox file no longer loses a message (AEON-5631).
 - A finished temp stays up for a request from any seat, not only from the orchestrator. If it is released with mail unread, the sender is told (AEON-5630).
-- A temp that reaches its token cap is not stopped while its own test run is in progress (AEON-5134).
+- A temp that reaches its token cap is not stopped while its own test run is in progress, for up to two hours (AEON-5134).
 - A restored temp keeps its watcher and reports to the seat that asked for it (AEON-5636).
 - A temp that was working when the app closed starts again at the next launch (AEON-5441).
 - Resuming a session first stops the old process it left behind, in every time zone (AEON-5439).
